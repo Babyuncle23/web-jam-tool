@@ -513,10 +513,22 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
   const crusher = liteFx ? null : new tone.WaveShaper((value) => value, 2048);
   const wahDry = liteFx ? null : new tone.Gain(1);
   const wahWet = liteFx ? null : new tone.Gain(0);
-  const wahLift = liteFx ? null : new tone.Gain(1);
+  const wahLift = liteFx ? null : new tone.Gain(WAH_LIFT);
   const wah = liteFx ? null : new tone.Filter({ type: 'bandpass', frequency: 800, Q: 5, rolloff: -12 });
   /** Crusher curve cache — applyMasterFx re-enters setCrush on every patch. */
   let crushGrit = -1;
+  /** Last ramped state per dry/wet gate — a 30 Hz FX-pad move must not re-arm
+   * a ramp on a leg already where it should be; initial states match the
+   * Gain constructor values above. */
+  const gateOn = {
+    cutWet: false, cutDry: true, hpWet: false,
+    crushWet: false, crushDry: true, wahWet: false, wahDry: true,
+  };
+  const gate = (node, key, on) => {
+    if (gateOn[key] === on) return;
+    gateOn[key] = on;
+    node.gain.rampTo(on ? 1 : 0, 0.015);
+  };
 
   input.connect(live);
   input.connect(grab);
@@ -611,10 +623,18 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
     grab.gain.setValueAtTime(0, now);
     delay.feedback.cancelScheduledValues(now);
     delay.feedback.setValueAtTime(0, now);
-    live.gain.cancelScheduledValues(now);
-    repeat.gain.cancelScheduledValues(now);
-    live.gain.setValueAtTime(live.gain.value, now);
-    repeat.gain.setValueAtTime(repeat.gain.value, now);
+    /** Releasing mid-crossfade anchors to the value the param truly reached;
+     * a `.value` read here would be a stale main-thread guess. */
+    const hold = (param) => {
+      if (typeof param.cancelAndHoldAtTime === 'function') {
+        param.cancelAndHoldAtTime(now);
+      } else {
+        param.cancelScheduledValues(now);
+        param.setValueAtTime(param.value, now);
+      }
+    };
+    hold(live.gain);
+    hold(repeat.gain);
     live.gain.linearRampToValueAtTime(1, now + 0.01);
     repeat.gain.linearRampToValueAtTime(0, now + 0.01);
   };
@@ -655,13 +675,13 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
       const value = clampFx(amount);
       cutAmount = value;
       if (value < 0.001) {
-        cutWet.gain.value = 0;
-        cutDry.gain.value = hpAmount > 0 ? 0 : 1;
+        gate(cutWet, 'cutWet', false);
+        gate(cutDry, 'cutDry', hpAmount <= 0);
         return 0;
       }
       cutoff.frequency.rampTo(masterCutoffHz(value), 0.03);
-      cutWet.gain.value = 1;
-      cutDry.gain.value = 0;
+      gate(cutWet, 'cutWet', true);
+      gate(cutDry, 'cutDry', false);
       return value;
     },
     /** 0 bypasses the highpass. Higher amounts thin the lows out. */
@@ -669,13 +689,13 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
       const value = clampFx(amount);
       hpAmount = value;
       if (value < 0.001) {
-        hpWet.gain.value = 0;
-        cutDry.gain.value = cutAmount > 0 ? 0 : 1;
+        gate(hpWet, 'hpWet', false);
+        gate(cutDry, 'cutDry', cutAmount <= 0);
         return 0;
       }
       hipass.frequency.rampTo(masterHipassHz(value), 0.03);
-      hpWet.gain.value = 1;
-      cutDry.gain.value = 0;
+      gate(hpWet, 'hpWet', true);
+      gate(cutDry, 'cutDry', false);
       return value;
     },
     setCrush(amount) {
@@ -693,23 +713,21 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
         }
         crusher.curve = curve;
       }
-      crushWet.gain.value = grit < 0.001 ? 0 : 1;
-      crushDry.gain.value = grit < 0.001 ? 1 : 0;
+      gate(crushWet, 'crushWet', grit >= 0.001);
+      gate(crushDry, 'crushDry', grit < 0.001);
       return grit;
     },
     setWah(amount) {
       if (!wah) return 0;
       const value = clampFx(amount);
       if (value < 0.001) {
-        wahWet.gain.value = 0;
-        wahDry.gain.value = 1;
-        wahLift.gain.value = 1;
+        gate(wahWet, 'wahWet', false);
+        gate(wahDry, 'wahDry', true);
         return 0;
       }
-      wah.frequency.value = 160 * Math.pow(2400 / 160, value);
-      wahLift.gain.value = WAH_LIFT;
-      wahWet.gain.value = 1;
-      wahDry.gain.value = 0;
+      wah.frequency.rampTo(160 * Math.pow(2400 / 160, value), 0.02);
+      gate(wahWet, 'wahWet', true);
+      gate(wahDry, 'wahDry', false);
       return value;
     },
     dispose() {

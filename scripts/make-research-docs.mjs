@@ -130,7 +130,8 @@ Key architectural facts:
   Master volume rides \`gain.rampTo\`; \`duckMaster\`/\`restoreMaster\` fade the
   bus when the tab backgrounds.
 - **Transport**: BPM clamped 40–200; \`rewindTransport\` parks the clock at
-  loop start so restarts stay in phase. \`lookAhead\` = 20 ms (50 ms lite).
+  loop start so restarts stay in phase. \`lookAhead\` = 30 ms (60 ms lite),
+  \`updateInterval\` = 12 ms (25 ms lite).
 - **Failure path**: \`start()\` phases idle → starting → ready | error; the
   splash follows \`phase\`, not a timer.
 

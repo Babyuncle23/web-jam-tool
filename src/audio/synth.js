@@ -499,13 +499,15 @@ function segmentVoice(voiceId) {
 }
 
 /**
- * A release that lands before the attack it is meant to end can never find
- * the note — and a parked attack then rings forever. Clamp every time to now
- * so a release can never outrun its attack.
+ * Lower bound for scheduled times: a time in the past must not reach the
+ * param timeline (a past cancel/ramp clobbers in-flight events), while a
+ * future transport time keeps its grid slot. Ordering against a slot's
+ * pending attack is enforced per slot — see releaseSlot/chokeSlot and the
+ * mono voice's release.
  */
-function capNow(tone, time) {
-  const now = tone.now();
-  return Number.isFinite(time) ? Math.min(time, now) : now;
+function floorTime(tone, time) {
+  const floor = (tone.getContext().rawContext?.currentTime ?? 0) + 0.001;
+  return Number.isFinite(time) ? Math.max(time, floor) : tone.now();
 }
 
 /**
@@ -520,7 +522,7 @@ function createMonoVoice(tone, options, destination) {
   return {
     kind: 'mono',
     trigger(frequencies, time, velocity) {
-      const when = capNow(tone, time);
+      const when = floorTime(tone, time);
       const frequency = frequencies.find((value) => value > 0);
       if (!(frequency > 0)) return;
       lastAttack = Math.max(when, lastAttack + 0.0001);
@@ -529,13 +531,19 @@ function createMonoVoice(tone, options, destination) {
     },
     release(_frequencies, time) {
       if (!on) return;
-      synth.triggerRelease(capNow(tone, time));
+      const at = Math.max(floorTime(tone, time), lastAttack + 0.0005);
+      synth.triggerRelease(at);
+      // Keep the inner source alive (same trick as the pooled voices) so a
+      // retrigger restarts instead of rebuilding it.
+      synth.oscillator.restart(at);
       on = false;
     },
     silence() {
       if (!on) return;
       try {
-        synth.triggerRelease(tone.now());
+        const at = Math.max(tone.now(), lastAttack + 0.0005);
+        synth.triggerRelease(at);
+        synth.oscillator.restart(at);
       } catch {
         // The oscillator had already stopped.
       }
@@ -560,28 +568,58 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony) {
   const free = [];
   const pool = Array.from({ length: polyphony }, () => {
     const synth = new SynthClass(options).connect(destination);
-    const slot = { synth, on: false };
+    const slot = { synth, on: false, releasedAt: -Infinity };
     free.push(slot);
     return slot;
   });
   const held = new Map();
 
+  /** A release lands no earlier than the attack it ends — the envelope drops
+   * a release scheduled before its attack and the note would ring forever. */
+  const releaseAt = (slot, when) => Math.max(when, (slot.at ?? 0) + 0.0005);
+
+  /** Tone stops and disposes the inner source when the release tail ends.
+   * Cancelling that stop while the state still reads "started" keeps the
+   * oscillator running under the closed envelope — silent, ~free — so the
+   * next attack on this slot takes the restart path instead of rebuilding
+   * the whole inner source chain (~7 nodes per partial per attack). */
+  const keepAlive = (slot, at) => slot.synth.oscillator.restart(at);
+
   function releaseSlot(slot, when) {
     if (!slot?.on) return;
-    slot.synth.triggerRelease(when);
+    const at = releaseAt(slot, when);
+    slot.synth.triggerRelease(at);
+    keepAlive(slot, at);
     slot.on = false;
+    slot.releasedAt = at;
     free.push(slot);
   }
 
   function chokeSlot(slot, when) {
     if (!slot?.on) return;
+    const at = releaseAt(slot, when);
     const envelope = slot.synth.envelope;
     const previous = envelope.release;
     envelope.release = CHOKE_RELEASE;
-    slot.synth.triggerRelease(when);
+    slot.synth.triggerRelease(at);
     envelope.release = previous;
+    keepAlive(slot, at);
     slot.on = false;
+    slot.releasedAt = at;
     free.push(slot);
+  }
+
+  /** The slot released longest ago — a tail still ringing gets reused last. */
+  function takeFree() {
+    let index = -1;
+    let oldest = Infinity;
+    for (let i = 0; i < free.length; i += 1) {
+      if (free[i].releasedAt < oldest) {
+        oldest = free[i].releasedAt;
+        index = i;
+      }
+    }
+    return index < 0 ? null : free.splice(index, 1)[0];
   }
 
   /** Pool empty: cut the top note of the longest-held finger so this one sounds. */
@@ -589,7 +627,7 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony) {
     for (const slots of held.values()) {
       const slot = slots.pop();
       if (!slot) continue;
-      releaseSlot(slot, when);
+      chokeSlot(slot, when);
       return free.pop();
     }
     return null;
@@ -598,7 +636,7 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony) {
   return {
     kind: 'sustain',
     trigger(frequencies, time, velocity, { id = 'default' } = {}) {
-      const when = capNow(tone, time);
+      const when = floorTime(tone, time);
       let slots = held.get(id);
       if (slots) {
         for (const slot of slots) releaseSlot(slot, when);
@@ -606,7 +644,7 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony) {
       slots = [];
       held.set(id, slots);
       frequencies.forEach((frequency) => {
-        const slot = free.pop() ?? stealSlot(when);
+        const slot = takeFree() ?? stealSlot(when);
         if (!slot || !(frequency > 0)) return;
         // Source.start asserts each start is strictly later than the last;
         // the audio clock stays flat across a tick, so a same-tick retrigger
@@ -619,14 +657,14 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony) {
       });
     },
     release(_frequencies, time, id = 'default') {
-      const when = capNow(tone, time);
+      const when = floorTime(tone, time);
       const slots = held.get(id);
       if (!slots) return;
       for (const slot of slots) releaseSlot(slot, when);
       held.delete(id);
     },
     choke(_frequencies, time, id = 'default') {
-      const when = capNow(tone, time);
+      const when = floorTime(tone, time);
       const slots = held.get(id);
       if (!slots) return;
       for (const slot of slots) chokeSlot(slot, when);
@@ -695,6 +733,9 @@ export class TouchSynth {
         {
           oscillator: { type: 'fatsawtooth', count: fat || 2, spread: 12 },
           envelope: { attack: 0.01, decay: 0.18, sustain: 0.75, release: 0.28 },
+          // Legato retriggers glide instead of jumping phase mid-cycle;
+          // setNote only glides while the previous tail is still audible.
+          portamento: 0.01,
           volume: -1,
         },
         inputs.bass,

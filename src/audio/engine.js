@@ -167,10 +167,14 @@ export class AudioEngine {
         knee: 8,
       });
       const context = this.#tone.getContext();
-      /** Lite widens the window to 50 ms: the transport clock wakes half as
-       * often and a weak CPU gets jitter headroom, at ~30 ms more latency. */
-      const ahead = this.#lite?.wideLookAhead ? 0.05 : 0.02;
+      /** Lite widens the window: the transport clock wakes less often and a
+       * weak CPU gets jitter headroom, at ~30 ms more latency. lookAhead is
+       * assigned first — its setter rewrites updateInterval to ahead/2 — and
+       * the finer wake-up is then set explicitly. */
+      const ahead = this.#lite?.wideLookAhead ? 0.06 : 0.03;
       if (Number(context.lookAhead) !== ahead) context.lookAhead = ahead;
+      const interval = this.#lite?.wideLookAhead ? 0.025 : 0.012;
+      if (Number(context.updateInterval) !== interval) context.updateInterval = interval;
       this.#masterFx = createMasterFx(this.#tone, this.#bpm, this.#lite);
       this.#compressor.connect(this.#masterFx.input);
       this.#masterFx.output.connect(this.#limiter);

@@ -422,7 +422,8 @@ export class PadSampler {
   trigger(id, { time, id: voiceId, phase, cycle } = {}) {
     const pad = this.#pads.get(id);
     if (!pad?.pool.length) return false;
-    const when = Math.max(0, Number.isFinite(time) ? time : this.#tone.now());
+    const floor = (this.#tone.getContext().rawContext?.currentTime ?? 0) + 0.001;
+    const when = Math.max(floor, Number.isFinite(time) ? time : this.#tone.now());
     for (const slot of pad.pool) {
       // `sounding` is the fast path; player.state also catches a voice whose
       // flag was wiped by a stale onstop, so a retrigger can never stack on
@@ -444,7 +445,10 @@ export class PadSampler {
     pad.cursor += 1;
     const gain = slot.gain.gain;
     gain.cancelScheduledValues(when);
-    gain.setValueAtTime(pad.vol * pad.params.volume, when);
+    // Attack through a 3ms ramp — an instant 0→peak step on a synced pad
+    // that lands mid-onset is an audible click.
+    gain.setValueAtTime(0, when);
+    gain.linearRampToValueAtTime(pad.vol * pad.params.volume, when + 0.003);
     setTarget(slot.player, 'detune', pad.params.pitch * 100);
     setTarget(slot.player, 'playbackRate', 1 / pad.params.stretch);
     let offset = pad.offset;

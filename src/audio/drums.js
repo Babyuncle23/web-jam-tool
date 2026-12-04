@@ -134,8 +134,12 @@ function trimClap(tone, toneBuffer) {
     numberOfChannels: audio.numberOfChannels,
     sampleRate: audio.sampleRate,
   });
+  const fade = Math.min(Math.floor(audio.sampleRate * 0.002), length);
   for (let channel = 0; channel < audio.numberOfChannels; channel += 1) {
     trimmed.copyToChannel(audio.getChannelData(channel).subarray(skipped), channel);
+    // The cut lands just before the peak — a 2ms fade-in removes the step.
+    const data = trimmed.getChannelData(channel);
+    for (let i = 0; i < fade; i += 1) data[i] *= i / fade;
   }
   const wrapped = new tone.ToneAudioBuffer();
   wrapped.set(trimmed);
