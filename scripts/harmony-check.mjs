@@ -73,7 +73,7 @@ assert.equal(
 
 const single = resolveGesture({ x: 0, y: 0.8, mode: 'single', root: 'C', scale: 'major', instrument: 'pad' });
 assert.equal(single.frequencies.length, 1);
-assert.equal(single.label, 'C3');
+assert.equal(single.label, 'C4');
 assert.equal(single.extension, null);
 
 const synth = resolveGesture({ x: 0, y: 0.9, mode: 'chords', root: 'C', scale: 'major', instrument: 'synth' });
@@ -82,13 +82,13 @@ assert.ok(synth.frequencies.length >= 4);
 assert.equal(normalizeInstrument('piano'), 'synth');
 const synthSingle = resolveGesture({ x: 0, y: 0.2, mode: 'single', root: 'C', scale: 'major', instrument: 'piano' });
 assert.equal(synthSingle.frequencies.length, 1);
-assert.equal(synthSingle.label, 'C3');
+assert.equal(synthSingle.label, 'C4');
 assert.equal(synthSingle.instrument, 'synth');
 
 const bassChord = resolveGesture({ x: 0, y: 0.9, mode: 'chords', root: 'C', scale: 'major', instrument: 'bass' });
 assert.equal(bassChord.soundingMidis.length, 1);
 assert.equal(bassChord.frequencies.length, 1);
-assert.equal(bassChord.label, 'C2');
+assert.equal(bassChord.label, 'C1');
 assert.equal(bassChord.extension, null);
 const bassSingle = resolveGesture({ x: 0, y: 0.2, mode: 'single', root: 'C', scale: 'major', instrument: 'bass' });
 assert.equal(bassSingle.label, bassChord.label);

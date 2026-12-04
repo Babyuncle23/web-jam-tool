@@ -16,6 +16,7 @@ export const HELP_SECTIONS = [
       { icon: 'prev', keys: 'hold', text: 'The back arrow leaves the session on a hold — or on two quick taps.' },
       { icon: 'undo', keys: 'hold', text: 'Undo and redo light up the notes they would touch while held.' },
       { icon: 'sampler', keys: 'hold', text: 'A pad’s SOLO mutes everything else while held; gate pads play for as long as you press.' },
+      { icon: 'bass', keys: 'auto', text: 'The Bass card’s AUTO writes a bass line into your loop from the chords everyone plays — tap again to re-roll. Its notes show and delete like your own.' },
       { icon: 'detail', keys: 'hold', text: 'On the FX pad, holding right of the first lane catches stutter — ¼ to 1/32 picks the rate.' },
       { icon: 'cutoff', keys: 'drag', text: 'On that pad, height rides the filter: up cuts lows, down cuts highs, the middle bypasses.' },
     ],

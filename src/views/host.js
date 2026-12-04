@@ -5,6 +5,7 @@
  */
 
 import { AudioEngine, DEFAULT_MASTER_GAIN } from '../audio/engine.js';
+import { generateBassLine, loopChordSpans } from '../audio/auto-bass.js';
 import { buildLoopMidi, exportFile, mp3Bytes, readRepeats, renderLoopAudio, wavBytes } from '../audio/export-loop.js';
 import { DrumMachine, STEPS, TRACKS, DRUM_PRESETS, tileCells, repeatTargets, repeatSpanSteps } from '../audio/drums.js';
 import {
@@ -200,6 +201,7 @@ export async function createHostView({ lite } = {}) {
     masterSliders: document.getElementById('host-master-sliders'),
     masterClose: document.getElementById('host-master-close'),
     instruments: document.getElementById('instrument-row'),
+    autoBass: document.getElementById('btn-auto-bass'),
     hint: document.getElementById('host-pad-hint'),
     padMode: document.getElementById('host-pad-mode'),
     playBar: document.getElementById('play-bar'),
@@ -228,6 +230,9 @@ export async function createHostView({ lite } = {}) {
     solo: { pad: false, bass: false, organ: false, kalimba: false, synth: false, drums: false },
     masterFx: { division: '16n', cutoff: 0, hipass: 0, grit: 0, wah: 0, hold: false, volume: DEFAULT_MASTER_GAIN },
     padMode: 'notes',
+    // Every voice id Auto ever wrote — undo can bring a rolled line back, so
+    // the whole history is what a re-roll removes, not just the newest take.
+    autoBassIds: new Set(),
     // 'sampler' parks the roll on the lane view; anything else follows the
     // pad instrument.
     rollView: null,
@@ -1594,6 +1599,64 @@ export async function createHostView({ lite } = {}) {
     pickInstrument(chip.dataset.instrument);
   });
 
+  /**
+   * The Auto roll: the detector reads every pitched instrument's harmony —
+   * all looped strips plus whatever fingers hold right now — then one
+   * groove is re-voiced over each bar's chord and written into the host
+   * loop as ordinary bass notes. A re-tap swaps the previous roll out.
+   */
+  function rollAutoBass() {
+    if (!audio) return;
+    const recorder = recorderFor('host');
+    if (!recorder) return;
+    const steps = recorder.loopSteps;
+    const bundles = [...audio.loops.values()].map((r) => ({ notes: r.notes(), steps: r.loopSteps }));
+    const at = transportAbsoluteStep();
+    const spans = loopChordSpans(bundles, {
+      steps,
+      root: state.root,
+      scale: state.scale,
+      live: audio.synth.soundingNotes(),
+      atStep: at >= 0 ? at : 0,
+    });
+    const line = generateBassLine({
+      bars: Math.max(1, Math.round(steps / 16)),
+      spans,
+      bassHome: () => instrumentHomeMidi(state.root, state.octaves.bass),
+      root: state.root,
+      scale: state.scale,
+    });
+    // One undo step covers the whole swap — old auto strips leave, new ones land.
+    rememberEdit('host', ['host']);
+    const live = new Set(recorder.notes().map((note) => String(note.voiceId).split('@@')[0]));
+    for (const id of state.autoBassIds) if (live.has(id)) recorder.removeNote(id);
+    const ids = line.map((event) =>
+      recorder.addNote({
+        step: event.step,
+        x: event.x,
+        y: event.y,
+        instrument: 'bass',
+        mode: 'single',
+        degree: event.degree,
+        duration: event.duration,
+      }),
+    );
+    for (const id of ids) state.autoBassIds.add(id);
+    ensureTransport();
+    refreshLoops();
+    flushLoopPush();
+    // The caption is the detector's readout: the heard progression in
+    // order — that is exactly what the generator was voicing against.
+    const heard = [];
+    for (const span of spans) {
+      if (heard.at(-1) !== span.chord.name) heard.push(span.chord.name);
+    }
+    setLabel(`${heard.join(' → ')} · auto`);
+    log(`auto bass rolled ${line.length} notes over ${heard.join(' → ')} — tap to re-roll`, 'bass');
+  }
+
+  el.autoBass?.addEventListener('click', rollAutoBass);
+
   /* Section headers toggle; carousel arrows and card MORE live outside the
      heads so they never fight the collapse toggle. Heads are plain divs so
      a touch drag still scrolls the page. */
@@ -2482,6 +2545,7 @@ export async function createHostView({ lite } = {}) {
     setControlEnabled(el.notes, true);
     setControlEnabled(el.transport, true);
     setControlEnabled(el.drumTransport, true);
+    setControlEnabled(el.autoBass, true);
     el.audioStatus.textContent = 'audio: on';
     el.audioStatus.dataset.state = 'online';
   }

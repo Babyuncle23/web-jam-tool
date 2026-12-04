@@ -6,7 +6,13 @@
  * Usage: node scripts/cpu-sampler.mjs --out /tmp/cpu.jsonl --interval 500
  */
 
-import { readdirSync, readFileSync, createWriteStream } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, createWriteStream } from 'node:fs';
+
+// /proc is Linux-only — on Windows/macOS there is nothing to sample.
+if (!existsSync('/proc')) {
+  console.error('cpu-sampler: /proc is unavailable on this platform (Linux only)');
+  process.exit(0);
+}
 
 const args = Object.fromEntries(
   process.argv

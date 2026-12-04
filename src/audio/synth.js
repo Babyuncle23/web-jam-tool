@@ -656,7 +656,7 @@ export class TouchSynth {
   #scale = 'major';
   #mode = 'single';
   #range = 12;
-  /** @type {Map<string, { instrument: string, frequencies: number[], direction: string, y: number }>} */
+  /** @type {Map<string, { instrument: string, frequencies: number[], midis: number[], rootMidi: number, degree: number, direction: string, y: number, chordGroup?: string }>} */
   #active = new Map();
   /** Bass notes that are still held. A shorter note can cover a longer one; the longer one stays here. */
   #bassNotes = new Map();
@@ -813,6 +813,27 @@ export class TouchSynth {
     return this.#resolve(touch);
   }
 
+  /**
+   * Everything actually sounding right now — live fingers and loop voices
+   * alike. Rows carry the sounding midis, the gesture's harmonic root (a
+   * chord touch names its own root) and the shared chord-group id, so a
+   * listener can rebuild the current harmony without re-resolving touches.
+   */
+  soundingNotes() {
+    const rows = [];
+    for (const [id, active] of this.#active) {
+      rows.push({
+        id,
+        instrument: active.instrument,
+        midis: active.midis ?? [],
+        rootMidi: active.rootMidi,
+        degree: active.degree,
+        group: active.chordGroup ?? null,
+      });
+    }
+    return rows;
+  }
+
   #resolve(touch) {
     const instrument = normalizeInstrument(touch.instrument);
     return resolveGesture({
@@ -922,6 +943,9 @@ export class TouchSynth {
       this.#active.set(id, {
         instrument: gesture.instrument,
         frequencies: gesture.frequencies,
+        midis: gesture.soundingMidis,
+        rootMidi: gesture.harmonicRoot,
+        degree: gesture.degree,
         direction: gesture.direction,
         y: clamp01(touch.y),
         chordGroup: group,
@@ -936,6 +960,9 @@ export class TouchSynth {
       this.#active.set(id, {
         instrument: gesture.instrument,
         frequencies: gesture.frequencies,
+        midis: gesture.soundingMidis,
+        rootMidi: gesture.harmonicRoot,
+        degree: gesture.degree,
         direction: gesture.direction,
         y: clamp01(touch.y),
       });
@@ -946,6 +973,9 @@ export class TouchSynth {
     this.#active.set(id, {
       instrument: gesture.instrument,
       frequencies: gesture.frequencies,
+      midis: gesture.soundingMidis,
+      rootMidi: gesture.harmonicRoot,
+      degree: gesture.degree,
       direction: gesture.direction,
       y: clamp01(touch.y),
     });
@@ -975,6 +1005,9 @@ export class TouchSynth {
       this.#active.set(id, {
         instrument: 'bass',
         frequencies: gesture.frequencies,
+        midis: gesture.soundingMidis,
+        rootMidi: gesture.harmonicRoot,
+        degree: gesture.degree,
         direction: gesture.direction,
         y: clamp01(touch.y),
       });
@@ -1979,6 +2012,7 @@ export class PerformanceRecorder {
           degree: segment.on.degree,
           midi: segment.on.midi,
           sample: segment.on.sample,
+          group: segment.on.group,
           step,
           endStep,
           seq: group.seq,

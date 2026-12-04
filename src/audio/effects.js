@@ -92,9 +92,11 @@ export function defaultFxState() {
   };
 }
 
-/** Live instrument loudness, 0..1. Not stored in the loop. */
+/** Live instrument loudness, 0..1. Not stored in the loop. The pad defaults
+ *  well under the rest — its stacked chords are the loudest thing in the
+ *  mix, and 0.8→0.56 read as only ~3 dB, which ears barely notice. */
 export function defaultLevels() {
-  return { pad: 0.8, bass: 0.8, organ: 0.8, kalimba: 0.8, synth: 0.8 };
+  return { pad: 0.45, bass: 0.8, organ: 0.8, kalimba: 0.8, synth: 0.8 };
 }
 
 export function clampFx(value) {
