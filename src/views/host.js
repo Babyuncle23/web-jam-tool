@@ -98,6 +98,7 @@ async function guestJoinUrl(code) {
 const DRUM_EDIT_PX = 46;
 let drumZoom = 0;
 let noteZoom = 0;
+let noteRowPx = 28;
 
 function playerIdFromTouch(id) {
   const value = String(id ?? '');
@@ -2004,6 +2005,13 @@ export async function createHostView({ lite } = {}) {
     return hostNoteStepPx();
   }
 
+  /** Row height is plain px — pinch and the scrollbar grips drive it. */
+  function applyNoteRowPx(px) {
+    noteRowPx = Math.max(10, Math.min(64, Number(px) || 28));
+    paintHostRoll();
+    return noteRowPx;
+  }
+
   /** Pending debounced repaint of the open sheet during a recording burst. */
   let rollPaintTimer = 0;
 
@@ -2019,7 +2027,9 @@ export async function createHostView({ lite } = {}) {
       notes: allLoopNotes(),
       steps: state.noteSteps,
       stepPx: hostNoteStepPx(),
+      rowPx: noteRowPx,
       onZoom: applyNoteStepPx,
+      onZoomY: applyNoteRowPx,
       pitchesFor,
       lanes,
       colorFor: (note) => INSTRUMENT_COLORS[storedInstrument(note.instrument)] || '#e0a12e',

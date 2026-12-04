@@ -3,22 +3,38 @@
  *
  * Drives a real Chrome renderer through CDP, plays the session for a fixed
  * window and reports the renderer task time each page burns while idle and
- * while a finger is dragging across the pad.
+ * while a finger is dragging across the pad. Besides task time it now also
+ * tracks WS traffic in bytes, layout/style recalcs, JS heap, long animation
+ * frames and the host audio context's underrun stats.
+ *
+ * Flags: --mobile (controller at 390x844@3x), --guests N (extra passive
+ * controllers in the same room), --sampler (4th phase: SMP pads).
  *
  * Usage: node scripts/perf-probe.mjs --url http://127.0.0.1:43117 --label after
  */
 
 import { writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import puppeteer from 'puppeteer-core';
 
-const args = Object.fromEntries(
-  process.argv
-    .slice(2)
-    .join(' ')
-    .matchAll(/--([\w-]+)[= ]([^\s]+)/g)
-    .map((match) => [match[1], match[2]]),
-);
+// Flags may be bare (--sampler) or carry a value (--guests 3 / --url=…).
+const args = {};
+{
+  const tokens = process.argv.slice(2);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const match = /^--([\w-]+)(?:=(.*))?$/.exec(tokens[i]);
+    if (!match) continue;
+    if (match[2] !== undefined) args[match[1]] = match[2];
+    else if (tokens[i + 1] !== undefined && !tokens[i + 1].startsWith('--')) {
+      args[match[1]] = tokens[i + 1];
+      i += 1;
+    } else args[match[1]] = 'true';
+  }
+}
+
+const flag = (name) => args[name] === 'true' || args[name] === true;
 
 const BASE_URL = args.url ?? 'http://127.0.0.1:43117';
 const LABEL = args.label ?? 'run';
@@ -31,13 +47,25 @@ const CHROME =
     : '/opt/google/chrome/chrome');
 const PHASE_MS = Number(args.phase ?? 10000);
 const DRAG_HZ = Number(args.dragHz ?? 120);
-const OUT = args.out ?? `/tmp/perf-${LABEL}.json`;
+const OUT = args.out ?? path.join(os.tmpdir(), `perf-${LABEL}.json`);
+const MOBILE = flag('mobile');
+const GUESTS = Math.max(1, Number(args.guests) || 1);
+const SAMPLER = flag('sampler');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Counts the work the page itself asks for, independent of CPU noise. */
 function instrument() {
-  window.__probe = { raf: 0, wsSend: 0, wsRecv: 0, audioNodes: 0 };
+  window.__probe = {
+    raf: 0,
+    wsSend: 0,
+    wsRecv: 0,
+    wsBytesSend: 0,
+    wsBytesRecv: 0,
+    audioNodes: 0,
+    loaf: { count: 0, maxMs: 0, forcedMs: 0 },
+  };
+  const bytes = (data) => (typeof data === 'string' ? data.length : data?.byteLength || 0);
   const raf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = (callback) =>
     raf((time) => {
@@ -47,7 +75,12 @@ function instrument() {
   const send = WebSocket.prototype.send;
   WebSocket.prototype.send = function patchedSend(...rest) {
     window.__probe.wsSend += 1;
+    window.__probe.wsBytesSend += bytes(rest[0]);
     return send.apply(this, rest);
+  };
+  const heard = (event) => {
+    window.__probe.wsRecv += 1;
+    window.__probe.wsBytesRecv += bytes(event.data);
   };
   const addEventListener = WebSocket.prototype.addEventListener;
   WebSocket.prototype.addEventListener = function patchedAdd(type, listener, ...rest) {
@@ -56,7 +89,7 @@ function instrument() {
         this,
         type,
         (event) => {
-          window.__probe.wsRecv += 1;
+          heard(event);
           return listener(event);
         },
         ...rest,
@@ -75,13 +108,30 @@ function instrument() {
         this,
         typeof listener === 'function'
           ? (event) => {
-              window.__probe.wsRecv += 1;
+              heard(event);
               return listener(event);
             }
           : listener,
       );
     },
   });
+
+  /* Long animation frames expose forced-sync-layout cost per script. */
+  try {
+    if (PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')) {
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          window.__probe.loaf.count += 1;
+          window.__probe.loaf.maxMs = Math.max(window.__probe.loaf.maxMs, entry.duration);
+          for (const script of entry.scripts ?? []) {
+            window.__probe.loaf.forcedMs += script.forcedStyleAndLayoutDuration || 0;
+          }
+        }
+      }).observe({ entryTypes: ['long-animation-frame'] });
+    }
+  } catch {
+    // Observer support is optional — the counters just stay zero.
+  }
 
   // Anything allocating an audio node mid-performance shows up here.
   for (const name of [
@@ -128,12 +178,36 @@ function instrument() {
 async function metrics(page) {
   const list = await page.client.send('Performance.getMetrics');
   const byName = Object.fromEntries(list.metrics.map(({ name, value }) => [name, value]));
-  const probe = await page.evaluate(() => ({ ...window.__probe }));
-  return { ...byName, ...probe, wall: Date.now() };
+  const probe = await page.evaluate(() => {
+    const src = window.__probe || {};
+    const out = { ...src, loaf: { ...(src.loaf || {}) } };
+    // maxMs is reported per phase — restart the window each sample.
+    if (src.loaf) src.loaf.maxMs = 0;
+    return out;
+  });
+  const audio = await page.evaluate(() => {
+    try {
+      // Tone 15's Context facade keeps the real AudioContext under
+      // _nativeEventTarget; a directly-injected context is already raw.
+      const wrap = globalThis.__jam?.audio?.engine?.tone?.getContext?.()?.rawContext;
+      const raw =
+        wrap instanceof AudioContext ? wrap : wrap?._nativeEventTarget instanceof AudioContext ? wrap._nativeEventTarget : wrap;
+      if (!raw) return null;
+      return {
+        baseLatency: raw.baseLatency ?? null,
+        quantum: raw.renderQuantumSize ?? null,
+        stats: raw.playbackStats?.toJSON?.() ?? null,
+      };
+    } catch {
+      return null;
+    }
+  });
+  return { ...byName, ...probe, audio, wall: Date.now() };
 }
 
 function diff(before, after, name) {
   const seconds = (after.wall - before.wall) / 1000;
+  const underrun = (point, key) => (point.audio?.stats ? point.audio.stats[key] || 0 : null);
   return {
     phase: name,
     from: before.wall,
@@ -143,10 +217,22 @@ function diff(before, after, name) {
     scriptPercent: Number((((after.ScriptDuration - before.ScriptDuration) / seconds) * 100).toFixed(1)),
     layoutPercent: Number((((after.LayoutDuration - before.LayoutDuration) / seconds) * 100).toFixed(1)),
     stylePercent: Number((((after.RecalcStyleDuration - before.RecalcStyleDuration) / seconds) * 100).toFixed(1)),
+    layoutCount: (after.LayoutCount ?? 0) - (before.LayoutCount ?? 0),
+    recalcStyleCount: (after.RecalcStyleCount ?? 0) - (before.RecalcStyleCount ?? 0),
+    jsHeapMB: Number(((after.JSHeapUsedSize ?? 0) / 1048576).toFixed(1)),
     rafPerSecond: Number(((after.raf - before.raf) / seconds).toFixed(1)),
     wsSendPerSecond: Number(((after.wsSend - before.wsSend) / seconds).toFixed(1)),
     wsRecvPerSecond: Number(((after.wsRecv - before.wsRecv) / seconds).toFixed(1)),
+    wsBytesSentPerSecond: Number(((after.wsBytesSend - before.wsBytesSend) / seconds).toFixed(0)),
+    wsBytesRecvPerSecond: Number(((after.wsBytesRecv - before.wsBytesRecv) / seconds).toFixed(0)),
+    loafCount: (after.loaf?.count ?? 0) - (before.loaf?.count ?? 0),
+    maxLoafMs: Number((after.loaf?.maxMs ?? 0).toFixed(1)),
+    forcedLayoutMs: Number(((after.loaf?.forcedMs ?? 0) - (before.loaf?.forcedMs ?? 0)).toFixed(1)),
     audioNodesCreated: after.audioNodes - before.audioNodes,
+    audioUnderruns: underrun(after, 'underrunEvents') == null ? null : underrun(after, 'underrunEvents') - (underrun(before, 'underrunEvents') ?? 0),
+    audioUnderrunMs: underrun(after, 'underrunDuration') == null ? null : Number((underrun(after, 'underrunDuration') - (underrun(before, 'underrunDuration') ?? 0)).toFixed(1)),
+    baseLatencyMs: after.audio?.baseLatency == null ? null : Number((after.audio.baseLatency * 1000).toFixed(1)),
+    quantumSize: after.audio?.quantum ?? null,
     domNodes: after.Nodes,
   };
 }
@@ -168,9 +254,9 @@ async function launch() {
   });
 }
 
-async function openPage(browser, url) {
+async function openPage(browser, url, viewport = { width: 1280, height: 800 }) {
   const page = await browser.newPage();
-  await page.setViewport({ width: 1280, height: 800 });
+  await page.setViewport(viewport);
   await page.evaluateOnNewDocument(instrument);
   page.client = await page.createCDPSession();
   await page.client.send('Performance.enable');
@@ -207,8 +293,6 @@ async function drag(page, ms, hz) {
 }
 
 const hostBrowser = await launch();
-const controllerBrowser = await launch();
-
 const host = await openPage(hostBrowser, `${BASE_URL}/${HOST_QUERY}`);
 await host.waitForSelector('#splash-start');
 await host.evaluate(() => document.getElementById('splash-start').click());
@@ -216,23 +300,49 @@ await host.waitForFunction(() => document.getElementById('host-audio-status').da
 await host.evaluate(() => document.getElementById('btn-transport').click());
 const code = await host.$eval('#host-code', (node) => node.textContent.trim());
 
-const controller = await openPage(controllerBrowser, `${BASE_URL}/?role=controller&code=${code}`);
-await controller.waitForFunction(() => document.getElementById('controller-status').dataset.state === 'online');
+/* Controller 0 does the gestures; guests 1..N just hold the room open — the
+   host fans host:state/host:pulse out to them, which is what the --guests
+   run is measuring. */
+const controllerViewport = MOBILE ? { width: 390, height: 844, deviceScaleFactor: 3 } : { width: 1280, height: 800 };
+const controllers = [];
+for (let i = 0; i < GUESTS; i += 1) {
+  const browser = await launch();
+  const page = await openPage(browser, `${BASE_URL}/?role=controller&code=${code}`, controllerViewport);
+  await page.waitForFunction(() => document.getElementById('controller-status').dataset.state === 'online');
+  controllers.push({ browser, page });
+}
+const controller = controllers[0].page;
 await sleep(1500);
 
 const report = {
   label: LABEL,
   url: BASE_URL,
   code,
-  browserPids: { host: hostBrowser.process().pid, controller: controllerBrowser.process().pid },
-  phases: { host: [], controller: [] },
+  guests: GUESTS,
+  browserPids: { host: hostBrowser.process().pid, controllers: controllers.map(({ browser }) => browser.process().pid) },
+  phases: { host: [], controller: [], guests: [] },
 };
 
-const idleBefore = { host: await metrics(host), controller: await metrics(controller) };
+async function snapshot() {
+  return {
+    host: await metrics(host),
+    controllers: await Promise.all(controllers.map(({ page }) => metrics(page))),
+  };
+}
+
+function pushDiffs(before, after, name) {
+  report.phases.host.push(diff(before.host, after.host, name));
+  report.phases.controller.push(diff(before.controllers[0], after.controllers[0], name));
+  for (let i = 1; i < after.controllers.length; i += 1) {
+    const list = (report.phases.guests[i - 1] ??= []);
+    list.push(diff(before.controllers[i], after.controllers[i], name));
+  }
+}
+
+let before = await snapshot();
 await sleep(PHASE_MS);
-const idleAfter = { host: await metrics(host), controller: await metrics(controller) };
-report.phases.host.push(diff(idleBefore.host, idleAfter.host, 'idle'));
-report.phases.controller.push(diff(idleBefore.controller, idleAfter.controller, 'idle'));
+let after = await snapshot();
+pushDiffs(before, after, 'idle');
 
 // Load scenario mirrors jam-scenario: the host notes sheet stays open while
 // the guest arms Rec, slides across the pad, then switches the pad to FX.
@@ -242,20 +352,58 @@ await host.waitForFunction(() => !document.getElementById('host-notes-sheet').hi
 await controller.waitForFunction(() => !document.getElementById('controller-loop').disabled);
 await controller.evaluate(() => document.getElementById('controller-loop').click());
 
-const recBefore = { host: await metrics(host), controller: await metrics(controller) };
+before = await snapshot();
 const moves = await drag(controller, PHASE_MS, DRAG_HZ);
-const recAfter = { host: await metrics(host), controller: await metrics(controller) };
+after = await snapshot();
 report.dispatchedMoves = moves;
-report.phases.host.push(diff(recBefore.host, recAfter.host, 'rec-drag'));
-report.phases.controller.push(diff(recBefore.controller, recAfter.controller, 'rec-drag'));
+pushDiffs(before, after, 'rec-drag');
 
 await controller.evaluate(() => document.querySelector('#controller-pad-mode [data-padmode="fx"]').click());
-const fxBefore = { host: await metrics(host), controller: await metrics(controller) };
+before = await snapshot();
 const fxMoves = await drag(controller, PHASE_MS, DRAG_HZ);
-const fxAfter = { host: await metrics(host), controller: await metrics(controller) };
+after = await snapshot();
 report.dispatchedFxMoves = fxMoves;
-report.phases.host.push(diff(fxBefore.host, fxAfter.host, 'fxpad'));
-report.phases.controller.push(diff(fxBefore.controller, fxAfter.controller, 'fxpad'));
+pushDiffs(before, after, 'fxpad');
+
+if (SAMPLER) {
+  // Phase 4: SMP mode — hold the synced BEAT loop and tap one-shot pads.
+  await controller.evaluate(() => document.querySelector('#controller-pad-mode [data-padmode="sampler"]').click());
+  await controller.waitForFunction(() => !document.getElementById('controller-sampler').hidden);
+  const pads = await controller.evaluate(() => {
+    const centers = {};
+    for (const pad of document.querySelectorAll('#controller-sampler .sampler-pad[data-sample]')) {
+      const rect = pad.getBoundingClientRect();
+      centers[pad.dataset.sample] = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    }
+    return centers;
+  });
+  before = await snapshot();
+  // The gate pad is held by a synthetic pointer that stays down all phase —
+  // one pointer per pad, so the mouse stays free for the one-shot taps.
+  await controller.evaluate(() => {
+    document
+      .querySelector('#controller-sampler .sampler-pad[data-sample="boombap"]')
+      ?.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 902, bubbles: true, button: 0 }));
+  });
+  const oneshots = ['vineboom', 'bark', 'bonk', 'meow', 'fah', 'brah', 'animewow', 'peanut'].filter((id) => pads[id]);
+  const started = Date.now();
+  let taps = 0;
+  while (Date.now() - started < PHASE_MS - 400) {
+    const pad = pads[oneshots[taps % oneshots.length]];
+    if (pad) await controller.mouse.click(pad.x, pad.y);
+    taps += 1;
+    await sleep(280);
+  }
+  await controller.evaluate(() => {
+    document
+      .querySelector('#controller-sampler .sampler-pad[data-sample="boombap"]')
+      ?.dispatchEvent(new PointerEvent('pointerup', { pointerId: 902, bubbles: true }));
+    document.querySelector('#controller-pad-mode [data-padmode="notes"]').click();
+  });
+  after = await snapshot();
+  report.dispatchedSampleTaps = taps;
+  pushDiffs(before, after, 'sampler');
+}
 
 await controller.evaluate(() => {
   document.querySelector('#controller-pad-mode [data-padmode="notes"]').click();
@@ -268,4 +416,4 @@ report.hostTouchLogEntries = await host.$$eval('#host-log li', (nodes) => nodes.
 writeFileSync(OUT, JSON.stringify(report, null, 2));
 console.log(JSON.stringify(report, null, 2));
 await hostBrowser.close();
-await controllerBrowser.close();
+await Promise.all(controllers.map(({ browser }) => browser.close()));

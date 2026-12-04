@@ -10,6 +10,14 @@ function stepSize(scrollEl) {
   return px >= 6 ? px : ROLL_STEP_PX;
 }
 const ROW_PX = 28;
+const ROW_MIN = 10;
+const ROW_MAX = 64;
+
+/** Row height — variable like stepPx: pinch and the scrollbar grips set it. */
+function rowSize(scrollEl) {
+  const px = Number(scrollEl?.__rowPx);
+  return px >= ROW_MIN && px <= ROW_MAX ? px : ROW_PX;
+}
 const RULER_PX = 26;
 const KEY_PX = 42;
 const OCTAVE = 12;
@@ -27,20 +35,22 @@ const OCTAVE = 12;
  * A strip or resize drag near the sheet edge auto-scrolls it into view.
  * The playhead is a div, not a frame loop.
  */
-export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, onDelete, onMove, onMoveGroup, onResize, onResizeGroup, onPlace, onAudition, onZoom, onSelection, inScale, focusMidi, instrument, selectMode, stepPx: requestedStep, owner, lanes }) {
+export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, onDelete, onMove, onMoveGroup, onResize, onResizeGroup, onPlace, onAudition, onZoom, onZoomY, onSelection, inScale, focusMidi, instrument, selectMode, stepPx: requestedStep, rowPx: requestedRow, owner, lanes }) {
   const laneMode = Array.isArray(lanes) && lanes.length > 0;
   const stepPx = Math.max(6, Number(requestedStep) || Number(scrollEl.__stepPx) || ROLL_STEP_PX);
   scrollEl.__stepPx = stepPx;
+  const rowPx = Math.max(ROW_MIN, Math.min(ROW_MAX, Number(requestedRow) || Number(scrollEl.__rowPx) || ROW_PX));
+  scrollEl.__rowPx = rowPx;
   const previousLeft = scrollEl.scrollLeft;
   const previousTop = scrollEl.scrollTop;
   const previousMidis = scrollEl.__midis;
   let anchorMidi = null;
   let anchorDelta = 0;
   if (previousMidis?.length) {
-    const approx = Math.round((previousTop - RULER_PX) / ROW_PX);
+    const approx = Math.round((previousTop - RULER_PX) / rowPx);
     const index = Math.max(0, Math.min(previousMidis.length - 1, approx));
     anchorMidi = previousMidis[index];
-    anchorDelta = previousTop - (RULER_PX + index * ROW_PX);
+    anchorDelta = previousTop - (RULER_PX + index * rowPx);
   }
   const safeSteps = Math.max(16, steps);
   // Lane mode (sampler hits): rows are the pad lanes top→bottom, no pitch
@@ -68,7 +78,9 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
   scrollEl.__lanes = laneMode ? lanes : null;
   scrollEl.__steps = safeSteps;
   scrollEl.__onZoom = onZoom || null;
+  scrollEl.__onZoomY = onZoomY || null;
   bindPan(scrollEl);
+  bindVscroll(scrollEl);
 
   /* Rows, steps, zoom, instrument, owner and the scale mask make the frame.
      A recording burst changes none of them — only the strips — so patch
@@ -77,6 +89,7 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
     rows.join(','),
     safeSteps,
     stepPx,
+    rowPx,
     selectionKey,
     owner || '',
     inScale ? rows.map((midi) => (inScale(midi) ? '1' : '0')).join('') : '-',
@@ -93,9 +106,9 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
   const sheet = document.createElement('div');
   sheet.className = 'roll__sheet';
   sheet.style.width = `${KEY_PX + safeSteps * stepPx}px`;
-  sheet.style.height = `${RULER_PX + Math.max(1, rows.length) * ROW_PX}px`;
+  sheet.style.height = `${RULER_PX + Math.max(1, rows.length) * rowPx}px`;
   sheet.style.gridTemplateColumns = `${KEY_PX}px ${safeSteps * stepPx}px`;
-  sheet.style.gridTemplateRows = `${RULER_PX}px ${Math.max(1, rows.length) * ROW_PX}px`;
+  sheet.style.gridTemplateRows = `${RULER_PX}px ${Math.max(1, rows.length) * rowPx}px`;
 
   const corner = document.createElement('div');
   corner.className = 'roll__corner';
@@ -129,7 +142,8 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
       if (inScale && !inScale(midi)) key.classList.add('is-blocked');
     }
     key.dataset.midi = String(midi);
-    key.style.top = `${index * ROW_PX}px`;
+    key.style.top = `${index * rowPx}px`;
+    key.style.height = `${rowPx}px`;
     if (laneMode) {
       const lane = lanes[midi];
       bindAudition(key, midi, lane ? (info) => onAudition?.({ ...info, lane: lane.id }) : null);
@@ -141,13 +155,14 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
 
   const grid = document.createElement('div');
   grid.className = 'roll__grid';
-  grid.style.height = `${rows.length * ROW_PX}px`;
+  grid.style.height = `${rows.length * rowPx}px`;
 
   for (let index = 0; index < rows.length; index += 1) {
     const shade = document.createElement('div');
     const blocked = !laneMode && Boolean(inScale && !inScale(rows[index]));
     shade.className = blocked ? 'roll__row is-blocked' : 'roll__row';
-    shade.style.top = `${index * ROW_PX}px`;
+    shade.style.top = `${index * rowPx}px`;
+    shade.style.height = `${rowPx}px`;
     shade.dataset.midi = String(rows[index]);
     shade.setAttribute('aria-hidden', 'true');
     grid.append(shade);
@@ -176,7 +191,7 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
     const duration = noteDuration(note, safeSteps);
     for (const place of stripPlacements(scrollEl, note, pitchesFor, rowOf)) {
       grid.append(
-        makeStrip(scrollEl, note, place.midi, place.row, duration, { steps: safeSteps, stepPx, colorFor, onResize, owner }),
+        makeStrip(scrollEl, note, place.midi, place.row, duration, { steps: safeSteps, stepPx, rowPx, colorFor, onResize, owner }),
       );
     }
   }
@@ -190,16 +205,20 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
   grid.append(playhead, marquee);
   orderStrips(grid, scrollEl);
 
-  keys.style.height = `${rows.length * ROW_PX}px`;
+  keys.style.height = `${rows.length * rowPx}px`;
   sheet.append(corner, ruler, keys, grid);
+  // The scrollbar overlay is a zero-size grid item at the sheet's top-right —
+  // sticky top/right pins it to the scrollport corner at any scroll offset.
+  if (scrollEl.__vscroll) sheet.append(scrollEl.__vscroll);
   scrollEl.replaceChildren(sheet);
   scrollEl.scrollLeft = previousLeft;
   if (anchorMidi != null && rowOf.has(anchorMidi)) {
-    scrollEl.scrollTop = Math.max(0, RULER_PX + rowOf.get(anchorMidi) * ROW_PX + anchorDelta);
+    scrollEl.scrollTop = Math.max(0, RULER_PX + rowOf.get(anchorMidi) * rowPx + anchorDelta);
   } else {
     scrollEl.scrollTop = previousTop;
   }
   markScrollEdges(scrollEl, 'both');
+  scrollEl.__paintVscroll?.();
   scrollEl.__onSelection?.(scrollEl.__selected);
   return { notes: notes.length, steps: safeSteps };
 }
@@ -252,7 +271,7 @@ function stripPlacements(scrollEl, note, pitchesFor, rowOf) {
 }
 
 /** One note strip: geometry, colors and the drag/resize bindings for a row. */
-function makeStrip(scrollEl, note, midi, row, duration, { steps, stepPx, colorFor, onResize, owner }) {
+function makeStrip(scrollEl, note, midi, row, duration, { steps, stepPx, rowPx = ROW_PX, colorFor, onResize, owner }) {
   const lanes = scrollEl.__lanes;
   const lane = lanes ? lanes[midi] : null;
   const strip = pressable('roll__note');
@@ -267,9 +286,11 @@ function makeStrip(scrollEl, note, midi, row, duration, { steps, stepPx, colorFo
   const width = Math.max(stepPx - 2, duration * stepPx - 2);
   strip.style.left = `${note.step * stepPx + 1}px`;
   strip.style.width = `${width}px`;
-  strip.style.top = `${row * ROW_PX + 3}px`;
+  strip.style.top = `${row * rowPx + 3}px`;
+  strip.style.height = `${Math.max(6, rowPx - 6)}px`;
   strip.style.background = colorFor(note);
   strip.textContent = lane ? lane.label : midiToName(midi);
+  if (rowPx < 20) strip.classList.add('is-tiny');
   strip.setAttribute(
     'aria-label',
     lane ? `${lane.label} hit, delete or drag` : `${midiToName(midi)}, delete, move, or drag the right edge`,
@@ -296,6 +317,7 @@ function makeStrip(scrollEl, note, midi, row, duration, { steps, stepPx, colorFo
  */
 function patchRollNotes(grid, scrollEl, notes, { steps, pitchesFor, colorFor, onResize, owner }) {
   const stepPx = stepSize(scrollEl);
+  const rowPx = rowSize(scrollEl);
   const rowOf = new Map((scrollEl.__midis || []).map((midi, index) => [midi, index]));
   const wanted = new Map();
   for (const note of notes) {
@@ -320,6 +342,7 @@ function patchRollNotes(grid, scrollEl, notes, { steps, pitchesFor, colorFor, on
     const next = makeStrip(scrollEl, item.note, item.midi, item.row, item.duration, {
       steps,
       stepPx,
+      rowPx,
       colorFor,
       onResize,
       owner,
@@ -351,10 +374,11 @@ export function scrollRollToMidi(scrollEl, midi) {
       0,
     );
   }
-  const usable = Math.max(ROW_PX, view - RULER_PX);
-  const rowTop = RULER_PX + index * ROW_PX;
+  const rowPx = rowSize(scrollEl);
+  const usable = Math.max(rowPx, view - RULER_PX);
+  const rowTop = RULER_PX + index * rowPx;
   const max = Math.max(0, scrollEl.scrollHeight - view);
-  const target = rowTop - RULER_PX - (usable - ROW_PX) / 2;
+  const target = rowTop - RULER_PX - (usable - rowPx) / 2;
   scrollEl.scrollTop = Math.min(max, Math.max(0, target));
   return true;
 }
@@ -467,13 +491,18 @@ function bindPan(scrollEl) {
     'pointerdown',
     (event) => {
       if (event.button !== 0) return;
+      if (event.target.closest?.('.roll__vscroll')) return;
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
       if (pointers.size !== 2 || pinch) return;
       const [a, b] = [...pointers.values()];
       const rect = scrollEl.getBoundingClientRect();
       pinch = {
-        d0: Math.max(24, Math.hypot(a.x - b.x, a.y - b.y)),
+        rawDx0: Math.abs(a.x - b.x),
+        rawDy0: Math.abs(a.y - b.y),
+        dx0: Math.max(24, Math.abs(a.x - b.x)),
+        dy0: Math.max(24, Math.abs(a.y - b.y)),
         step0: stepSize(scrollEl),
+        row0: rowSize(scrollEl),
         anchorX: scrollEl.scrollLeft + (a.x + b.x) / 2 - rect.left - KEY_PX,
         anchorY: scrollEl.scrollTop + (a.y + b.y) / 2 - rect.top - RULER_PX,
         raf: 0,
@@ -503,18 +532,31 @@ function bindPan(scrollEl) {
     const [a, b] = [...pointers.values()];
     if (!a || !b) return;
     const rect = scrollEl.getBoundingClientRect();
-    const spread = Math.hypot(a.x - b.x, a.y - b.y);
-    const wanted = pinch.step0 * Math.max(0.2, Math.min(6, spread / pinch.d0));
-    const applied = scrollEl.__onZoom?.(wanted) ?? wanted;
+    // Separate axes: horizontal spread sizes the steps, vertical sizes the
+    // rows — a tall pinch squashes the grid without touching its width.
+    const spreadX = Math.abs(a.x - b.x);
+    const spreadY = Math.abs(a.y - b.y);
+    /* A gesture that only moves one axis must leave the other alone — a
+       sideways pinch has a dead ~0px vertical axis, and without the floor
+       check its ratio would collapse the rows. An axis zooms only when its
+       spread is real (>16px somewhere) and moved >12px from its start. */
+    const zoomedX = Math.max(spreadX, pinch.rawDx0) > 16 && Math.abs(spreadX - pinch.rawDx0) > 12;
+    const zoomedY = Math.max(spreadY, pinch.rawDy0) > 16 && Math.abs(spreadY - pinch.rawDy0) > 12;
+    const appliedX = zoomedX
+      ? (scrollEl.__onZoom?.(pinch.step0 * Math.max(0.2, Math.min(6, spreadX / pinch.dx0))) ?? pinch.step0)
+      : pinch.step0;
+    const appliedY = zoomedY
+      ? (scrollEl.__onZoomY?.(pinch.row0 * Math.max(0.2, Math.min(6, spreadY / pinch.dy0))) ?? pinch.row0)
+      : pinch.row0;
     const midX = (a.x + b.x) / 2;
     const midY = (a.y + b.y) / 2;
-    scrollEl.scrollLeft = Math.max(0, KEY_PX + pinch.anchorX * (applied / pinch.step0) - (midX - rect.left));
-    scrollEl.scrollTop = Math.max(0, RULER_PX + pinch.anchorY - (midY - rect.top));
+    scrollEl.scrollLeft = Math.max(0, KEY_PX + pinch.anchorX * (appliedX / pinch.step0) - (midX - rect.left));
+    scrollEl.scrollTop = Math.max(0, RULER_PX + pinch.anchorY * (appliedY / pinch.row0) - (midY - rect.top));
   };
 
   scrollEl.addEventListener('pointerdown', (event) => {
     if (pinch || event.button !== 0) return;
-    if (event.target.closest('.roll__note, .roll__keys')) return;
+    if (event.target.closest('.roll__note, .roll__keys, .roll__vscroll')) return;
     const grid = scrollEl.querySelector('.roll__grid');
     const local = gridPoint(grid, event);
     drag = {
@@ -639,7 +681,7 @@ function bindPan(scrollEl) {
     const point = gridPoint(grid, event);
     if (point.y < 0 || point.y > grid.clientHeight || point.x < 0) return;
     const step = Math.max(0, Math.min(steps - 1, Math.floor(point.x / stepSize(scrollEl))));
-    const row = Math.max(0, Math.min(midis.length - 1, Math.floor(point.y / ROW_PX)));
+    const row = Math.max(0, Math.min(midis.length - 1, Math.floor(point.y / rowSize(scrollEl))));
     const midi = midis[row];
     if (!Number.isFinite(midi)) return;
     if (scrollEl.__inScale && !scrollEl.__inScale(midi)) return;
@@ -811,7 +853,7 @@ function midiAtEvent(scrollEl, event) {
   const rect = grid.getBoundingClientRect();
   const localY = event.clientY - rect.top;
   if (localY < 0 || localY > rect.height) return null;
-  const row = Math.max(0, Math.min(midis.length - 1, Math.floor(localY / ROW_PX)));
+  const row = Math.max(0, Math.min(midis.length - 1, Math.floor(localY / rowSize(scrollEl))));
   const midi = midis[row];
   return Number.isFinite(midi) ? midi : null;
 }
@@ -882,11 +924,12 @@ function bindStrip(strip, scrollEl, steps) {
       const dy = point.clientY - startY + (scrollEl.scrollTop - startTop);
       const stepPx = stepSize(scrollEl);
       const deltaStep = Math.round(dx / stepPx);
+      const rowPx = rowSize(scrollEl);
       // Row indices grow downward; pitch midis shrink. Lane strips store the
       // row index as their "midi", so the sign flips between the two modes.
-      const deltaRow = Math.round(dy / ROW_PX);
+      const deltaRow = Math.round(dy / rowPx);
       const deltaMidi = scrollEl.__lanes ? deltaRow : -deltaRow;
-      const shift = `translate(${deltaStep * stepPx}px, ${deltaRow * ROW_PX}px)`;
+      const shift = `translate(${deltaStep * stepPx}px, ${deltaRow * rowPx}px)`;
       if (!selectMode) {
         strip.style.transform = shift;
         return;
@@ -933,7 +976,7 @@ function bindStrip(strip, scrollEl, steps) {
       }
       const stepPx = stepSize(scrollEl);
       const deltaStep = Math.round(dx / stepPx);
-      const deltaRow = Math.round(dy / ROW_PX);
+      const deltaRow = Math.round(dy / rowSize(scrollEl));
       const deltaMidi = scrollEl.__lanes ? deltaRow : -deltaRow;
       const grid = scrollEl.querySelector('.roll__grid');
       const members = selectMode
@@ -987,7 +1030,8 @@ function noteBox(strip) {
   const left = parseFloat(strip.style.left) || 0;
   const top = parseFloat(strip.style.top) || 0;
   const width = parseFloat(strip.style.width) || stepSize(strip.closest('.roll'));
-  return { left, top, right: left + width, bottom: top + 22 };
+  const height = parseFloat(strip.style.height) || rowSize(strip.closest('.roll')) - 6;
+  return { left, top, right: left + width, bottom: top + height };
 }
 
 function intersects(a, b) {
@@ -1016,4 +1060,108 @@ function paintSelection(scrollEl) {
 function setSelected(scrollEl, ids) {
   scrollEl.__selected = new Set(ids);
   paintSelection(scrollEl);
+}
+
+/**
+ * A real scrollbar stand-in pinned to the tape's right edge. The thumb
+ * keeps the native proportions — dragging its TOP or BOTTOM edge stretches
+ * it, which is exactly "more of the tape must fit", so rows shrink or
+ * grow. The middle drags the scroll like a native thumb; a track click
+ * page-jumps. On touch devices the pinch does the same job.
+ */
+function bindVscroll(scrollEl) {
+  if (scrollEl.__vscroll) return;
+  const rail = document.createElement('div');
+  rail.className = 'roll__vscroll';
+  rail.setAttribute('aria-hidden', 'true');
+  const track = document.createElement('div');
+  track.className = 'roll__vtrack';
+  const thumb = document.createElement('div');
+  thumb.className = 'roll__vthumb';
+  const gripTop = document.createElement('i');
+  gripTop.className = 'roll__vgrip roll__vgrip--top';
+  const gripBottom = document.createElement('i');
+  gripBottom.className = 'roll__vgrip roll__vgrip--bottom';
+  thumb.append(gripTop, gripBottom);
+  rail.append(track, thumb);
+  scrollEl.__vscroll = rail;
+
+  const paint = () => {
+    const viewH = scrollEl.clientHeight;
+    const maxScroll = Math.max(0, scrollEl.scrollHeight - viewH);
+    const rows = Math.max(1, scrollEl.__midis?.length || 1);
+    const contentH = RULER_PX + rows * rowSize(scrollEl);
+    const thumbH = Math.max(18, Math.min(viewH, (viewH * viewH) / Math.max(viewH, contentH)));
+    const top = maxScroll ? (scrollEl.scrollTop / maxScroll) * (viewH - thumbH) : 0;
+    thumb.style.top = `${top}px`;
+    thumb.style.height = `${thumbH}px`;
+    track.style.height = `${viewH}px`;
+    rail.hidden = !maxScroll || viewH < 40;
+  };
+  scrollEl.__paintVscroll = paint;
+  scrollEl.addEventListener('scroll', paint, { passive: true });
+  new ResizeObserver(paint).observe(scrollEl);
+  paint();
+
+  /** Track click page-jumps like a native scrollbar's. */
+  track.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = scrollEl.getBoundingClientRect();
+    const viewH = scrollEl.clientHeight;
+    const frac = (event.clientY - rect.top) / Math.max(1, viewH);
+    scrollEl.scrollTop = frac * (scrollEl.scrollHeight - viewH);
+  });
+
+  thumb.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = thumb.getBoundingClientRect();
+    // The grips mark the stretch edges; the same zone without the grip
+    // still catches a near miss.
+    const zone =
+      event.target === gripTop || event.clientY - rect.top <= 9
+        ? 'top'
+        : event.target === gripBottom || rect.bottom - event.clientY <= 9
+          ? 'bottom'
+          : 'mid';
+    const rollRect = scrollEl.getBoundingClientRect();
+    const viewH = scrollEl.clientHeight;
+    const maxScroll = Math.max(1, scrollEl.scrollHeight - viewH);
+    const thumbH = rect.height;
+    const grab = event.clientY - rect.top;
+    const startY = event.clientY;
+    try {
+      thumb.setPointerCapture(event.pointerId);
+    } catch {
+      // The drag still listens on the window.
+    }
+    const move = (ev) => {
+      if (ev.pointerId !== event.pointerId) return;
+      ev.preventDefault();
+      if (zone === 'mid') {
+        const frac = (ev.clientY - rollRect.top - grab) / Math.max(1, viewH - thumbH);
+        scrollEl.scrollTop = Math.max(0, Math.min(maxScroll, frac * maxScroll));
+        return;
+      }
+      // Thumb length IS the visible fraction: stretching it demands the
+      // rows squeeze until track/content matches the new thumb size.
+      const dy = ev.clientY - startY;
+      const nextH = Math.max(18, Math.min(viewH, thumbH + (zone === 'top' ? -dy : dy)));
+      const rowsLen = Math.max(1, scrollEl.__midis?.length || 1);
+      const wanted = (viewH * viewH) / nextH - RULER_PX;
+      scrollEl.__onZoomY?.(wanted / rowsLen);
+    };
+    const up = (ev) => {
+      if (ev.pointerId !== event.pointerId) return;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+    };
+    window.addEventListener('pointermove', move, { passive: false });
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  });
 }

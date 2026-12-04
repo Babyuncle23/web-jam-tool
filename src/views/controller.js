@@ -327,6 +327,7 @@ export async function createControllerView({ code, name } = {}) {
   }
 
   let noteZoom = 0;
+  let noteRowPx = 28;
 
   function guestNoteStepPx() {
     const steps = Math.max(16, state.noteSteps || 32);
@@ -346,6 +347,13 @@ export async function createControllerView({ code, name } = {}) {
     noteZoom = span > 0 ? Math.max(0, Math.min(1, (px - fit) / span)) : 0;
     paintGuestNotes();
     return guestNoteStepPx();
+  }
+
+  /** Row height is plain px — pinch and the scrollbar grips drive it. */
+  function applyGuestNoteRowPx(px) {
+    noteRowPx = Math.max(10, Math.min(64, Number(px) || 28));
+    paintGuestNotes();
+    return noteRowPx;
   }
 
   /* While any player is recording the host pushes a fresh loopNotes map every
@@ -373,7 +381,9 @@ export async function createControllerView({ code, name } = {}) {
       notes: state.marks,
       steps: state.noteSteps,
       stepPx: guestNoteStepPx(),
+      rowPx: noteRowPx,
       onZoom: applyGuestNoteStepPx,
+      onZoomY: applyGuestNoteRowPx,
       pitchesFor,
       lanes,
       colorFor: (note) => INSTRUMENT_COLORS[storedInstrument(note.instrument)] || '#e0a12e',

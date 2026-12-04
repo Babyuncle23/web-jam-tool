@@ -1636,6 +1636,8 @@ input[type='range'] {
 }
 
 .roll__corner {
+  grid-column: 1;
+  grid-row: 1;
   position: sticky;
   top: 0;
   left: 0;
@@ -1646,6 +1648,8 @@ input[type='range'] {
 }
 
 .roll__keys {
+  grid-column: 1;
+  grid-row: 2;
   position: sticky;
   left: 0;
   z-index: 4;
@@ -1699,6 +1703,8 @@ input[type='range'] {
 }
 
 .roll__ruler {
+  grid-column: 2;
+  grid-row: 1;
   position: sticky;
   top: 0;
   /* Above every strip — a dragged or selected note slides under the ruler. */
@@ -1733,6 +1739,8 @@ input[type='range'] {
 }
 
 .roll__grid {
+  grid-column: 2;
+  grid-row: 2;
   position: relative;
   background: var(--bg-elevated);
   /* Strips stay inside the note field — a drag or a wrap-around tail never
@@ -1807,6 +1815,100 @@ input[type='range'] {
   width: 4px;
   border-radius: 2px;
   background: var(--bg-elevated);
+}
+
+/* Rows squeezed past readable height: keep the strip, drop the caption. */
+.roll__note.is-tiny {
+  font-size: 0;
+  padding: 0 6px 0 2px;
+  border-width: 1px;
+  border-radius: 4px;
+}
+
+/* Vertical zoom scrollbar: a zero-size grid item pinned by sticky top/right
+   to the scrollport corner — the thumb's edges stretch the row height.
+   It overlays the grid column only, so the track never covers the keys —
+   and every real item needs its own definite grid placement: a spanning
+   overlay would occupy their cells and push them into implicit rows. */
+.roll__vscroll {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  justify-self: end;
+  align-self: start;
+  width: 0;
+  height: 0;
+  position: sticky;
+  top: 0;
+  right: 0;
+  z-index: 8;
+  pointer-events: none;
+}
+
+.roll__vtrack {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 17px;
+  background: rgb(var(--ink-rgb) / 0.1);
+  border-left: 1px solid rgb(var(--ink-rgb) / 0.18);
+  pointer-events: auto;
+}
+
+.roll__vthumb {
+  position: absolute;
+  right: 2px;
+  width: 13px;
+  border-radius: 6px;
+  background: rgb(var(--ink-rgb) / 0.42);
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.roll__vthumb:active {
+  cursor: grabbing;
+  background: rgb(var(--ink-rgb) / 0.6);
+}
+
+.roll__vgrip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 9px;
+  cursor: ns-resize;
+}
+
+.roll__vgrip--top {
+  top: 0;
+}
+
+.roll__vgrip--bottom {
+  bottom: 0;
+}
+
+.roll__vgrip::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  height: 2px;
+  border-radius: 1px;
+  background: rgb(var(--ink-rgb) / 0.75);
+}
+
+.roll__vgrip--top::after {
+  top: 2px;
+}
+
+.roll__vgrip--bottom::after {
+  bottom: 2px;
+}
+
+/* Touch zooms by pinch — the grip edges are too small for fingers. */
+@media (pointer: coarse) {
+  .roll__vscroll {
+    display: none;
+  }
 }
 
 .roll__playhead {
@@ -2830,6 +2932,14 @@ input[type='range'] {
 .inst-card__more {
   width: 100%;
   min-height: 48px;
+  background: var(--bg-elevated);
+}
+
+/* AUTO (bass card) shares MORE's plain look — it is an action, not a toggle:
+   each tap rolls a new line into the loop. */
+.inst-card__auto {
+  width: 100%;
+  min-height: 40px;
   background: var(--bg-elevated);
 }
 
