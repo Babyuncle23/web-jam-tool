@@ -505,8 +505,14 @@ function segmentVoice(voiceId) {
  * pending attack is enforced per slot — see releaseSlot/chokeSlot and the
  * mono voice's release.
  */
-function floorTime(tone, time) {
-  const floor = (tone.getContext().rawContext?.currentTime ?? 0) + 0.001;
+function floorTime(tone, time, node) {
+  const raw = node?.context?.rawContext ?? tone.getContext().rawContext;
+  // Offline renders tick the transport in coarse chunks, so the context clock
+  // can be way ahead of the event time — there is no "past" to guard against.
+  const now = typeof OfflineAudioContext !== 'undefined' && raw instanceof OfflineAudioContext
+    ? 0
+    : (raw?.currentTime ?? 0);
+  const floor = now + 0.001;
   return Number.isFinite(time) ? Math.max(time, floor) : tone.now();
 }
 
@@ -522,7 +528,7 @@ function createMonoVoice(tone, options, destination) {
   return {
     kind: 'mono',
     trigger(frequencies, time, velocity) {
-      const when = floorTime(tone, time);
+      const when = floorTime(tone, time, synth);
       const frequency = frequencies.find((value) => value > 0);
       if (!(frequency > 0)) return;
       lastAttack = Math.max(when, lastAttack + 0.0001);
@@ -531,7 +537,7 @@ function createMonoVoice(tone, options, destination) {
     },
     release(_frequencies, time) {
       if (!on) return;
-      const at = Math.max(floorTime(tone, time), lastAttack + 0.0005);
+      const at = Math.max(floorTime(tone, time, synth), lastAttack + 0.0005);
       synth.triggerRelease(at);
       // Keep the inner source alive (same trick as the pooled voices) so a
       // retrigger restarts instead of rebuilding it.
@@ -636,7 +642,7 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony) {
   return {
     kind: 'sustain',
     trigger(frequencies, time, velocity, { id = 'default' } = {}) {
-      const when = floorTime(tone, time);
+      const when = floorTime(tone, time, pool[0].synth);
       let slots = held.get(id);
       if (slots) {
         for (const slot of slots) releaseSlot(slot, when);
@@ -657,14 +663,14 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony) {
       });
     },
     release(_frequencies, time, id = 'default') {
-      const when = floorTime(tone, time);
+      const when = floorTime(tone, time, pool[0].synth);
       const slots = held.get(id);
       if (!slots) return;
       for (const slot of slots) releaseSlot(slot, when);
       held.delete(id);
     },
     choke(_frequencies, time, id = 'default') {
-      const when = floorTime(tone, time);
+      const when = floorTime(tone, time, pool[0].synth);
       const slots = held.get(id);
       if (!slots) return;
       for (const slot of slots) chokeSlot(slot, when);

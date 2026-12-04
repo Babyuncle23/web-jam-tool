@@ -32,7 +32,6 @@ export const INSTRUMENT_FX = {
 
 export const DRUM_FX = [
   { id: 'cutoff', label: 'Cut' },
-  { id: 'room', label: 'Room' },
 ];
 
 /**
@@ -51,6 +50,7 @@ export const LITE = {
   shortTails: true, // pad release 1.4 s instead of 2.2 s — released voices go quiet sooner (synth.js)
   coarseTouch: true, // host pad moves throttle to ~21 Hz — fewer retriggers and repaints per slide (touch-pad.js)
   cheapViz: true, // pad renderer: desync canvas, baked note layer, flat finger dot, ~30 fps paint cap (touch-pad.js)
+  oneDynamics: true, // one post-FX compressor does the compressor+limiter job — one DynamicsProcessor fewer (engine.js)
 };
 
 /**
@@ -88,7 +88,7 @@ export function defaultFxState() {
     organ: { chorus: 0, room: 1 },
     kalimba: { delay: 0, reverb: 0.5 },
     synth: { room: 0.5, chorus: 0 },
-    drums: { cutoff: 0, room: 0.5 },
+    drums: { cutoff: 0 },
   };
 }
 
@@ -245,32 +245,87 @@ export function createInstrumentBus(tone, lite) {
   roomReverb?.connect(mix);
   hallReverb?.connect(mix);
 
+  /** Each chorus burns two LFO oscillators even at wet 0. Start them on the
+   * first nonzero amount and park them shortly after the wet leg dies —
+   * with the defaults loaded that leaves one LFO running instead of six. */
+  const lazyLfo = (chorus) => {
+    let timer = 0;
+    let on = false;
+    return (want) => {
+      if (!chorus) return;
+      if (want) {
+        if (timer) {
+          clearTimeout(timer);
+          timer = 0;
+        }
+        if (!on) {
+          on = true;
+          chorus.start();
+        }
+        return;
+      }
+      if (timer || !on) return;
+      timer = setTimeout(() => {
+        timer = 0;
+        on = false;
+        try {
+          chorus.stop();
+        } catch {
+          // Bus already disposed — the node is gone either way.
+        }
+      }, 120);
+    };
+  };
+
   const padIn = keep(new tone.Gain(1));
   /** Null in lite: instruments run dry — only the bass cutoff survives. */
   const padChorus = liteFx ? null : keep(new tone.Chorus({ frequency: 0.35, delayTime: 3.2, depth: 0.45, wet: 0 }));
-  if (typeof padChorus?.start === 'function') padChorus.start();
+  const padLfo = lazyLfo(padChorus);
   chain('pad', padIn, ...[padChorus].filter(Boolean), makeUp('pad'));
 
   const bassIn = keep(new tone.Gain(1));
-  /** Null in lite: distortion is off by default, so the node is never built. */
-  const bassDrive = liteFx ? null : keep(new tone.Distortion({ distortion: 0.4, wet: 0, oversample: '2x' }));
+  /** Null in lite: distortion is off by default, so the node is never built.
+   * Parallel rig in full: a waveshaper is nonlinear, so its input must stay
+   * at full level — a level-carrying gate would reshape the drive. A binary
+   * gate starves it when drive is off and explicit dry/wet legs reproduce
+   * the old wet crossfade at the filter input. */
+  const driveIn = liteFx ? null : keep(new tone.Gain(0));
+  const bassDrive = liteFx ? null : keep(new tone.Distortion({ distortion: 0.4, wet: 1, oversample: '2x' }));
+  const driveWet = liteFx ? null : keep(new tone.Gain(0));
+  const driveDry = liteFx ? null : keep(new tone.Gain(1));
   const bassFilter = keep(new tone.Filter({ type: 'lowpass', frequency: 750, Q: 0.5, rolloff: -24 }));
-  chain('bass', bassIn, ...[bassDrive, bassFilter].filter(Boolean), makeUp('bass'));
+  chain('bass', bassIn, ...[driveDry, bassFilter].filter(Boolean), makeUp('bass'));
+  if (bassDrive) {
+    bassIn.connect(driveIn);
+    driveIn.connect(bassDrive);
+    bassDrive.connect(driveWet);
+    driveWet.connect(bassFilter);
+  }
 
   const organIn = keep(new tone.Gain(1));
   /** Null in lite: chorus is off by default — the organ keeps only its room send. */
   const organChorus = liteFx ? null : keep(new tone.Chorus({ frequency: 1.6, delayTime: 3.4, depth: 0.65, wet: 0 }));
-  if (typeof organChorus?.start === 'function') organChorus.start();
+  const organLfo = lazyLfo(organChorus);
   chain('organ', organIn, ...[organChorus].filter(Boolean), makeUp('organ'));
 
   const kalimbaIn = keep(new tone.Gain(1));
-  /** Null in lite: the delay is off by default, so the node is skipped. */
-  const kalimbaDelay = liteFx ? null : keep(new tone.FeedbackDelay({ delayTime: 0.16, feedback: 0.22, wet: 0 }));
-  chain('kalimba', kalimbaIn, ...[kalimbaDelay].filter(Boolean), makeUp('kalimba'));
+  /** Null in lite: the delay is off by default, so the node is skipped.
+   * Parallel rig in full — a delay is linear, so its input gate can carry
+   * the wet level itself; bypassing starves the loop and the tail rings
+   * out on its own instead of getting cut by a crossfade. */
+  const delayDry = liteFx ? null : keep(new tone.Gain(1));
+  const delayIn = liteFx ? null : keep(new tone.Gain(0));
+  const kalimbaDelay = liteFx ? null : keep(new tone.FeedbackDelay({ delayTime: 0.16, feedback: 0.22, wet: 1 }));
+  chain('kalimba', kalimbaIn, ...[delayDry].filter(Boolean), makeUp('kalimba'));
+  if (kalimbaDelay) {
+    kalimbaIn.connect(delayIn);
+    delayIn.connect(kalimbaDelay);
+    kalimbaDelay.connect(makeup.kalimba);
+  }
 
   const synthIn = keep(new tone.Gain(1));
   const synthChorus = liteFx ? null : keep(new tone.Chorus({ frequency: 1.8, delayTime: 3.5, depth: 0.7, wet: 0 }));
-  if (typeof synthChorus?.start === 'function') synthChorus.start();
+  const synthLfo = lazyLfo(synthChorus);
   chain('synth', synthIn, ...[synthChorus].filter(Boolean), makeUp('synth'));
 
   /** Send taps sit after the audible gate: muting a voice also starves its
@@ -297,6 +352,7 @@ export function createInstrumentBus(tone, lite) {
         if (!padChorus) return;
         const wet = blend([0, 0.28, 0.55], amount);
         wetNow.pad.chorus = wet;
+        padLfo(wet > 0);
         padChorus.wet.rampTo(wet, 0.06);
         punch('pad');
       },
@@ -307,7 +363,9 @@ export function createInstrumentBus(tone, lite) {
         bassDrive.distortion = blend([0, 0.4, 0.72], amount);
         const wet = blend([0, 0.5, 0.82], amount);
         wetNow.bass.drive = wet;
-        bassDrive.wet.rampTo(wet, 0.05);
+        driveIn.gain.rampTo(wet > 0.001 ? 1 : 0, 0.015);
+        driveWet.gain.rampTo(Math.sin((wet * Math.PI) / 2), 0.05);
+        driveDry.gain.rampTo(Math.cos((wet * Math.PI) / 2), 0.05);
         punch('bass');
       },
       cutoff: (amount) => bassFilter.frequency.rampTo(blend([8000, 900, 280], amount), 0.05),
@@ -317,6 +375,7 @@ export function createInstrumentBus(tone, lite) {
         if (!organChorus) return;
         const wet = blend([0, 0.4, 0.7], amount);
         wetNow.organ.chorus = wet;
+        organLfo(wet > 0);
         organChorus.wet.rampTo(wet, 0.06);
         punch('organ');
       },
@@ -331,7 +390,8 @@ export function createInstrumentBus(tone, lite) {
         if (!kalimbaDelay) return;
         const wet = blend([0, 0.28, 0.5], amount);
         wetNow.kalimba.delay = wet;
-        kalimbaDelay.wet.rampTo(wet, 0.05);
+        delayIn.gain.rampTo(Math.sin((wet * Math.PI) / 2), 0.05);
+        delayDry.gain.rampTo(Math.cos((wet * Math.PI) / 2), 0.05);
         punch('kalimba');
       },
       reverb: (amount) => {
@@ -354,6 +414,7 @@ export function createInstrumentBus(tone, lite) {
         synthChorus.frequency.rampTo(blend([0.3, 1.6, 3.2], amount), 0.06);
         const wet = blend([0, 0.5, 0.85], amount);
         wetNow.synth.chorus = wet;
+        synthLfo(wet > 0);
         synthChorus.wet.rampTo(wet, 0.06);
         punch('synth');
       },
@@ -388,14 +449,15 @@ export function createInstrumentBus(tone, lite) {
 }
 
 /**
- * Drum chain: highshelf, cutoff, a small room (full only). Not wired to the
- * synth. The waveshaper is gone from both rigs — a fixed highshelf stands in
- * for the drive's harmonics and the makeup keeps its old drive wet (0.4)
- * baked in, so the kit keeps the brightness and level the distortion gave.
- * Lite additionally drops the room convolver.
+ * Drum chain: highshelf, cutoff. Not wired to the synth. The waveshaper is
+ * gone from both rigs — a fixed highshelf stands in for the drive's
+ * harmonics and the makeup keeps its old drive wet (0.4) baked in, so the
+ * kit keeps the brightness and level the distortion gave. The room
+ * convolver is gone too — the kit was the cheapest consumer of a whole
+ * convolver, so its default wet (0.17) is folded into the same makeup and
+ * old snapshots that still send `room` no-op through `apply[id]?.()`.
  */
 export function createDrumBus(tone, lite) {
-  const liteFx = Boolean(lite?.reducedFx);
   const input = new tone.Gain(1);
   const output = new tone.Gain(1);
   const audible = new tone.Gain(1);
@@ -403,40 +465,25 @@ export function createDrumBus(tone, lite) {
   /** Cheap brightness to replace the drive's added harmonics. */
   const air = new tone.Filter({ type: 'highshelf', frequency: 3000, gain: 1.5 });
   const filter = new tone.Filter({ type: 'lowpass', frequency: 14000, Q: 0.5, rolloff: -12 });
-  const room = liteFx ? null : new tone.Reverb({ decay: 0.9, wet: 0, preDelay: 0 });
-  /** The drive wet stays baked at its old default — the node is gone but its
-   * level compensation still belongs in the makeup math. */
-  const wetNow = { drive: 0.4, room: 0 };
-  /** 0.93 trims the baked lift to the measured level of the old clipped path
+  /** Drive wet 0.4 and room wet 0.17 baked at their old defaults — the
+   * nodes are gone but their level compensation stays in the makeup math.
+   * 0.93 trims the baked lift to the measured level of the old clipped path
    * (scripts/balance/drum-lite-check.mjs). */
-  const punch = () => makeup.gain.rampTo(makeupFromWets(wetNow) * 0.93, 0.05);
-  let head = input;
-  for (const node of [air, filter, room]) {
-    if (!node) continue;
-    head.connect(node);
-    head = node;
-  }
-  head.connect(makeup);
+  input.connect(air);
+  air.connect(filter);
+  filter.connect(makeup);
   makeup.connect(audible);
   audible.connect(output);
-  makeup.gain.value = makeupFromWets(wetNow) * 0.93;
+  makeup.gain.value = makeupFromWets({ drive: 0.4, room: 0.17 }) * 0.93;
   const apply = {
     cutoff: (amount) => {
       filter.frequency.rampTo(blend([14000, 4200, 900], amount), 0.05);
-    },
-    room: (amount) => {
-      const wet = blend([0, 0.16, 0.34], amount);
-      // Track the wet even without the node — lite still counts it in the
-      // baked makeup so the kit keeps the level the room used to cost.
-      wetNow.room = wet;
-      room?.wet.rampTo(wet, 0.05);
-      punch();
     },
   };
   return {
     input,
     output,
-    ready: room?.ready ?? Promise.resolve(),
+    ready: Promise.resolve(),
     setEffect(id, value) {
       const amount = clampFx(value);
       apply[id]?.(amount);
@@ -446,7 +493,7 @@ export function createDrumBus(tone, lite) {
       audible.gain.rampTo(heard ? 1 : 0, 0.03);
     },
     dispose() {
-      for (const node of [air, filter, room, makeup, audible, input, output]) node?.dispose?.();
+      for (const node of [air, filter, makeup, audible, input, output]) node?.dispose?.();
     },
   };
 }
@@ -502,7 +549,13 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
 
   const cutDry = new tone.Gain(1);
   const cutWet = new tone.Gain(0);
+  /** Each DSP node sits behind a silent input gate while its effect is off —
+   * a zeroed Gain output flags the block as silent, and the kernels that
+   * honor that flag (filters, the waveshaper) early-out for ~free instead
+   * of churning zeros through 128 samples of math. */
+  const cutoffIn = new tone.Gain(0);
   const cutoff = new tone.Filter({ type: 'lowpass', frequency: CUTOFF_OPEN_HZ, Q: 0.7, rolloff: -24 });
+  const hipassIn = new tone.Gain(0);
   const hpWet = new tone.Gain(0);
   const hipass = new tone.Filter({ type: 'highpass', frequency: HIPASS_OPEN_HZ, Q: 0.7, rolloff: -24 });
   let cutAmount = 0;
@@ -510,9 +563,11 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
   /** Null in lite: the 8-bit and wah inserts do not exist there. */
   const crushDry = liteFx ? null : new tone.Gain(1);
   const crushWet = liteFx ? null : new tone.Gain(0);
+  const crushIn = liteFx ? null : new tone.Gain(0);
   const crusher = liteFx ? null : new tone.WaveShaper((value) => value, 2048);
   const wahDry = liteFx ? null : new tone.Gain(1);
   const wahWet = liteFx ? null : new tone.Gain(0);
+  const wahIn = liteFx ? null : new tone.Gain(0);
   const wahLift = liteFx ? null : new tone.Gain(WAH_LIFT);
   const wah = liteFx ? null : new tone.Filter({ type: 'bandpass', frequency: 800, Q: 5, rolloff: -12 });
   /** Crusher curve cache — applyMasterFx re-enters setCrush on every patch. */
@@ -521,8 +576,9 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
    * a ramp on a leg already where it should be; initial states match the
    * Gain constructor values above. */
   const gateOn = {
-    cutWet: false, cutDry: true, hpWet: false,
-    crushWet: false, crushDry: true, wahWet: false, wahDry: true,
+    cutWet: false, cutDry: true, hpWet: false, cutIn: false, hpIn: false,
+    crushWet: false, crushDry: true, crushIn: false,
+    wahWet: false, wahDry: true, wahIn: false,
   };
   const gate = (node, key, on) => {
     if (gateOn[key] === on) return;
@@ -537,9 +593,11 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
   live.connect(post);
   repeat.connect(post);
   post.connect(cutDry);
-  post.connect(cutoff);
+  post.connect(cutoffIn);
+  cutoffIn.connect(cutoff);
   cutoff.connect(cutWet);
-  post.connect(hipass);
+  post.connect(hipassIn);
+  hipassIn.connect(hipass);
   hipass.connect(hpWet);
   if (liteFx) {
     cutDry.connect(output);
@@ -549,13 +607,16 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
     cutDry.connect(crushDry);
     cutWet.connect(crushDry);
     hpWet.connect(crushDry);
-    cutDry.connect(crusher);
-    cutWet.connect(crusher);
+    cutDry.connect(crushIn);
+    cutWet.connect(crushIn);
+    hpWet.connect(crushIn);
+    crushIn.connect(crusher);
     crusher.connect(crushWet);
     crushDry.connect(wahDry);
     crushWet.connect(wahDry);
-    crushDry.connect(wah);
-    crushWet.connect(wah);
+    crushDry.connect(wahIn);
+    crushWet.connect(wahIn);
+    wahIn.connect(wah);
     wah.connect(wahLift);
     wahLift.connect(wahWet);
     wahDry.connect(output);
@@ -676,10 +737,12 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
       cutAmount = value;
       if (value < 0.001) {
         gate(cutWet, 'cutWet', false);
+        gate(cutoffIn, 'cutIn', false);
         gate(cutDry, 'cutDry', hpAmount <= 0);
         return 0;
       }
       cutoff.frequency.rampTo(masterCutoffHz(value), 0.03);
+      gate(cutoffIn, 'cutIn', true);
       gate(cutWet, 'cutWet', true);
       gate(cutDry, 'cutDry', false);
       return value;
@@ -690,10 +753,12 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
       hpAmount = value;
       if (value < 0.001) {
         gate(hpWet, 'hpWet', false);
+        gate(hipassIn, 'hpIn', false);
         gate(cutDry, 'cutDry', cutAmount <= 0);
         return 0;
       }
       hipass.frequency.rampTo(masterHipassHz(value), 0.03);
+      gate(hipassIn, 'hpIn', true);
       gate(hpWet, 'hpWet', true);
       gate(cutDry, 'cutDry', false);
       return value;
@@ -713,6 +778,7 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
         }
         crusher.curve = curve;
       }
+      gate(crushIn, 'crushIn', grit >= 0.001);
       gate(crushWet, 'crushWet', grit >= 0.001);
       gate(crushDry, 'crushDry', grit < 0.001);
       return grit;
@@ -722,17 +788,19 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
       const value = clampFx(amount);
       if (value < 0.001) {
         gate(wahWet, 'wahWet', false);
+        gate(wahIn, 'wahIn', false);
         gate(wahDry, 'wahDry', true);
         return 0;
       }
       wah.frequency.rampTo(160 * Math.pow(2400 / 160, value), 0.02);
+      gate(wahIn, 'wahIn', true);
       gate(wahWet, 'wahWet', true);
       gate(wahDry, 'wahDry', false);
       return value;
     },
     dispose() {
       release();
-      for (const node of [input, output, live, grab, repeat, post, delay, cutDry, cutWet, cutoff, hpWet, hipass, crushDry, crushWet, crusher, wahDry, wahWet, wahLift, wah]) {
+      for (const node of [input, output, live, grab, repeat, post, delay, cutDry, cutWet, cutoffIn, cutoff, hipassIn, hpWet, hipass, crushDry, crushWet, crushIn, crusher, wahDry, wahWet, wahIn, wahLift, wah]) {
         node?.dispose?.();
       }
     },

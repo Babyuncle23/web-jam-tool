@@ -15,6 +15,14 @@ export const DEFAULT_MASTER_GAIN = 0.78;
  * halves. The context is kept for re-entries: Chrome caps live AudioContexts.
  */
 const LITE_SAMPLE_RATE = 24000;
+/** Option cascade for the lite context, widest first. Chrome 158+ honors
+ * renderSizeHint (256-frame quanta double the per-callback budget); older
+ * engines throw on unknown options, so each fallback sheds a flag. */
+const LITE_CONTEXT_OPTIONS = [
+  { sampleRate: LITE_SAMPLE_RATE, latencyHint: 'balanced', renderSizeHint: 256 },
+  { sampleRate: LITE_SAMPLE_RATE, latencyHint: 'balanced' },
+  { sampleRate: LITE_SAMPLE_RATE },
+];
 let liteContext = null;
 /** Tone's Context wrapper around liteContext — reused on every lite entry so
  * swaps do not stack Transport/Destination singletons on the raw context. */
@@ -100,6 +108,18 @@ export class AudioEngine {
     return this.#tone.getContext().rawContext.sampleRate;
   }
 
+  /** Chrome's underrun counters for the live context — perf probes read it.
+   * Tone 15's Context facade keeps the real AudioContext under
+   * _nativeEventTarget; a directly-injected context is already raw. */
+  playbackStats() {
+    const wrap = this.#tone.getContext()?.rawContext;
+    const Ctor = globalThis.AudioContext;
+    const raw = Ctor && wrap && !(wrap instanceof Ctor) && wrap._nativeEventTarget instanceof Ctor
+      ? wrap._nativeEventTarget
+      : wrap;
+    return raw?.playbackStats ?? null;
+  }
+
   /**
    * Point Tone at the right context for this rig before anything is built:
    * lite gets the shared 24 kHz context, full gets a device-rate one. Must
@@ -124,7 +144,17 @@ export class AudioEngine {
             nativeContext ??= current;
             nativeToneContext ??= currentTone;
           }
-          if (!liteContext) liteContext = new Ctor({ sampleRate: LITE_SAMPLE_RATE });
+          if (!liteContext) {
+            for (const options of LITE_CONTEXT_OPTIONS) {
+              try {
+                liteContext = new Ctor(options);
+                break;
+              } catch {
+                // This engine rejects those options — try a narrower set.
+              }
+            }
+          }
+          if (!liteContext) return;
           liteToneContext ??= new this.#tone.Context(liteContext);
           this.#tone.setContext(liteToneContext);
           onLiteContext = true;
@@ -158,14 +188,27 @@ export class AudioEngine {
       this.#pickContext();
       this.#usedRawContext = this.#tone.getContext()?.rawContext ?? null;
       await this.#tone.start();
-      this.#limiter = new this.#tone.Limiter(-2).toDestination();
-      this.#compressor = new this.#tone.Compressor({
-        threshold: -16,
-        ratio: 2.2,
-        attack: 0.012,
-        release: 0.22,
-        knee: 8,
-      });
+      if (this.#lite?.oneDynamics) {
+        /** Lite's single dynamics node sits after the FX chain in the
+         * limiter seat: a firmer knee/ratio catches peaks the way the
+         * limiter did, at one DynamicsCompressorNode instead of two. */
+        this.#limiter = new this.#tone.Compressor({
+          threshold: -12,
+          ratio: 4,
+          attack: 0.006,
+          release: 0.2,
+          knee: 10,
+        }).toDestination();
+      } else {
+        this.#limiter = new this.#tone.Limiter(-2).toDestination();
+        this.#compressor = new this.#tone.Compressor({
+          threshold: -16,
+          ratio: 2.2,
+          attack: 0.012,
+          release: 0.22,
+          knee: 8,
+        });
+      }
       const context = this.#tone.getContext();
       /** Lite widens the window: the transport clock wakes less often and a
        * weak CPU gets jitter headroom, at ~30 ms more latency. lookAhead is
@@ -176,9 +219,9 @@ export class AudioEngine {
       const interval = this.#lite?.wideLookAhead ? 0.025 : 0.012;
       if (Number(context.updateInterval) !== interval) context.updateInterval = interval;
       this.#masterFx = createMasterFx(this.#tone, this.#bpm, this.#lite);
-      this.#compressor.connect(this.#masterFx.input);
+      this.#compressor?.connect(this.#masterFx.input);
       this.#masterFx.output.connect(this.#limiter);
-      this.#master = new this.#tone.Gain(DEFAULT_MASTER_GAIN).connect(this.#compressor);
+      this.#master = new this.#tone.Gain(DEFAULT_MASTER_GAIN).connect(this.#compressor ?? this.#masterFx.input);
       this.#tone.getTransport().bpm.value = this.#bpm;
       this.#started = true;
       this.#phase = 'ready';
