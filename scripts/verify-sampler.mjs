@@ -34,10 +34,14 @@ const code = await host.$eval('#host-code', (el) => el.textContent.trim());
 // Spy on the sampler + the mix gates.
 await host.evaluate(() => {
   const audio = globalThis.__jam.audio;
-  globalThis.__spy = { triggers: [], params: {}, busAudible: null, drumsAudible: null };
+  globalThis.__spy = { triggers: [], trigVoices: [], params: {}, busAudible: null, drumsAudible: null };
   const origTrigger = audio.sampler.trigger.bind(audio.sampler);
   audio.sampler.trigger = (id, opts) => {
     globalThis.__spy.triggers.push(id);
+    // Loop replays carry 'loop:' voice ids — live pad taps are 'smp:'/'probe:'.
+    // The slider check counts live triggers only, so a replayed recorded hit
+    // landing inside the window can't flake it.
+    globalThis.__spy.trigVoices.push(opts?.id ?? '');
     globalThis.__spy.lastOpts = opts;
     return origTrigger(id, opts);
   };
@@ -72,6 +76,10 @@ await host.evaluate(() => {
 // --- Host: switch to sampler, pads appear, tap fires a one-shot. ---
 await host.click('#host-pad-mode [data-padmode="sampler"]');
 await new Promise((r) => setTimeout(r, 200));
+// Lazy sampler load: ask for the buffers, then wait them in — eager rigs
+// resolve this instantly.
+await host.evaluate(() => globalThis.__jam.audio.sampler.ensureLoaded?.());
+await host.waitForFunction(() => globalThis.__jam.audio.sampler.loaded === true, { timeout: 15000 });
 const hostMode = await host.evaluate(() => ({
   chip: document.querySelector('#host-pad-mode .chip.is-on')?.dataset.padmode,
   gridVisible: !document.getElementById('host-sampler')?.hidden,
@@ -240,12 +248,12 @@ const setSlider = (page, aria, value) =>
     aria,
     value,
   );
-const trigBefore = await host.evaluate(() => globalThis.__spy.triggers.length);
+const trigBefore = await host.evaluate(() => globalThis.__spy.trigVoices.filter((v) => !String(v).startsWith('loop:')).length);
 await setSlider(host, 'Pitch', 4);
 await setSlider(host, 'Stretch', 66); // pos 66 → ×2^0.32 ≈ 1.25
 await setSlider(host, 'Volume', 140);
 await new Promise((r) => setTimeout(r, 150));
-const trigAfter = await host.evaluate(() => globalThis.__spy.triggers.length);
+const trigAfter = await host.evaluate(() => globalThis.__spy.trigVoices.filter((v) => !String(v).startsWith('loop:')).length);
 check('host: slider moves never trigger playback', trigAfter === trigBefore, `${trigBefore} → ${trigAfter}`);
 const tuned = await host.evaluate(() => globalThis.__spy.params.brah);
 check('host: pitch slider retunes', tuned && tuned.pitch === 4, JSON.stringify(tuned));

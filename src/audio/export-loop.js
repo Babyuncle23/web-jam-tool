@@ -230,7 +230,7 @@ export async function renderLoopAudio(tone, spec) {
     const engine = { tone };
     const bus = createInstrumentBus(tone);
     const drumsFx = createDrumBus(tone);
-    const sampler = spec.includeSamples ? new PadSampler(engine, { params: spec.sampleParams }) : null;
+    const sampler = spec.includeSamples ? new PadSampler(engine, { params: spec.sampleParams, eager: true }) : null;
     await Promise.all([bus.ready, drumsFx.ready, sampler?.ready]);
     const synth = new TouchSynth(engine, bus, { root: spec.root, scale: spec.scale });
     for (const [id, octave] of Object.entries(spec.octaves || {})) synth.setInstrumentOctave(id, octave);

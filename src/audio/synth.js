@@ -2096,6 +2096,11 @@ export class PerformanceRecorder {
     // unchanged — an undo must not silence notes it did not touch.
     const sounding = this.#soundingVoices();
     this.#disarmLoop();
+    // Sample hits in the snapshot pull the lazy pad buffers — the first
+    // replayed hit sounds instead of waiting out a fetch.
+    if ((events || []).some((event) => event.instrument === SAMPLER_INSTRUMENT)) {
+      this.#sampler?.ensureLoaded();
+    }
     this.#events = [];
     this.#byKey.clear();
     this.#byStep.clear();

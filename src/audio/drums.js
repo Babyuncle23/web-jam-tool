@@ -146,7 +146,8 @@ function trimClap(tone, toneBuffer) {
   return { buffer: wrapped, skipped };
 }
 
-const POOL_SIZE = 4;
+const SLOTS_PER_TRACK = 3;
+const CHOKE_SECONDS = 0.008;
 const LOAD_TIMEOUT_MS = 4000;
 
 export const DRUM_PRESETS = {
@@ -291,7 +292,8 @@ function withTimeout(promise, ms) {
 export class DrumMachine {
   #tone;
   #voices = {};
-  #pools = {};
+  #slots = {};
+  #buffers = {};
   #cursors = {};
   #sampleGains = {};
   #snareShape;
@@ -528,8 +530,12 @@ export class DrumMachine {
     if (next === this.#pitch) return this.#pitch;
     this.#pitch = next;
     const rate = Math.pow(2, next / 12);
-    for (const [track, pool] of Object.entries(this.#pools)) {
-      for (const player of pool) player.playbackRate = (SAMPLE_RATE[track] ?? 1) * rate;
+    for (const [track, slots] of Object.entries(this.#slots)) {
+      for (const slot of slots) {
+        if (slot.source) {
+          slot.source.playbackRate.setValueAtTime((SAMPLE_RATE[track] ?? 1) * rate, this.#tone.now());
+        }
+      }
     }
     return this.#pitch;
   }
@@ -552,14 +558,8 @@ export class DrumMachine {
   /** Stop ringing samples and synth drums without touching the pattern. */
   silence() {
     const when = Math.max(0, this.#tone.now());
-    for (const pool of Object.values(this.#pools)) {
-      for (const player of pool) {
-        try {
-          player.stop(when);
-        } catch {
-          // That player was already idle.
-        }
-      }
+    for (const slots of Object.values(this.#slots)) {
+      for (const slot of slots) this.#chokeSlot(slot, when);
     }
     for (const voice of Object.values(this.#voices)) {
       try {
@@ -636,15 +636,14 @@ export class DrumMachine {
           const gain = new this.#tone.Gain(SAMPLE_GAIN[id] ?? 0.7).connect(
             id === 'snare' ? this.#snareShape : id === 'clap' ? this.#clapShape : this.#output,
           );
-          const pool = Array.from({ length: POOL_SIZE }, () => {
-            const player = new this.#tone.Player();
-            player.buffer = playBuffer;
-            player.fadeOut = 0.008;
-            player.playbackRate = SAMPLE_RATE[id] ?? 1;
-            player.connect(gain);
-            return player;
+          const rawCtx = this.#output.context.rawContext;
+          const slots = Array.from({ length: SLOTS_PER_TRACK }, () => {
+            const slotGain = rawCtx.createGain();
+            slotGain.connect(gain.input ?? gain);
+            return { gain: slotGain, source: null };
           });
-          this.#pools[id] = pool;
+          this.#buffers[id] = playBuffer.get();
+          this.#slots[id] = slots;
           this.#cursors[id] = 0;
           this.#sampleGains[id] = gain;
           this.#voices[id]?.disconnect();
@@ -671,33 +670,59 @@ export class DrumMachine {
   }
 
   /**
-   * One voice, one sound. Stop every player of this drum at the new hit,
-   * then start a player from the pool that already exists. A triplet cannot
-   * stack tails, and no Player is constructed here.
+   * Fade the slot's still-running source out over ~8 ms and stop it just
+   * after, so a retrigger never races a pending end or stacks tails.
+   * `cancelAndHoldAtTime` freezes the value mid-ramp (Chrome 133+); the
+   * fallback re-anchors on the computed value instead.
+   */
+  #chokeSlot(slot, when) {
+    const prev = slot.source;
+    if (!prev) return;
+    slot.source = null;
+    const param = slot.gain.gain;
+    if (typeof param.cancelAndHoldAtTime === 'function') param.cancelAndHoldAtTime(when);
+    else {
+      param.cancelScheduledValues(when);
+      param.setValueAtTime(param.value, when);
+    }
+    param.linearRampToValueAtTime(0, when + CHOKE_SECONDS);
+    try {
+      prev.stop(when + CHOKE_SECONDS + 0.001);
+    } catch {
+      // That source was already silent.
+    }
+  }
+
+  /**
+   * One voice, one sound: choke the track's sounding slots, then start a
+   * fresh AudioBufferSourceNode on the next gain slot. No Tone.Player —
+   * the slot is just a GainNode and the buffer is shared.
    */
   #triggerSample(track, time) {
-    const pool = this.#pools[track];
-    if (!pool?.length) return false;
+    const slots = this.#slots[track];
+    const buffer = this.#buffers[track];
+    if (!slots?.length || !buffer) return false;
     const when = Math.max(0, Number.isFinite(time) ? time : this.#tone.now());
-    const index = this.#cursors[track] % pool.length;
+    for (const slot of slots) this.#chokeSlot(slot, when);
+    const slot = slots[this.#cursors[track] % slots.length];
     this.#cursors[track] += 1;
-    const next = pool[index];
-    for (const player of pool) {
-      if (player === next) continue;
-      try {
-        player.stop(when);
-      } catch {
-        // That player is already silent.
-      }
+    const param = slot.gain.gain;
+    if (typeof param.cancelAndHoldAtTime === 'function') param.cancelAndHoldAtTime(when);
+    else {
+      param.cancelScheduledValues(when);
+      param.setValueAtTime(param.value, when);
     }
-    try {
-      next.stop(Math.max(0, when - 0.001));
-    } catch {
-      // This player was idle, so the start below is its first hit.
-    }
-    const duration = SAMPLE_DURATION[track];
-    if (duration) next.start(when, 0, duration);
-    else next.start(when);
+    param.setValueAtTime(1, when);
+    const source = this.#output.context.rawContext.createBufferSource();
+    source.buffer = buffer;
+    source.playbackRate.value = (SAMPLE_RATE[track] ?? 1) * Math.pow(2, this.#pitch / 12);
+    source.connect(slot.gain);
+    source.onended = () => {
+      if (slot.source === source) slot.source = null;
+      source.disconnect();
+    };
+    slot.source = source;
+    source.start(when, 0, SAMPLE_DURATION[track]);
     return true;
   }
 
@@ -743,7 +768,17 @@ export class DrumMachine {
     this.stop();
     this.#sequence?.dispose();
     for (const voice of Object.values(this.#voices)) voice.dispose();
-    for (const pool of Object.values(this.#pools)) for (const player of pool) player.dispose();
+    for (const slots of Object.values(this.#slots)) {
+      for (const slot of slots) {
+        try {
+          slot.source?.stop();
+        } catch {
+          // That source was already idle.
+        }
+        slot.source?.disconnect();
+        slot.gain.disconnect();
+      }
+    }
     for (const gain of Object.values(this.#sampleGains)) gain.dispose();
     this.#snareShape?.dispose();
     this.#snareAir?.dispose();

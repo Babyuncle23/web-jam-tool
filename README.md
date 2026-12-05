@@ -58,8 +58,8 @@ src/views/host.js     аудио-граф хоста и весь его UI (па
 src/views/controller.js  экран гостя: тач-пад, переключатели, зеркала шитов
 src/audio/engine.js   Tone.js контекст, мастер-шина (gain→compressor→masterFx→limiter — в lite один компрессор после FX, громкость из шита), BPM
 src/audio/synth.js    голоса инструментов, лады, аккорды, resolveGesture, PerformanceRecorder
-src/audio/drums.js    драм-машина TR-808: 8 дорожек, сэмплы + синтез-fallback, триоли, пресеты
-src/audio/sampler.js  пэд-семплер хоста: SAMPLE_BANK (oneshot/gate), пулы GrainPlayer, per-pad чок, pitch/stretch/volume
+src/audio/drums.js    драм-машина TR-808: 8 дорожек, сэмплы на нативных AudioBufferSourceNode + синтез-fallback, триоли, пресеты
+src/audio/sampler.js  пэд-семплер хоста: SAMPLE_BANK (oneshot/gate), ленивые пэды, гибридный движок (ABSN / GrainPlayer), per-pad чок, pitch/stretch/volume
 src/audio/effects.js  createInstrumentBus / createDrumBus / createMasterFx, профиль LITE и lite-наборы FX-чипов
 src/audio/export-loop.js  экспорт лупа: MIDI (SMF, без семплера) и WAV/MP3 (Tone.Offline, семплер рендерится; MP3 — lamejs с CDN)
 src/ui/touch-pad.js   Pointer Events → нормализованные координаты, канвас-рендер
@@ -139,6 +139,7 @@ Reverse стоит у калимбы: `ScriptProcessor` пишет хвост и
 - **Аудио-граф хоста**: 5 конволверных ревербов считали свёртку всегда; статтер создавал и убивал `FeedbackDelay` на каждый захват. Теперь 2 общих send-конволвера + драм-рум (3 свёртки всего), у статтера один постоянный узел.
 - **Хот-пасс записи**: линейные сканы `#events` и `localeCompare` на каждый move. Теперь индексы `#byStep`/`#byVoice`, кэш `notes()`, один тик `scheduleRepeat('16n')` на рекордер.
 - **Загрузка**: Tone.js (~1.5 МБ) грузился синхронно всем — теперь только хосту, лениво; плюс gzip и whitelist-статика на сервере.
+- **Аудио-узлы**: драм-пулы `Tone.Player` (4 на дорожку) заменены тремя слотами Gain + свежий `AudioBufferSourceNode` на хит; `PadSampler` строит фильтры/слоты и тянет буферы лениво (`ensureLoaded` из SMP-режима, Notes-листа на лейне сэмплов и реплея хитов; `{eager:true}` в экспорте), а нетюненые пэды играют нативным сорсом без грэйн-машинерии. Итог по фазе `sampler` perf-probe: создано узлов 924 → 260 (lite 872 → 198), CPU хоста 14.6% → 8%.
 
 Замер `perf-probe` на одном сценарии (хост + гость, транспорт играет, у хоста открыт Notes-лист, у гостя Rec, слайды по паду, затем FX-пад; фазы по ~10 с): «до» — коммит до оптимизаций (`4742757`), «после» — текущий код, «lite» — тот же код с `?lite=1`. CPU — доля времени main-thread вкладки:
 

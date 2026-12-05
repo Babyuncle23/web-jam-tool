@@ -1,0 +1,201 @@
+/**
+ * Sampler engine check (chat-3 hybrid): the GrainPlayer pool must be lazy —
+ * untuned pads (pitch 0, stretch 1) play through plain AudioBufferSourceNodes,
+ * and on the lite rig the bpm pads (BEAT/SCR 105) stay native too while
+ * syncOf().pos still reports the real buffer position. Drums must not call
+ * Tone.Player.start anymore (native buffer sources instead).
+ *
+ * Metrics (Tone.GrainPlayer is a read-only export, so count prototype calls):
+ *   gpStart    — GrainPlayer.prototype.start calls: a grain-path trigger.
+ *   playerStart — Tone.Player.prototype.start calls: drum Player-pool hits.
+ *   bufStart   — native AudioBufferSourceNode.start: native hits cost exactly
+ *                one; a grain pad ticks out several sources per second held.
+ *   created    — createGain+createBiquadFilter+createBufferSource: lazily
+ *                built pads show up here on first use, not at audio start.
+ *
+ * Pre-change this fails (eager grain pools, Player drums); after the hybrid
+ * lands it must go green. Usage: node scripts/verify-sampler-engine.mjs [url]
+ */
+import puppeteer from 'puppeteer-core';
+
+const BASE = process.argv[2] ?? 'http://127.0.0.1:43117';
+const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const results = [];
+const check = (name, ok, detail = '') => {
+  results.push(Boolean(ok));
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
+};
+
+const browser = await puppeteer.launch({
+  executablePath: CHROME,
+  headless: 'new',
+  protocolTimeout: 60000,
+  args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required', '--mute-audio'],
+});
+
+/** Patch counters after Tone exists but before the sampler is constructed. */
+async function instrument(page) {
+  await page.evaluate(`(() => {
+    globalThis.__counts = { gpStart: 0, playerStart: 0, bufStart: 0, created: 0 };
+    const wrap = (proto, key, tag) => {
+      const original = proto[key];
+      proto[key] = function patched(...args) {
+        globalThis.__counts[tag] += 1;
+        return original.apply(this, args);
+      };
+    };
+    const tone = globalThis.Tone;
+    wrap(AudioBufferSourceNode.prototype, 'start', 'bufStart');
+    if (tone?.GrainPlayer?.prototype?.start) wrap(tone.GrainPlayer.prototype, 'start', 'gpStart');
+    if (tone?.Player?.prototype?.start) wrap(tone.Player.prototype, 'start', 'playerStart');
+    const proto = globalThis.BaseAudioContext?.prototype;
+    for (const name of ['createGain', 'createBiquadFilter', 'createBufferSource']) {
+      const original = proto?.[name];
+      if (!original) continue;
+      proto[name] = function counted(...args) {
+        globalThis.__counts.created += 1;
+        return original.apply(this, args);
+      };
+    }
+  })()`);
+}
+
+async function openHost(query) {
+  const page = await browser.newPage();
+  page.on('pageerror', (e) => console.log('[pageerror]', e.message));
+  await page.setViewport({ width: 1366, height: 800 });
+  await page.goto(`${BASE}/${query}`, { waitUntil: 'networkidle2' });
+  await page.waitForFunction(
+    () => /^[A-Z2-9]{4}$/.test(document.getElementById('host-code')?.textContent || '') && globalThis.Tone?.GrainPlayer,
+    { timeout: 30000 },
+  );
+  await instrument(page);
+  await page.click('#splash-start');
+  await page.waitForFunction(() => document.getElementById('audio-splash')?.hidden === true, { timeout: 30000 });
+  return page;
+}
+
+const counts = (page) => page.evaluate(() => ({ ...globalThis.__counts }));
+const sampler = (page, expr) => page.evaluate(`(() => { const s = globalThis.__jam.audio.sampler; return (${expr}); })()`);
+
+try {
+  // ---------------- Full rig ----------------
+  const host = await openHost('?role=host');
+  const boot = await counts(host);
+  console.log(`full boot: ${JSON.stringify(boot)}`);
+  check('full: setLite() exists', await sampler(host, `typeof s.setLite === 'function'`));
+
+  // Native path: an untuned one-shot = exactly one buffer source, no grain.
+  await host.evaluate(() => globalThis.__jam.audio.sampler.ensureLoaded?.());
+  const t0 = await counts(host);
+  const hit = await sampler(host, `s.trigger('brah', { id: 'probe:b1' })`);
+  await sleep(300);
+  const t1 = await counts(host);
+  check(
+    'full: brah tap plays a native source',
+    hit === true && t1.bufStart - t0.bufStart === 1 && t1.gpStart === t0.gpStart,
+    JSON.stringify({ hit, buf: t1.bufStart - t0.bufStart, gp: t1.gpStart - t0.gpStart }),
+  );
+
+  // Retuned pad lazily engages the grain engine.
+  await host.evaluate(() => {
+    const s = globalThis.__jam.audio.sampler;
+    s.setParams('brah', { pitch: 4 });
+    s.trigger('brah', { id: 'probe:b2' });
+  });
+  await sleep(400);
+  const t2 = await counts(host);
+  check('full: retuned pad builds GrainPlayer on demand', t2.gpStart > t1.gpStart, `gpStart ${t1.gpStart}→${t2.gpStart}`);
+  await host.evaluate(() => globalThis.__jam.audio.sampler.resetParams('brah'));
+
+  // BEAT stays a grain pad on the full rig (bpm tag → GrainPlayer).
+  const beat = await sampler(host, `(() => { s.trigger('boombap', { id: 'probe:beat', phase: 0.5, cycle: 2 }); return s.syncOf('boombap'); })()`);
+  await sleep(200);
+  const t3 = await counts(host);
+  check('full: BEAT keeps the grain engine (bpm pad)', t3.gpStart > t2.gpStart, `gpStart ${t2.gpStart}→${t3.gpStart}`);
+  check('full: BEAT syncOf reports the loop window', beat && beat.loopEnd > beat.loopStart && beat.pos >= beat.loopStart - 0.05, JSON.stringify(beat));
+  await host.evaluate(() => globalThis.__jam.audio.sampler.releasePad('boombap'));
+  await sleep(300);
+  check('full: releasePad cuts the BEAT voice', !(await sampler(host, `s.soundingIds.includes('boombap')`)));
+
+  // Drum hits no longer run through the Tone.Player pool: start the
+  // transport, count real buffer sources, expect zero Player.starts.
+  await host.evaluate(() => document.getElementById('btn-transport').click());
+  await sleep(2000);
+  await host.evaluate(() => document.getElementById('btn-transport').click());
+  const t4 = await counts(host);
+  check(
+    'drums: hits play native sources, never Tone.Player',
+    t4.bufStart > t3.bufStart && t4.playerStart === t3.playerStart,
+    JSON.stringify({ buf: t4.bufStart - t3.bufStart, players: t4.playerStart - t3.playerStart }),
+  );
+  await host.close();
+
+  // ---------------- Lite rig ----------------
+  const lite = await openHost('?role=host&lite=1');
+  const l0 = await counts(lite);
+  console.log(`lite boot: ${JSON.stringify(l0)}`);
+  await lite.evaluate(() => globalThis.__jam.audio.sampler.ensureLoaded?.());
+
+  const lt0 = await counts(lite);
+  const lhit = await sampler(lite, `s.trigger('brah', { id: 'probe:lb1' })`);
+  await sleep(300);
+  const lt1 = await counts(lite);
+  check(
+    'lite: brah tap plays a native source',
+    lhit === true && lt1.bufStart - lt0.bufStart === 1 && lt1.gpStart === lt0.gpStart,
+    JSON.stringify({ hit: lhit, buf: lt1.bufStart - lt0.bufStart, gp: lt1.gpStart - lt0.gpStart }),
+  );
+
+  // Lite BEAT: native looping voice — one start for the whole hold — with an
+  // honest buffer position and a working gate release.
+  const lb0 = await counts(lite);
+  await lite.evaluate(() => globalThis.__jam.audio.sampler.trigger('boombap', { id: 'probe:lbeat', phase: 0.5, cycle: 2 }));
+  await sleep(600);
+  const lb1 = await counts(lite);
+  const beatLit = await sampler(lite, `s.syncOf('boombap')`);
+  check(
+    'lite: BEAT loops natively (no grain ticks)',
+    lb1.gpStart === lb0.gpStart && lb1.bufStart - lb0.bufStart === 1,
+    JSON.stringify({ buf: lb1.bufStart - lb0.bufStart, gp: lb1.gpStart - lb0.gpStart }),
+  );
+  check('lite: BEAT sounding as a held gate pad', await sampler(lite, `s.soundingIds.includes('boombap')`));
+  const posInWindow = beatLit && Number.isFinite(beatLit.pos) && beatLit.pos >= beatLit.loopStart - 0.05 && beatLit.pos <= beatLit.loopEnd + 0.05;
+  check('lite: syncOf().pos is the honest buffer position', posInWindow, JSON.stringify(beatLit));
+  await lite.evaluate(() => globalThis.__jam.audio.sampler.releasePad('boombap'));
+  await sleep(350);
+  check('lite: releasePad cuts the native BEAT voice', !(await sampler(lite, `s.soundingIds.includes('boombap')`)));
+
+  // Lite SCR 105: bpm-locked gate pad plays natively with the vinyl rate.
+  const ls0 = await counts(lite);
+  await lite.evaluate(() => globalThis.__jam.audio.sampler.trigger('scratch105', { id: 'probe:scr' }));
+  await sleep(400);
+  const scrSounding = await sampler(lite, `s.soundingIds.includes('scratch105')`);
+  const ls1 = await counts(lite);
+  check(
+    'lite: SCR 105 gate pad sounds natively',
+    scrSounding === true && ls1.gpStart === ls0.gpStart && ls1.bufStart - ls0.bufStart === 1,
+    JSON.stringify({ sounding: scrSounding, buf: ls1.bufStart - ls0.bufStart, gp: ls1.gpStart - ls0.gpStart }),
+  );
+  await lite.evaluate(() => globalThis.__jam.audio.sampler.releasePad('scratch105'));
+  await sleep(350);
+  check('lite: SCR 105 release ends the voice', !(await sampler(lite, `s.soundingIds.includes('scratch105')`)));
+
+  // Retuned non-bpm pad in lite: the hybrid rule sends it to GrainPlayer.
+  const lf0 = await counts(lite);
+  await lite.evaluate(() => {
+    const s = globalThis.__jam.audio.sampler;
+    s.setParams('fah', { pitch: 3 });
+    s.trigger('fah', { id: 'probe:f3' });
+  });
+  await sleep(400);
+  const lf1 = await counts(lite);
+  check('lite: retuned pad engages the grain engine', lf1.gpStart > lf0.gpStart, `gpStart ${lf0.gpStart}→${lf1.gpStart}`);
+  await lite.close();
+} finally {
+  await browser.close();
+}
+
+console.log(results.every(Boolean) ? 'PASS' : 'FAIL');
+process.exit(results.every(Boolean) ? 0 : 1);

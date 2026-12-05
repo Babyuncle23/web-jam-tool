@@ -190,7 +190,11 @@ export class PadSampler {
   #output;
   /** Session tempo — bpm-tagged pads stretch to it until hand-tuned. */
   #bpm = 96;
-  /** sampleId → { spec, buffer, params, pool, cursor } */
+  /** Lean rig flag — lite routes bpm pads to the native engine at pitch 0. */
+  #lite = false;
+  /** Buffer load promise — null until something actually asks for pads. */
+  #ready = null;
+  /** sampleId → pad record; pool/filter stay empty until #ensurePad. */
   #pads = new Map();
   /** voiceId → { pad, slot } so loop/live voices can be cut by prefix. */
   #voices = new Map();
@@ -199,17 +203,17 @@ export class PadSampler {
   /** Called (sampleId, sounding) when a gate pad starts or stops sounding —
    *  loop playback included, so the UI can keep the pad lit for the ride. */
   onVoice = null;
-  ready;
 
-  constructor(engine, { params = {} } = {}) {
+  constructor(engine, { params = {}, lite = null, eager = false } = {}) {
     this.#tone = engine.tone;
     this.#output = new this.#tone.Gain(1);
+    if (lite != null) this.#lite = Boolean(lite);
     for (const spec of SAMPLE_BANK) {
       this.#pads.set(spec.id, {
         spec,
-        // High-pass per pad keeps the sampler from masking the bass; pitching
-        // down lifts the cut a little (see guardHz).
-        filter: new this.#tone.Filter(guardHz(clampSamplePitch(params[spec.id]?.pitch), spec.guardHz), 'highpass').connect(this.#output),
+        /** High-pass per pad (lazy — see #ensurePad and guardHz). */
+        filter: null,
+        buffer: null,
         offset: 0,
         params: {
           pitch: clampSamplePitch(params[spec.id]?.pitch),
@@ -222,18 +226,44 @@ export class PadSampler {
         voiceOn: false,
         pool: [],
         cursor: 0,
+        lastSync: null,
       });
     }
     // Tempo-locked pads start already fitted to the session tempo.
     for (const pad of this.#pads.values()) {
       if (pad.spec.bpm) pad.params.stretch = this.#autoStretch(pad);
     }
-    this.ready = this.#load();
+    if (eager) this.#ensureLoad();
   }
 
   /** The node the sampler feeds — wired straight to the master gain. */
   get output() {
     return this.#output;
+  }
+
+  /**
+   * Resolves when the pad buffers are in. Before anything asked for them
+   * (ensureLoaded(), a hit, {eager: true} in the constructor) this resolves
+   * immediately — startAudio never blocks on pads nobody may open.
+   */
+  get ready() {
+    return this.#ready ?? Promise.resolve(this);
+  }
+
+  /** First real need pulls the pad buffers; idempotent. */
+  ensureLoaded() {
+    return this.#ensureLoad();
+  }
+
+  #ensureLoad() {
+    this.#ready ??= this.#load();
+    return this.#ready;
+  }
+
+  /** Lite rig switch — the flag only steers future triggers. */
+  setLite(on) {
+    this.#lite = Boolean(on);
+    return this.#lite;
   }
 
   /**
@@ -259,7 +289,8 @@ export class PadSampler {
    * The session tempo changed: re-fit every bpm-tagged pad — their stretch
    * is locked to the tempo, edits cannot override it. Returns the ids whose
    * stretch moved, so the caller can repaint badges and push the new params
-   * to guests.
+   * to guests. No #ensureLoad() here — setBpm also runs at startAudio,
+   * before any intent to play; the stretch lands on params either way.
    */
   setBpm(bpm) {
     const next = Math.min(200, Math.max(40, Number(bpm) || 96));
@@ -273,7 +304,7 @@ export class PadSampler {
       pad.params.stretch = stretch;
       changed.push(id);
       for (const slot of pad.pool) {
-        if (slot.sounding) setTarget(slot.player, 'playbackRate', 1 / pad.params.stretch);
+        if (this.#slotActive(slot)) this.#applyVoiceParams(pad, slot);
       }
     }
     return changed;
@@ -286,19 +317,21 @@ export class PadSampler {
   resetParams(id) {
     const pad = this.#pads.get(id);
     if (!pad) return null;
+    this.#ensureLoad();
     pad.params.pitch = 0;
     pad.params.stretch = this.#autoStretch(pad);
     pad.params.volume = 1;
-    pad.filter.frequency.rampTo(guardHz(0, pad.spec.guardHz), 0.05);
+    pad.filter?.frequency.rampTo(guardHz(0, pad.spec.guardHz), 0.05);
     for (const slot of pad.pool) {
-      if (!slot.sounding) continue;
-      setTarget(slot.player, 'detune', 0);
-      setTarget(slot.player, 'playbackRate', 1 / pad.params.stretch);
-      slot.gain.gain.setTargetAtTime(pad.vol, this.#tone.now(), 0.03);
+      if (slot.sounding) this.#applyVoiceParams(pad, slot);
     }
     return { ...pad.params };
   }
 
+  /**
+   * Buffer fetch only — no filter, no voices, no grain machinery until the
+   * pad actually plays. Kicked by ensureLoaded()/eager construction.
+   */
   async #load() {
     const tone = this.#tone;
     await Promise.all(
@@ -307,9 +340,9 @@ export class PadSampler {
           const buffer = new tone.ToneAudioBuffer();
           await Promise.race([
             buffer.load(pad.spec.src),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), LOAD_TIMEOUT_MS)),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('sample load timeout')), 4000)),
           ]);
-          if (!buffer.loaded || !(buffer.duration > 0)) throw new Error('empty buffer');
+          if (!buffer.loaded || !(buffer.duration > 0)) throw new Error(`missing sample ${pad.spec.src}`);
           pad.buffer = buffer;
           // Skip encoder delay and any leading hush baked into the file.
           pad.offset = onsetSeconds(buffer);
@@ -317,31 +350,6 @@ export class PadSampler {
           if (peak > 0) {
             const norm = (TARGET_PEAK / peak) * (pad.spec.gain ?? 1);
             pad.vol = Math.max(NORM_MIN, Math.min(NORM_MAX, norm));
-          }
-          for (let i = 0; i < VOICES_PER_PAD; i += 1) {
-            const gain = new tone.Gain(1).connect(pad.filter);
-            const player = new tone.GrainPlayer({ grainSize: 0.16, overlap: 0.04, loop: false });
-            player.buffer = buffer;
-            player.connect(gain);
-            const slot = { pad, player, gain, sounding: false, voiceId: null, startedAt: -Infinity };
-            player.onstop = () => {
-              // trigger() restarts a still-playing slot via stop(when)+start(when):
-              // the retired source's onstop then echoes ~at the new voice's start
-              // time and would wipe its flags — leaving a gate voice unstoppable
-              // by releasePad and invisible to the choke (the "plays after
-              // release and stacks" bug). player.state can't separate that echo
-              // from a real buffer end (both read 'started' inside the lookahead
-              // window), so compare against the last start: a genuine end lands
-              // a whole voice length after it.
-              if (this.#tone.now() - slot.startedAt < 0.12) return;
-              slot.sounding = false;
-              if (slot.voiceId && this.#voices.get(slot.voiceId)?.slot === slot) {
-                this.#voices.delete(slot.voiceId);
-              }
-              slot.voiceId = null;
-              this.#emitVoice(slot.pad);
-            };
-            pad.pool.push(slot);
           }
         } catch {
           // A missing file leaves the pad silent instead of breaking the boot.
@@ -351,8 +359,12 @@ export class PadSampler {
     return this;
   }
 
+  /**
+   * Whether the pad buffers are in — a load failure counts as loaded so a
+   * missing file keeps its siblings playing instead of blanking the mixer.
+   */
   get loaded() {
-    return [...this.#pads.values()].some((pad) => pad.pool.length > 0);
+    return [...this.#pads.values()].some((pad) => pad.buffer);
   }
 
   /** Gate pads report their sounding state once per actual change. */
@@ -370,17 +382,31 @@ export class PadSampler {
   }
 
   /**
-   * Last sync-window a pad triggered with ({offset, loopStart, loopEnd}) —
-   * probe aid. `pos` is the sounding slot's real buffer position read off the
-   * grain clock, so a mis-scaled start offset is observable.
+   * Loop-window info for BEAT/SCR pads so the client view can draw the
+   * playhead sweeping the loop. `pos` is the live position inside the loop
+   * in buffer seconds; null when nothing is sounding.
    */
   syncOf(id) {
+    this.#ensureLoad();
     const pad = this.#pads.get(id);
     if (!pad) return null;
     const slot = pad.pool.find((item) => item.sounding);
-    const clock = slot?.player._clock;
-    const pos = clock ? clock.getTicksAtTime(this.#tone.now()) * (slot.player._grainSize || 0) : null;
-    return { ...(pad.lastSync || {}), pos: Number.isFinite(pos) ? pos : null };
+    let pos = null;
+    if (slot?.source) {
+      // Native voice — advance buffer pos by elapsed context seconds × rate.
+      const raw = this.#output.context.rawContext;
+      const elapsed = Math.max(0, (raw?.currentTime ?? 0) - slot.startedAt) * slot.rate;
+      const win = slot.loopEnd - slot.loopStart;
+      pos =
+        slot.looping && win > 0
+          ? slot.loopStart + (((slot.startOffset - slot.loopStart) + elapsed) % win)
+          : slot.startOffset + elapsed;
+    } else {
+      const clock = slot?.player?._clock;
+      const ticks = clock ? clock.getTicksAtTime(this.#tone.now()) * (slot.player._grainSize || 0) : null;
+      pos = Number.isFinite(ticks) ? ticks : null;
+    }
+    return { ...(pad.lastSync || {}), pos };
   }
 
   /** Pad ids with a sounding slot — probe aid (sounding alone can't say which). */
@@ -392,100 +418,245 @@ export class PadSampler {
   setParams(id, { pitch, stretch, volume } = {}) {
     const pad = this.#pads.get(id);
     if (!pad) return;
+    this.#ensureLoad();
     if (pitch !== undefined) pad.params.pitch = clampSamplePitch(pitch);
     // Tempo-locked pads own their stretch — gestures cannot move it.
     if (stretch !== undefined && !pad.spec.bpm) {
       pad.params.stretch = clampSampleStretch(stretch);
     }
     if (volume !== undefined) pad.params.volume = clampSampleVolume(volume);
-    pad.filter.frequency.rampTo(guardHz(pad.params.pitch, pad.spec.guardHz), 0.05);
+    pad.filter?.frequency.rampTo(guardHz(pad.params.pitch, pad.spec.guardHz), 0.05);
     for (const slot of pad.pool) {
       if (!slot.sounding) continue;
-      setTarget(slot.player, 'detune', pad.params.pitch * 100);
-      setTarget(slot.player, 'playbackRate', 1 / pad.params.stretch);
-      // Volume edits reach ringing voices too — a slot gain already fading
-      // out on a choke/release keeps sounding=false, so it is skipped.
-      slot.gain.gain.setTargetAtTime(pad.vol * pad.params.volume, this.#tone.now(), 0.03);
+      this.#applyVoiceParams(pad, slot);
     }
   }
 
   /**
-   * Fire a pad. One-shots choke only this pad's sounding voices — the fade is
-   * on a per-slot Gain so the new voice (next pool slot) is never clipped.
-   *
-   * {phase, cycle} — seconds inside the session loop at `time`. Sync pads
-   * (`spec.sync`, the BEAT loop) start at the matching buffer position and
-   * loop only `cycle` seconds of the source, so a hit that lands mid-bar
-   * continues the beat mid-bar and a 4-bar loop pad plays one bar while the
-   * session loops one bar.
+   * Build the pad's chain on first use — the high-pass plus three slot
+   * gains. No GrainPlayer, no buffers touched here; a pad that never plays
+   * never costs a node.
+   */
+  #ensurePad(pad) {
+    if (pad.filter) return;
+    pad.filter = new this.#tone.Filter(guardHz(pad.params.pitch, pad.spec.guardHz), 'highpass').connect(
+      this.#output,
+    );
+    for (let i = 0; i < VOICES_PER_PAD; i += 1) {
+      const gain = new this.#tone.Gain(1).connect(pad.filter);
+      pad.pool.push({
+        pad,
+        gain,
+        sounding: false,
+        voiceId: null,
+        startedAt: -Infinity,
+        player: null,
+        /** live AudioBufferSourceNode on the native path, else null. */
+        source: null,
+        /** Native-loop bookkeeping for syncOf: buffer seconds + rate. */
+        startOffset: 0,
+        rate: 1,
+        looping: false,
+        loopStart: 0,
+        loopEnd: 0,
+      });
+    }
+  }
+
+  /**
+   * GrainPlayer is built per slot and only when the pad's engine is grain —
+   * a tuned pad or, on the full rig, the bpm pads. `onstop` cleans up the
+   * slot, with the 120 ms pull-up guard: `player.stop(when)` right before
+   * `player.start(when)` fires onstop immediately; anything ringing longer
+   * than 120 ms is a real end or release.
+   */
+  #ensureGrain(slot) {
+    if (slot.player) return slot.player;
+    const pad = slot.pad;
+    // playbackRate/detune must ride in through the constructor: the player
+    // schedules its tick-clock frequency at `now` — a fresh player gets a
+    // same-tick default-frequency event that would win getValueAtTime over
+    // a later setTarget and skew every synced start offset.
+    const player = new this.#tone.GrainPlayer({
+      grainSize: 0.16,
+      overlap: 0.04,
+      loop: false,
+      playbackRate: 1 / pad.params.stretch,
+      detune: pad.params.pitch * 100,
+    });
+    player.buffer = pad.buffer;
+    player.connect(slot.gain);
+    player.onstop = () => {
+      if (this.#tone.now() - slot.startedAt < 0.12) return;
+      slot.sounding = false;
+      if (slot.voiceId && this.#voices.get(slot.voiceId)?.slot === slot) {
+        this.#voices.delete(slot.voiceId);
+      }
+      slot.voiceId = null;
+      this.#emitVoice(pad);
+    };
+    slot.player = player;
+    return player;
+  }
+
+  /**
+   * Engine per pad state. Native is free (a plain buffer source): every pad
+   * at neutral tuning goes native, and in lite so do the bpm pads — rate
+   * 1/stretch is the vinyl-style tempo fit and keeps them beat-locked. Full
+   * mode keeps bpm pads on GrainPlayer, and any pad the user retuned needs
+   * grains to shift pitch without dragging tempo.
+   */
+  #useNative(pad) {
+    const { pitch, stretch } = pad.params;
+    if (pitch === 0 && stretch === 1) return true;
+    return this.#lite && Boolean(pad.spec.bpm) && pitch === 0;
+  }
+
+  /** Anything that can still make sound on this slot. */
+  #slotActive(slot) {
+    return slot.sounding || slot.source != null || slot.player?.state === 'started';
+  }
+
+  /**
+   * Live retune of a slot's voice. A native source only takes the stretch
+   * (vinyl — pitch never bends a native voice; a retuned pad re-triggers on
+   * grains anyway). A grain voice takes detune + playbackRate.
+   */
+  #applyVoiceParams(pad, slot) {
+    const now = this.#tone.now();
+    slot.source?.playbackRate.setTargetAtTime(1 / pad.params.stretch, now, 0.03);
+    if (slot.player?.state === 'started') {
+      setTarget(slot.player, 'detune', pad.params.pitch * 100);
+      setTarget(slot.player, 'playbackRate', 1 / pad.params.stretch);
+    }
+    slot.gain.gain.setTargetAtTime(pad.vol * pad.params.volume, now, 0.03);
+  }
+
+  /**
+   * Lower bound for trigger times: on a live context a past time must clamp
+   * to now+1ms or the start bursts immediately. Offline renders skip the
+   * floor — the offline clock runs ahead of event times and clamping smears
+   * hits. The context is the node's own, never the global getContext() —
+   * the chat-2 lesson: an offline render swaps the global one.
+   */
+  #when(time) {
+    const context = this.#output.context;
+    const floor = context.isOffline ? 0 : (context.rawContext?.currentTime ?? 0) + 0.001;
+    return Math.max(floor, Number.isFinite(time) ? time : this.#tone.now());
+  }
+
+  /**
+   * Fire a pad. `time` is transport seconds (defaults to now); `id` is an
+   * optional voice key so gate pads can be released individually; `phase`
+   * and `cycle` land sync pads on the caller's playhead.
    */
   trigger(id, { time, id: voiceId, phase, cycle } = {}) {
+    this.#ensureLoad();
     const pad = this.#pads.get(id);
-    if (!pad?.pool.length) return false;
-    const floor = (this.#tone.getContext().rawContext?.currentTime ?? 0) + 0.001;
-    const when = Math.max(floor, Number.isFinite(time) ? time : this.#tone.now());
+    if (!pad?.buffer) return false;
+    this.#ensurePad(pad);
+    const when = this.#when(time);
     for (const slot of pad.pool) {
-      // `sounding` is the fast path; player.state also catches a voice whose
-      // flag was wiped by a stale onstop, so a retrigger can never stack on
-      // an untracked still-running source.
-      if (!slot.sounding && slot.player.state !== 'started') continue;
+      if (!this.#slotActive(slot)) continue;
       slot.sounding = false;
       if (slot.voiceId) {
         this.#voices.delete(slot.voiceId);
         slot.voiceId = null;
       }
-      // Fade instead of stop(): the source rings to the buffer's end in
-      // silence, so a rapid re-trigger never races a pending stop event.
       const gain = slot.gain.gain;
       gain.cancelScheduledValues(when);
       gain.setValueAtTime(gain.value, when);
       gain.linearRampToValueAtTime(0, when + CHOKE_SECONDS);
+      if (slot.source) {
+        try {
+          slot.source.stop(when + CHOKE_SECONDS + 0.002);
+        } catch {
+          // Source already ended.
+        }
+        slot.source = null;
+      }
     }
     const slot = pad.pool[pad.cursor % pad.pool.length];
     pad.cursor += 1;
     const gain = slot.gain.gain;
     gain.cancelScheduledValues(when);
-    // Attack through a 3ms ramp — an instant 0→peak step on a synced pad
-    // that lands mid-onset is an audible click.
     gain.setValueAtTime(0, when);
     gain.linearRampToValueAtTime(pad.vol * pad.params.volume, when + 0.003);
-    setTarget(slot.player, 'detune', pad.params.pitch * 100);
-    setTarget(slot.player, 'playbackRate', 1 / pad.params.stretch);
     let offset = pad.offset;
     pad.lastSync = null;
-    if (pad.spec.sync && pad.buffer) {
-      // Buffer seconds move at 1/stretch — a session second covers 1/stretch
-      // source seconds. The window is the session cycle in source seconds,
-      // capped at what the file actually holds; a longer session cycle wraps
-      // the beat's own 4 bars.
-      const stretch = pad.params.stretch;
-      const source = Math.max(0.05, pad.buffer.duration - pad.offset);
-      const cycleBuf = Math.min(Number.isFinite(cycle) ? cycle / stretch : Infinity, source);
-      const loopStart = pad.offset;
-      const loopEnd = loopStart + Math.max(0.05, cycleBuf);
-      offset = loopStart + (Number.isFinite(phase) ? (phase / stretch) % (loopEnd - loopStart) : 0);
-      slot.player.loop = true;
-      slot.player.loopStart = loopStart;
-      slot.player.loopEnd = loopEnd;
-      pad.lastSync = { offset, loopStart, loopEnd };
-    } else if (slot.player.loop) {
-      slot.player.loop = false;
-    }
-    try {
-      // A release()/stopAll() stop scheduled in the slot's future would kill
-      // the fresh start — pull any pending stop up to the trigger moment.
-      slot.player.stop(when);
-    } catch {
-      // The slot was never started.
-    }
-    try {
-      // GrainPlayer.start's offset is in *playback* seconds, not buffer
-      // seconds: its grain clock maps the argument × playbackRate into the
-      // buffer. Feed it offset × stretch or a tempo-stretched pad enters at
-      // the wrong position.
-      slot.player.start(when, offset * pad.params.stretch);
-    } catch {
-      return false;
+    if (this.#useNative(pad)) {
+      const buffer = pad.buffer.get ? pad.buffer.get() : pad.buffer;
+      const source = this.#output.context.rawContext.createBufferSource();
+      source.buffer = buffer;
+      source.playbackRate.value = 1 / pad.params.stretch;
+      if (pad.spec.sync) {
+        // Native offsets/loop points are buffer seconds — the transport
+        // phase/cycle come in playback seconds, so they land unscaled.
+        const stretch = pad.params.stretch;
+        const sourceSecs = Math.max(0.05, buffer.duration - pad.offset);
+        const cycleBuf = Math.min(Number.isFinite(cycle) ? cycle / stretch : Infinity, sourceSecs);
+        const loopStart = pad.offset;
+        const loopEnd = loopStart + Math.max(0.05, cycleBuf);
+        offset = loopStart + (Number.isFinite(phase) ? (phase / stretch) % (loopEnd - loopStart) : 0);
+        source.loop = true;
+        source.loopStart = loopStart;
+        source.loopEnd = loopEnd;
+        slot.looping = true;
+        slot.loopStart = loopStart;
+        slot.loopEnd = loopEnd;
+        pad.lastSync = { offset, loopStart, loopEnd };
+      } else {
+        slot.looping = false;
+      }
+      source.connect(slot.gain.input ?? slot.gain);
+      source.onended = () => {
+        source.disconnect();
+        if (slot.source !== source) return;
+        slot.source = null;
+        slot.sounding = false;
+        if (slot.voiceId && this.#voices.get(slot.voiceId)?.slot === slot) {
+          this.#voices.delete(slot.voiceId);
+        }
+        slot.voiceId = null;
+        this.#emitVoice(pad);
+      };
+      slot.startOffset = offset;
+      slot.rate = 1 / pad.params.stretch;
+      source.start(when, offset);
+      slot.source = source;
+    } else {
+      const player = this.#ensureGrain(slot);
+      setTarget(player, 'detune', pad.params.pitch * 100);
+      setTarget(player, 'playbackRate', 1 / pad.params.stretch);
+      // The tick-clock frequency is pinned AT `when`: the AudioContext
+      // clock moves in ~3 ms quanta, so setValueAtTime(..., now) can land a
+      // quantum after the start time and _start would read the stale rate —
+      // entering the loop at offset×1 instead of offset×playbackRate.
+      player._clock?.frequency?.setValueAtTime?.(player.playbackRate / player._grainSize, when);
+      if (pad.spec.sync) {
+        const stretch = pad.params.stretch;
+        const source = Math.max(0.05, pad.buffer.duration - pad.offset);
+        const cycleBuf = Math.min(Number.isFinite(cycle) ? cycle / stretch : Infinity, source);
+        const loopStart = pad.offset;
+        const loopEnd = loopStart + Math.max(0.05, cycleBuf);
+        offset = loopStart + (Number.isFinite(phase) ? (phase / stretch) % (loopEnd - loopStart) : 0);
+        player.loop = true;
+        player.loopStart = loopStart;
+        player.loopEnd = loopEnd;
+        pad.lastSync = { offset, loopStart, loopEnd };
+      } else if (player.loop) {
+        player.loop = false;
+      }
+      try {
+        player.stop(when);
+      } catch {
+        // This slot was idle, so the start below is its first hit.
+      }
+      try {
+        player.start(when, offset * pad.params.stretch);
+      } catch {
+        return false;
+      }
     }
     slot.startedAt = when;
     slot.sounding = true;
@@ -498,34 +669,38 @@ export class PadSampler {
     return true;
   }
 
-  /** End a held ('gate') voice. One-shots are left to ring out. */
+  /** Release a single voice (the id passed to trigger as opts.id). */
   release(voiceId, time) {
+    this.#ensureLoad();
     const entry = this.#voices.get(voiceId);
     if (!entry) return;
-    const pad = this.#pads.get(entry.pad);
-    if (pad?.spec.mode !== 'gate') return;
-    this.#stopSlot(entry.slot, time ?? this.#tone.now());
+    const when = time ?? this.#tone.now();
+    this.#voices.delete(voiceId);
+    entry.slot.voiceId = null;
+    this.#stopSlot(entry.slot, when);
   }
 
   /**
-   * A live finger lifted off a gate pad: cut its sounding slots — except any
-   * that a recorded loop voice owns, those end on their own 'up' event.
+   * End a gate pad by name: every live voice that is not a recorded loop
+   * hit fades over the pad's release window. Trigger pads ignore this.
    */
   releasePad(id, time) {
+    this.#ensureLoad();
     const pad = this.#pads.get(id);
     if (pad?.spec.mode !== 'gate') return;
     const when = time ?? this.#tone.now();
     for (const slot of pad.pool) {
-      if ((slot.sounding || slot.player.state === 'started') && !String(slot.voiceId || '').startsWith('loop:')) {
+      if (this.#slotActive(slot) && !String(slot.voiceId || '').startsWith('loop:')) {
         this.#stopSlot(slot, when);
       }
     }
   }
 
+  /** Fade one slot over the pad's release window. */
   #stopSlot(slot, time) {
     const when = Math.max(0, time);
     const release = slot.pad.spec.release ?? GATE_RELEASE_SECONDS;
-    if (slot.sounding || slot.player.state === 'started') {
+    if (this.#slotActive(slot)) {
       const gain = slot.gain.gain;
       gain.cancelScheduledValues(when);
       gain.setValueAtTime(gain.value, when);
@@ -536,23 +711,34 @@ export class PadSampler {
       this.#voices.delete(slot.voiceId);
       slot.voiceId = null;
     }
+    const prev = slot.source;
+    if (prev) {
+      slot.source = null;
+      try {
+        prev.stop(when + release + 0.002);
+      } catch {
+        // Source already ended.
+      }
+    }
     try {
-      slot.player.stop(when + release);
+      slot.player?.stop(when + release);
     } catch {
-      // Already idle.
+      // Grain player already idle.
     }
     this.#emitVoice(slot.pad);
   }
 
   /** Cut every voice whose id starts with `prefix` (e.g. `loop:peerId:`). */
   releaseMatching(prefix, time) {
-    for (const [voiceId, entry] of this.#voices) {
-      if (voiceId.startsWith(prefix)) this.#stopSlot(entry.slot, time ?? this.#tone.now());
-    }
+    this.#ensureLoad();
+    const targets = [...this.#voices.keys()].filter((v) => String(v).startsWith(prefix));
+    for (const voiceId of targets) this.release(voiceId, time);
   }
 
   /** Hard stop for mode switches, park and dispose. */
   stopAll(time) {
+    // No #ensureLoad: empty pools stop empty anyway — a teardown must not
+    // start a phantom fetch (lite→full swap disposes a fresh sampler).
     const when = Math.max(0, time ?? this.#tone.now());
     for (const pad of this.#pads.values()) {
       for (const slot of pad.pool) this.#stopSlot(slot, when);
@@ -564,11 +750,17 @@ export class PadSampler {
     this.stopAll();
     for (const pad of this.#pads.values()) {
       for (const slot of pad.pool) {
-        slot.player.dispose();
+        try {
+          slot.source?.stop();
+        } catch {
+          // Source already idle.
+        }
+        slot.source?.disconnect();
+        slot.player?.dispose();
         slot.gain.dispose();
       }
       pad.pool = [];
-      pad.filter.dispose();
+      pad.filter?.dispose();
     }
     this.#output.dispose();
   }

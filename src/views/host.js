@@ -1294,6 +1294,9 @@ export async function createHostView({ lite } = {}) {
     // gestures (SOLO, a pressed pad) release.
     if (leaving === 'sampler') state.samplerEdit = '';
     state.padMode = mode;
+    // Lazy pads: opening the sampler lane pulls the buffers so the first
+    // tap sounds instead of waiting out a fetch.
+    if (mode === 'sampler') audio?.sampler.ensureLoaded();
     syncModeChrome();
   }
 
@@ -2084,6 +2087,9 @@ export async function createHostView({ lite } = {}) {
       rollPaintTimer = 0;
     }
     const view = rollInstrument();
+    // The samples lane pulls the lazy pad buffers so an audition tap on a
+    // lane name doesn't land on silence.
+    if (view === SAMPLER_INSTRUMENT) audio?.sampler.ensureLoaded();
     const lanes =
       view === SAMPLER_INSTRUMENT ? SAMPLE_BANK.map(({ id, label }) => ({ id, label })) : undefined;
     renderNoteRoll(el.noteTape, {
@@ -2584,7 +2590,7 @@ export async function createHostView({ lite } = {}) {
         mode: state.mode,
         lite,
       });
-      partial.sampler = new PadSampler(engine, { params: state.sampleParams });
+      partial.sampler = new PadSampler(engine, { params: state.sampleParams, lite });
       // The sampler sits outside the instrument bus so SOLO can mute
       // everything else without muting itself.
       partial.sampler.output.connect(engine.master);
