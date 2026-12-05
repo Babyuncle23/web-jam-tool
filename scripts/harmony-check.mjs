@@ -88,7 +88,7 @@ assert.equal(synthSingle.instrument, 'synth');
 const bassChord = resolveGesture({ x: 0, y: 0.9, mode: 'chords', root: 'C', scale: 'major', instrument: 'bass' });
 assert.equal(bassChord.soundingMidis.length, 1);
 assert.equal(bassChord.frequencies.length, 1);
-assert.equal(bassChord.label, 'C1');
+assert.equal(bassChord.label, 'C2');
 assert.equal(bassChord.extension, null);
 const bassSingle = resolveGesture({ x: 0, y: 0.2, mode: 'single', root: 'C', scale: 'major', instrument: 'bass' });
 assert.equal(bassSingle.label, bassChord.label);

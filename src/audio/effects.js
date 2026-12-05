@@ -163,6 +163,29 @@ function sendLevel(wet, kind) {
   return Math.sin((clampFx(wet) * Math.PI) / 2) * makeupFromWets({ [kind]: wet });
 }
 
+/** Warm-exciter drive curve for the bass bus: asymmetric tanh with a 0.26
+ * bias (adds even harmonics without DC), normalized so slope at x=0 stays
+ * unity and y(0)=0 — drive depth never shifts loudness or level. Cached at
+ * 1/256 steps since the drive slider re-enters apply() on every tick. */
+const warmCurveCache = new Map();
+function makeWarmCurve(amount) {
+  const key = Math.round(clampFx(amount) * 256);
+  let curve = warmCurveCache.get(key);
+  if (curve) return curve;
+  const g = 1.6 * (1.5 + 4.5 * (key / 256));
+  const bias = 0.26;
+  const tanhBias = Math.tanh(bias);
+  const norm = g * (1 - tanhBias * tanhBias);
+  curve = new Float32Array(1024);
+  for (let i = 0; i < curve.length; i += 1) {
+    const x = (i / (curve.length - 1)) * 2 - 1;
+    curve[i] = Math.max(-1, Math.min(1, (Math.tanh(g * x + bias) - tanhBias) / norm));
+  }
+  if (warmCurveCache.size > 96) warmCurveCache.clear();
+  warmCurveCache.set(key, curve);
+  return curve;
+}
+
 export const FX_COLORS = {
   reverb: '#3d8fd4',
   delay: '#e07a3d',
@@ -287,23 +310,49 @@ export function createInstrumentBus(tone, lite) {
   chain('pad', padIn, ...[padChorus].filter(Boolean), makeUp('pad'));
 
   const bassIn = keep(new tone.Gain(1));
-  /** Null in lite: distortion is off by default, so the node is never built.
-   * Parallel rig in full: a waveshaper is nonlinear, so its input must stay
-   * at full level — a level-carrying gate would reshape the drive. A binary
-   * gate starves it when drive is off and explicit dry/wet legs reproduce
-   * the old wet crossfade at the filter input. */
+  /** Static highpasses are single raw biquads (one native node each; a
+   * tone.Filter costs ~15). Native nodes have no dispose(), so the shim
+   * keeps the dispose() sweep honest by disconnecting them. */
+  const keepNative = (node) => {
+    nodes.push({ dispose: () => node.disconnect() });
+    return node;
+  };
+  const rawContext = tone.getContext().rawContext;
+  /** Subsonic guard before any drive — always on, both rigs. */
+  const bassHp = keepNative(rawContext.createBiquadFilter());
+  bassHp.type = 'highpass';
+  bassHp.frequency.value = 32;
+  bassHp.Q.value = 0.707;
+  /** Parallel warm-exciter rig, full mode only: a waveshaper is nonlinear, so
+   * its input stays at full level — driveIn is a binary starve gate, and the
+   * dry/wet legs carry the loudness-stable mix at the filter input. The wet
+   * leg's 110 Hz highpass keeps shaped harmonics from doubling the sub. */
   const driveIn = liteFx ? null : keep(new tone.Gain(0));
-  const bassDrive = liteFx ? null : keep(new tone.Distortion({ distortion: 0.4, wet: 1, oversample: '2x' }));
+  const driveHp = liteFx ? null : keepNative(rawContext.createBiquadFilter());
+  if (driveHp) {
+    driveHp.type = 'highpass';
+    driveHp.frequency.value = 110;
+    driveHp.Q.value = 0.707;
+  }
+  const bassDrive = liteFx ? null : keep(new tone.WaveShaper(makeWarmCurve(0), 1024));
+  if (bassDrive) bassDrive.oversample = 'none';
   const driveWet = liteFx ? null : keep(new tone.Gain(0));
   const driveDry = liteFx ? null : keep(new tone.Gain(1));
-  const bassFilter = keep(new tone.Filter({ type: 'lowpass', frequency: 750, Q: 0.5, rolloff: -24 }));
-  chain('bass', bassIn, ...[driveDry, bassFilter].filter(Boolean), makeUp('bass'));
+  /** Single-biquad LP; .frequency.rampTo drives the Cut slider. */
+  const bassFilter = keep(new tone.BiquadFilter({ type: 'lowpass', frequency: 631, Q: 0.85 }));
+  bassIn.connect(bassHp);
+  bassHp.connect((driveDry ?? bassFilter).input);
+  if (driveDry) driveDry.connect(bassFilter);
   if (bassDrive) {
-    bassIn.connect(driveIn);
-    driveIn.connect(bassDrive);
+    bassHp.connect(driveIn.input);
+    driveIn.connect(driveHp);
+    driveHp.connect(bassDrive.input);
     bassDrive.connect(driveWet);
     driveWet.connect(bassFilter);
   }
+  const bassMakeUp = makeUp('bass');
+  bassFilter.connect(bassMakeUp);
+  finish('bass', bassMakeUp);
 
   const organIn = keep(new tone.Gain(1));
   /** Null in lite: chorus is off by default — the organ keeps only its room send. */
@@ -363,15 +412,16 @@ export function createInstrumentBus(tone, lite) {
     bass: {
       drive: (amount) => {
         if (!bassDrive) return;
-        bassDrive.distortion = blend([0, 0.4, 0.72], amount);
-        const wet = blend([0, 0.5, 0.82], amount);
-        wetNow.bass.drive = wet;
-        driveIn.gain.rampTo(wet > 0.001 ? 1 : 0, 0.015);
-        driveWet.gain.rampTo(Math.sin((wet * Math.PI) / 2), 0.05);
-        driveDry.gain.rampTo(Math.cos((wet * Math.PI) / 2), 0.05);
+        const d = clampFx(amount);
+        bassDrive.curve = makeWarmCurve(d);
+        driveIn.gain.rampTo(d > 0.001 ? 1 : 0, 0.015);
+        driveDry.gain.rampTo(1 - 0.14 * d, 0.05);
+        driveWet.gain.rampTo((0.6 * d) / (1 + 1.35 * d), 0.05);
+        // No makeupFromWets contribution: dry/wet gains already hold loudness.
+        wetNow.bass.drive = 0;
         punch('bass');
       },
-      cutoff: (amount) => bassFilter.frequency.rampTo(blend([8000, 900, 280], amount), 0.05),
+      cutoff: (amount) => bassFilter.frequency.rampTo(blend([3800, 780, 160], amount), 0.05),
     },
     organ: {
       chorus: (amount) => {

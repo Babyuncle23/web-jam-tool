@@ -59,18 +59,18 @@ export const SAMPLER_INSTRUMENT = 'sampler';
 
 export const DEFAULT_OCTAVE = 3;
 
-/** Bass sits two octaves under the organ; pad, kalimba and synth sit one above. The slider can move them later. */
+/** Bass sits one octave under the organ; pad, kalimba and synth sit one above. The slider can move them later. */
 export function defaultOctaves() {
   return {
     pad: DEFAULT_OCTAVE + 1,
-    bass: DEFAULT_OCTAVE - 2,
+    bass: DEFAULT_OCTAVE - 1,
     organ: DEFAULT_OCTAVE,
     kalimba: DEFAULT_OCTAVE + 1,
     synth: DEFAULT_OCTAVE + 1,
   };
 }
 
-/** Root of the octave this instrument usually sounds in. Bass defaults to C1, organ to C3, the others to C4. */
+/** Root of the octave this instrument usually sounds in. Bass defaults to C2, organ to C3, the others to C4. */
 export function instrumentHomeMidi(root, octave) {
   const name = NOTE_NAMES.includes(root) ? root : 'C';
   const register = Math.min(6, Math.max(1, Math.round(Number(octave)) || DEFAULT_OCTAVE));
@@ -533,12 +533,34 @@ function floorTime(tone, time, node) {
   return Number.isFinite(time) ? Math.max(time, floor) : tone.now();
 }
 
+/** Single phase-coherent 12-partial stack — replaces the detuned fatsawtooth
+ * pair (two free-running phases beat against each other and read as mud on
+ * small speakers). Harmonics decay like a soft saw. */
+export const BASS_PARTIALS = [1.0, 0.62, 0.42, 0.28, 0.2, 0.14, 0.1, 0.075, 0.055, 0.04, 0.03, 0.02];
+
+/** Full/soft-lite bass voice: MonoSynth carries its own filter + filter
+ * envelope; hard-lite keeps the plain Synth so the voice stays lean. */
+const BASS_VOICE_FULL = {
+  oscillator: { type: 'custom', partials: BASS_PARTIALS },
+  envelope: { attack: 0.014, decay: 0.22, sustain: 0.72, release: 0.18 },
+  filter: { type: 'lowpass', rolloff: -12, Q: 1.1 },
+  filterEnvelope: { attack: 0.006, decay: 0.11, sustain: 0.25, release: 0.15, baseFrequency: 260, octaves: 1.8 },
+  portamento: 0.028,
+  volume: -1,
+};
+const BASS_VOICE_LITE = {
+  oscillator: { type: 'custom', partials: BASS_PARTIALS },
+  envelope: { attack: 0.014, decay: 0.22, sustain: 0.72, release: 0.18 },
+  portamento: 0.028,
+  volume: -1,
+};
+
 /**
  * One bass voice for the whole instrument. A new pitch always retriggers.
  * TouchSynth decides when a covered note comes back; this node does not glide.
  */
-function createMonoVoice(tone, options, destination) {
-  const synth = new tone.Synth(options).connect(destination);
+function createMonoVoice(tone, SynthClass, options, destination) {
+  const synth = new SynthClass(options).connect(destination);
   let on = false;
   /** Source.start asserts strictly increasing start times — nudge same-tick retriggers. */
   let lastAttack = 0;
@@ -556,17 +578,12 @@ function createMonoVoice(tone, options, destination) {
       if (!on) return;
       const at = Math.max(floorTime(tone, time, synth), lastAttack + 0.0005);
       synth.triggerRelease(at);
-      // Keep the inner source alive (same trick as the pooled voices) so a
-      // retrigger restarts instead of rebuilding it.
-      synth.oscillator.restart(at);
       on = false;
     },
     silence() {
       if (!on) return;
       try {
-        const at = Math.max(tone.now(), lastAttack + 0.0005);
-        synth.triggerRelease(at);
-        synth.oscillator.restart(at);
+        synth.triggerRelease(Math.max(tone.now(), lastAttack + 0.0005));
       } catch {
         // The oscillator had already stopped.
       }
@@ -769,14 +786,8 @@ export class TouchSynth {
       ),
       bass: createMonoVoice(
         this.#tone,
-        {
-          oscillator: { type: 'fatsawtooth', count: fat || 2, spread: 12 },
-          envelope: { attack: 0.01, decay: 0.18, sustain: 0.75, release: 0.28 },
-          // Legato retriggers glide instead of jumping phase mid-cycle;
-          // setNote only glides while the previous tail is still audible.
-          portamento: 0.01,
-          volume: -1,
-        },
+        lite?.reducedFx ? this.#tone.Synth : this.#tone.MonoSynth,
+        lite?.reducedFx ? BASS_VOICE_LITE : BASS_VOICE_FULL,
         inputs.bass,
       ),
       organ: createPooledVoice(
