@@ -150,6 +150,49 @@ try {
   if (liteAudio.openhat !== 'sample') errors.push('lite host: the 808 open-hat sample did not load');
   if (liteAudio.kick !== 'sample') errors.push('lite host: kick should play the 808 sample');
 
+  // Regression (chat-8 bug #1): on the lean rig the transport UI must MOVE —
+  // bar label, beat dots, pad pulse and the note-roll playhead are all
+  // painted by highlightStep, which only runs through Tone.Draw on the live
+  // context. A Draw bound to the parked context freezes every one of them
+  // while the audio keeps playing.
+  await lite.click('#btn-transport');
+  await lite.click('#btn-notes');
+  await sleep(300);
+  try {
+    await pollExpr(
+      lite,
+      `(() => {
+        const bar = document.getElementById('bar-label')?.textContent ?? '';
+        const dots = [...(document.getElementById('beat-dots')?.children ?? [])].some((d) => d.classList.contains('is-on'));
+        const head = document.querySelector('#host-note-tape .roll__playhead');
+        const pulse = document.getElementById('host-pad')?.classList.contains('is-pulsing');
+        const step = globalThis.__jam?.audio?.drums?.currentStep ?? -1;
+        return { ok: bar !== 'Bar —' && bar !== '' && step >= 0, bar, dots, headShown: head && !head.hidden, pulse, step };
+      })()`,
+      { timeout: 6000 },
+    );
+  } catch (error) {
+    errors.push(`lite host: transport UI frozen — ${error.message}`);
+  }
+  const paintFlow = await lite.evaluate(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const head = document.querySelector('#host-note-tape .roll__playhead');
+    const t0 = head?.style.transform ?? '';
+    const bar0 = document.getElementById('bar-label')?.textContent ?? '';
+    await sleep(450);
+    const t1 = head?.style.transform ?? '';
+    const bar1 = document.getElementById('bar-label')?.textContent ?? '';
+    const dots = [...(document.getElementById('beat-dots')?.children ?? [])].some((d) => d.classList.contains('is-on'));
+    return { headShown: Boolean(head) && !head.hidden, t0, t1, bar0, bar1, dots, pulse: document.getElementById('host-pad')?.classList.contains('is-pulsing') };
+  })()`);
+  console.log('lite transport paint:', JSON.stringify(paintFlow));
+  if (!paintFlow.headShown || paintFlow.t0 === paintFlow.t1) {
+    errors.push(`lite host: note-roll playhead did not advance (${paintFlow.t0} → ${paintFlow.t1})`);
+  }
+  if (!paintFlow.dots) errors.push('lite host: beat dots never lit');
+  if (!paintFlow.pulse) errors.push('lite host: pad pulse never engaged');
+  await lite.click('#host-notes-close');
+
   // Guest on the lite host sees no FX sliders either — lite exposes no FX
   // controls, but MORE still opens the volume/octave sheet.
   const code = await lite.evaluate(`document.getElementById('host-code').textContent`);

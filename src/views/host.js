@@ -131,6 +131,7 @@ export async function createHostView({ lite } = {}) {
     audioStatus: document.getElementById('host-audio-status'),
     drumSource: document.getElementById('drum-source'),
     litePill: document.getElementById('host-lite-pill'),
+    toast: document.getElementById('host-toast'),
     transport: document.getElementById('btn-transport'),
     drumTransport: document.getElementById('host-drums-transport'),
     sequencer: document.getElementById('sequencer'),
@@ -176,6 +177,8 @@ export async function createHostView({ lite } = {}) {
     noteRedo: document.getElementById('host-redo'),
     noteClear: document.getElementById('host-note-clear'),
     noteDuplicate: document.getElementById('host-note-duplicate'),
+    rollZoomOut: document.getElementById('host-roll-zoom-out'),
+    rollZoomIn: document.getElementById('host-roll-zoom-in'),
     instPrev: document.getElementById('host-inst-prev'),
     instName: document.getElementById('host-inst-name'),
     instNext: document.getElementById('host-inst-next'),
@@ -1213,6 +1216,21 @@ export async function createHostView({ lite } = {}) {
     el.litePill.tabIndex = 0;
     el.litePill.textContent = dynLite ? (autoLiteStage >= 2 ? 'lite · auto' : 'lite') : 'full';
     el.litePill.setAttribute('aria-pressed', String(dynLite));
+    // Amber flag on an auto-flip — a lite session nobody asked for must
+    // never pass as a manual one.
+    el.litePill.classList.toggle('pill--auto', dynLite && autoLiteStage >= 2);
+  }
+
+  /** A short toast explains the auto lite switch on screen, not just in the log. */
+  let liteToastTimer = 0;
+  function showLiteToast(text) {
+    if (!el.toast) return;
+    el.toast.textContent = text;
+    el.toast.hidden = false;
+    clearTimeout(liteToastTimer);
+    liteToastTimer = setTimeout(() => {
+      el.toast.hidden = true;
+    }, 3500);
   }
 
   /**
@@ -1242,6 +1260,7 @@ export async function createHostView({ lite } = {}) {
     hostPad.setThrottleMs(next ? 48 : 33);
     el.hostScreen.classList.toggle('is-lite', effLite());
     paintLitePill();
+    if (next && auto) showLiteToast('switched to lite automatically — tap the pill to go back to full');
     if (!el.fxSheet.hidden) renderFxSliders();
     if (!el.masterSheet.hidden) renderMasterSliders();
     renderDrumFx();
@@ -2769,6 +2788,9 @@ export async function createHostView({ lite } = {}) {
     flushLoopPush();
     log(`cleared ${instrument} from your loop`, 'loop');
   });
+  // Row-height zoom — the wheel/pinch path to the same rowPx state.
+  el.rollZoomOut?.addEventListener('click', () => applyNoteRowPx(noteRowPx / 1.25));
+  el.rollZoomIn?.addEventListener('click', () => applyNoteRowPx(noteRowPx * 1.25));
 
   /* ---------- Audio boot ---------- */
 

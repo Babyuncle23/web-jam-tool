@@ -171,7 +171,22 @@ try {
         return out;
       }
 
-      const raw = c.rate ? new AudioContext({ sampleRate: c.rate }) : new AudioContext();
+      // ctx options cascade (chat-8 variant A): renderSizeHint widens the
+      // render quantum; engines that reject unknown options fall back down
+      // the list so the experiment still runs.
+      const ctxAttempts = c.ctx
+        ? [{ ...c.ctx }, { latencyHint: c.ctx.latencyHint }, {}]
+        : [{}];
+      let raw = null;
+      for (const opts of ctxAttempts) {
+        try {
+          raw = c.rate ? new AudioContext({ sampleRate: c.rate, ...opts }) : new AudioContext(opts);
+          break;
+        } catch {
+          // Older engine rejected a hint — try the narrower set.
+        }
+      }
+      if (!raw) throw new Error(`AudioContext rejected every option set for ${c.name}`);
       Tone.setContext(new Tone.Context(raw));
       const context = Tone.getContext();
       context.lookAhead = lite ? 0.06 : 0.03;
@@ -242,6 +257,7 @@ try {
       };
 
       out.rate = raw.sampleRate;
+      out.ctxOpts = c.ctx ?? null;
       out.quantum = raw.renderQuantumSize ?? null;
       out.baseLatencyMs = raw.baseLatency == null ? null : +(raw.baseLatency * 1000).toFixed(1);
       out.state = raw.state;
@@ -282,6 +298,11 @@ try {
     { name: 'lite-48k', rate: null, graph: 'lite', keepAlive: 'idle' },
     { name: 'full-24k', rate: 24000, graph: 'full', keepAlive: 'idle' },
     { name: 'full-48k', rate: null, graph: 'full', keepAlive: 'idle' },
+    // Chat-8 variant A: does a 256-frame quantum (5.33 ms) buy the full rig
+    // the headroom lite already gets? balanced is a no-op hint on desktop;
+    // interactive is the aggressive counterpart.
+    { name: 'full-48k-rs256-bal', rate: null, graph: 'full', keepAlive: 'idle', ctx: { latencyHint: 'balanced', renderSizeHint: 256 } },
+    { name: 'full-48k-rs256-int', rate: null, graph: 'full', keepAlive: 'idle', ctx: { latencyHint: 'interactive', renderSizeHint: 256 } },
     { name: 'keepalive-lite-24k', rate: 24000, graph: 'lite', keepAlive: 'live', trigger: true, measureS: 5 },
     { name: 'keepalive-off-lite-24k', rate: 24000, graph: 'lite', keepAlive: 'off', trigger: true, measureS: 5 },
     { name: 'keepalive-full-48k', rate: null, graph: 'full', keepAlive: 'live', trigger: true, measureS: 5 },

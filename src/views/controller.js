@@ -52,6 +52,8 @@ export async function createControllerView({ code, name } = {}) {
     noteRedo: document.getElementById('controller-redo'),
     noteClear: document.getElementById('controller-note-clear'),
     noteDuplicate: document.getElementById('controller-note-duplicate'),
+    rollZoomOut: document.getElementById('controller-roll-zoom-out'),
+    rollZoomIn: document.getElementById('controller-roll-zoom-in'),
     instPrev: document.getElementById('controller-inst-prev'),
     instName: document.getElementById('controller-inst-name'),
     instNext: document.getElementById('controller-inst-next'),
@@ -1748,6 +1750,9 @@ export async function createControllerView({ code, name } = {}) {
     if (!state.audioReady) return;
     socket.sendControl({ loop: 'clear', fromEditor: true, instrument: rollInstrument() });
   });
+  // Row-height zoom — the wheel/pinch path to the same rowPx state.
+  el.rollZoomOut?.addEventListener('click', () => applyGuestNoteRowPx(noteRowPx / 1.25));
+  el.rollZoomIn?.addEventListener('click', () => applyGuestNoteRowPx(noteRowPx * 1.25));
   el.fxSheetClose.addEventListener('click', () => {
     el.fxSheet.hidden = true;
   });

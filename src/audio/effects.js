@@ -237,11 +237,14 @@ export function createInstrumentBus(tone, lite) {
    * Shared send reverbs replace the private per-chain convolvers: a short
    * room feeds organ/kalimba/synth, a long hall feeds pad. Both stay at
    * wet:1; each instrument owns a send gain, so the live path keeps two
-   * convolvers instead of four. Lite builds neither — the instruments run
-   * dry, so no convolver bills the audio thread even at wet 0.
+   * convolvers instead of four. The tails are trimmed to the measured
+   * sweet spot — a convolver bills per IR sample, and 2.9 s/1.3 s keeps
+   * the Pad lush at ~48% of the old render cost. Lite builds neither —
+   * the instruments run dry, so no convolver bills the audio thread even
+   * at wet 0.
    */
-  const roomReverb = liteFx ? null : keep(new tone.Reverb({ decay: 1.8, wet: 1, preDelay: 0.01 }));
-  const hallReverb = liteFx ? null : keep(new tone.Reverb({ decay: 5.5, wet: 1, preDelay: 0.02 }));
+  const roomReverb = liteFx ? null : keep(new tone.Reverb({ decay: 1.3, wet: 1, preDelay: 0.01 }));
+  const hallReverb = liteFx ? null : keep(new tone.Reverb({ decay: 2.9, wet: 1, preDelay: 0.02 }));
   roomReverb?.connect(mix);
   hallReverb?.connect(mix);
 
@@ -465,6 +468,21 @@ export function createInstrumentBus(tone, lite) {
     },
     setAudible(instrument, audible) {
       voiceGains[instrument]?.gain.rampTo(audible ? 1 : 0, 0.03);
+    },
+    /** Live levels the soft-lite park drives to 0 — the verify probe reads
+     * these to prove lite is audible, not just a UI badge. */
+    liteProbe() {
+      return {
+        padSend: padSend?.gain.value ?? null,
+        organSend: organSend?.gain.value ?? null,
+        kalimbaSend: kalimbaSend?.gain.value ?? null,
+        synthSend: synthSend?.gain.value ?? null,
+        padChorusWet: padChorus?.wet.value ?? null,
+        organChorusWet: organChorus?.wet.value ?? null,
+        synthChorusWet: synthChorus?.wet.value ?? null,
+        delayIn: delayIn?.gain.value ?? null,
+        driveIn: driveIn?.gain.value ?? null,
+      };
     },
     dispose() {
       for (const node of nodes) node.dispose?.();
@@ -834,6 +852,15 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
       this.setCrush(crushGrit < 0 ? 0 : crushGrit);
       this.setWah(wahAmt);
       return dynLite;
+    },
+    /** Live gate levels for the verify probe — 8-bit/wah park behind these. */
+    liteProbe() {
+      return {
+        crushIn: crushIn?.gain.value ?? null,
+        crushWet: crushWet?.gain.value ?? null,
+        wahIn: wahIn?.gain.value ?? null,
+        wahWet: wahWet?.gain.value ?? null,
+      };
     },
     dispose() {
       release();

@@ -673,7 +673,9 @@ export class PadSampler {
   release(voiceId, time) {
     this.#ensureLoad();
     const entry = this.#voices.get(voiceId);
-    if (!entry) return;
+    // A one-shot cannot be cut by a note-off: its voice rings to the buffer
+    // end (onended/onstop clears it) and dies by trigger-choke or stopAll.
+    if (!entry || entry.slot.pad.spec.mode !== 'gate') return;
     const when = time ?? this.#tone.now();
     this.#voices.delete(voiceId);
     entry.slot.voiceId = null;

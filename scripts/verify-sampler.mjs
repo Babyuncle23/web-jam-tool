@@ -563,6 +563,95 @@ const leakProbe = await host.evaluate(async () => {
 });
 check('host: releasePad silences rapid-retriggered gate voices', leakProbe.after.level < 0.01, JSON.stringify(leakProbe));
 
+// --- Regression (chat-8 bug #2): a recorded one-shot must ring past its
+// 1-step strip. captureHit writes a display-only 'up' at step+1 — on replay
+// it must not release the loop voice (WOW was chopped to ~125 ms). A gate
+// hit's recorded 'up' is the real off and must still fire. ---
+await host.evaluate(() => {
+  const s = globalThis.__jam.audio.sampler;
+  globalThis.__spy.releaseIds = [];
+  const orig = s.release.bind(s);
+  s.release = (id, t) => {
+    globalThis.__spy.releaseIds.push(id);
+    return orig(id, t);
+  };
+  globalThis.__spy.trigVoices = [];
+  globalThis.__jam.loopFor('host').clear();
+});
+await host.click('#btn-loop');
+await new Promise((r) => setTimeout(r, 250));
+const wowSel = '#host-sampler .sampler-pad[data-sample="animewow"]';
+await host.click(wowSel); // one-shot tap: trigger + captureHit
+await new Promise((r) => setTimeout(r, 150));
+const omgPad = await padBox(host, '#host-sampler .sampler-pad[data-sample="omg"]');
+await host.mouse.move(omgPad.x + omgPad.width / 2, omgPad.y + omgPad.height / 2);
+await host.mouse.down();
+await new Promise((r) => setTimeout(r, 400));
+await host.mouse.up(); // gate: captureHit + captureRelease with real frac
+await new Promise((r) => setTimeout(r, 150));
+await host.click('#btn-loop');
+await new Promise((r) => setTimeout(r, 300));
+const wowLoop = await host.evaluate(() => {
+  const events = globalThis.__jam.loopFor('host').exportEvents();
+  const voiceOf = (sample) => events.find((e) => e.sample === sample && e.type === 'on')?.voiceId;
+  return { wow: voiceOf('animewow'), omg: voiceOf('omg'), steps: globalThis.__jam.noteSteps, bpm: globalThis.__jam.audio.engine.bpm };
+});
+check('host: recorded WOW + OMG into the loop', Boolean(wowLoop.wow) && Boolean(wowLoop.omg), JSON.stringify(wowLoop));
+// Wait for the loop's second replay of the WOW hit — by then the live tap's
+// voice (≈2.4 s buffer) has rung out, so `sounding` can only come from the
+// loop voice the 'up' used to kill at step+1.
+const loopIds = await host
+  .waitForFunction(
+    () => globalThis.__spy.trigVoices.filter((v) => String(v).startsWith('loop:host:hit:')).length >= 2,
+    { timeout: 15000 },
+  )
+  .then(() => host.evaluate(() => globalThis.__spy.trigVoices.filter((v) => String(v).startsWith('loop:host:hit:'))))
+  .catch(() => []);
+await new Promise((r) => setTimeout(r, 450)); // >1 step at any session bpm
+const afterUpStep = await host.evaluate(() => ({
+  sounding: globalThis.__jam.audio.sampler.soundingIds,
+  releases: globalThis.__spy.releaseIds.filter((v) => String(v).startsWith('loop:')),
+}));
+check('host: loop replays the recorded hit', loopIds.length >= 2, JSON.stringify(loopIds));
+check(
+  'host: one-shot survives its display up-step on repeat',
+  afterUpStep.sounding.includes('animewow') && !afterUpStep.releases.includes(`loop:host:${wowLoop.wow}`),
+  JSON.stringify(afterUpStep),
+);
+check(
+  'host: gate hit still releases on its recorded up',
+  afterUpStep.releases.includes(`loop:host:${wowLoop.omg}`),
+  JSON.stringify(afterUpStep),
+);
+// Same-pad retrigger still chokes: the old voice fades over ~14 ms while
+// the new one takes over the pad and rings its buffer out.
+const choke = await host.evaluate(async () => {
+  const s = globalThis.__jam.audio.sampler;
+  const analyser = new globalThis.Tone.Analyser('waveform', 256);
+  s.output.connect(analyser);
+  const level = () => Math.max(...[...analyser.getValue()].map(Math.abs));
+  s.trigger('animewow', { id: 'probe:choke1' });
+  await new Promise((r) => setTimeout(r, 300));
+  const ringing = level();
+  s.trigger('animewow', { id: 'probe:choke2' });
+  await new Promise((r) => setTimeout(r, 10)); // mid-choke: old ramp nearly done
+  const mid = level();
+  await new Promise((r) => setTimeout(r, 60));
+  const fresh = { level: level(), ids: s.soundingIds };
+  analyser.disconnect();
+  analyser.dispose();
+  return { ringing, mid, fresh };
+});
+const chokeDone = await host
+  .waitForFunction(() => globalThis.__jam.audio.sampler.sounding === false, { timeout: 9000 })
+  .then(() => true)
+  .catch(() => false);
+check(
+  'host: pad retrigger chokes the old voice, new one rings out',
+  choke.ringing > 0.04 && choke.mid < choke.ringing && choke.fresh.ids.includes('animewow') && chokeDone,
+  JSON.stringify({ ...choke, ended: chokeDone }),
+);
+
 // --- Guest: joins, switches to SMP, taps reach the host. ---
 const guest = await browser.newPage();
 guest.on('pageerror', (e) => console.log('[guest pageerror]', e.message));

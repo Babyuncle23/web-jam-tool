@@ -582,15 +582,18 @@ export class DrumMachine {
   }
 
   /**
-   * One repaint per sounding step, keyed to the audio clock: Tone.Draw fires
-   * the callback on the context tick just before the hit sounds (~8 ms of
-   * anticipation), replacing the manual setTimeout + rAF hop. The #onStep
-   * guard keeps Tone.Offline exports — which never wire a step callback —
-   * away from Draw entirely.
+   * One repaint per sounding step, keyed to the audio clock: the machine's
+   * own context.draw fires the callback on the context tick just before the
+   * hit sounds (~8 ms of anticipation), replacing the manual setTimeout +
+   * rAF hop. Tone.Draw — the module-level const — is bound to the default
+   * context a lite swap parks, so its clock would freeze the UI; the node's
+   * own Draw always ticks where the sequence does. The #onStep guard keeps
+   * Tone.Offline exports — which never wire a step callback — away from
+   * Draw entirely.
    */
   #schedulePaint(step, time) {
     if (!this.#onStep) return;
-    this.#tone.Draw.schedule(() => this.#onStep?.(step), time);
+    this.#output.context.draw.schedule(() => this.#onStep?.(step), time);
   }
 
   #cancelPaints() {
@@ -598,7 +601,7 @@ export class DrumMachine {
     // cancel(0), not cancel(now): now() includes lookAhead and would leave a
     // paint already queued inside [currentTime, currentTime + lookAhead].
     // Nothing else in the app uses Draw, so clearing all of it is safe.
-    this.#tone.Draw.cancel(0);
+    this.#output.context.draw.cancel(0);
   }
 
   /**

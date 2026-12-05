@@ -108,6 +108,30 @@ try {
   if (locked.liteMode !== false) errors.push('lock: auto re-engaged after a manual Full');
   console.log('auto locked:', JSON.stringify(locked));
 
+  // Arm audible FX first — at default 0 a lite probe could read zeros
+  // without proving anything actually parked.
+  await host.evaluate(() => {
+    const a = globalThis.__jam.audio;
+    a.bus.setEffect('pad', 'reverb', 1);
+    a.bus.setEffect('pad', 'chorus', 1);
+    a.bus.setEffect('organ', 'room', 0.8);
+    a.bus.setEffect('kalimba', 'reverb', 0.6);
+    a.bus.setEffect('synth', 'room', 0.5);
+    a.bus.setEffect('synth', 'chorus', 0.6);
+    a.engine.masterFx?.setCrush(0.7);
+    a.engine.masterFx?.setWah(0.8);
+  });
+  await sleep(300);
+  const armed = await host.evaluate(`({
+    bus: globalThis.__jam.audio.bus.liteProbe?.() ?? {},
+    fx: globalThis.__jam.audio.engine.masterFx?.liteProbe?.() ?? {},
+  })`);
+  console.log('fx armed:', JSON.stringify(armed));
+  if (!(armed.bus.padSend > 0.01)) errors.push(`probe: pad reverb send not live before lite (${armed.bus.padSend})`);
+  if (!(armed.bus.padChorusWet > 0.01)) errors.push(`probe: pad chorus not wet before lite (${armed.bus.padChorusWet})`);
+  if (!(armed.fx.crushIn > 0.01)) errors.push(`probe: 8-bit not engaged before lite (${armed.fx.crushIn})`);
+  if (!(armed.fx.wahIn > 0.01)) errors.push(`probe: wah not engaged before lite (${armed.fx.wahIn})`);
+
   // --- Full → Lite mid-session ----------------------------------------
   await host.evaluate(() => document.getElementById('host-lite-pill').click());
   await sleep(400);
@@ -119,6 +143,8 @@ try {
     updateInterval: globalThis.__jam.audio.engine.tone.getContext().updateInterval,
     loopNotes: globalThis.__jam.loopFor('host')?.notes().length ?? 0,
     transport: globalThis.__jam.audio.engine.transportRunning,
+    busProbe: globalThis.__jam.audio.bus.liteProbe?.() ?? {},
+    fxProbe: globalThis.__jam.audio.engine.masterFx?.liteProbe?.() ?? {},
     drumFx: document.querySelectorAll('#host-drum-fx .fx-slider').length,
     fxSliders: (() => {
       document.querySelector('#instrument-row [data-more="pad"]')?.click();
@@ -143,6 +169,14 @@ try {
   if (litHost.drumFx !== 0) errors.push(`lite: drum fx sliders still rendered (${litHost.drumFx})`);
   if (litHost.fxSliders.fx !== 0 || litHost.fxSliders.all !== 2) errors.push(`lite: fx sheet ${JSON.stringify(litHost.fxSliders)} — want 0 fx / 2 sliders`);
   if (litHost.masterSliders !== 1) errors.push(`lite: master sheet ${litHost.masterSliders} sliders — want 1`);
+  // Audible check: the soft-lite park must drive every send/wet/gate node
+  // to 0 in the audio graph — a pill badge alone would be cosmetic.
+  for (const [key, value] of Object.entries(litHost.busProbe)) {
+    if (value != null && Math.abs(value) > 0.001) errors.push(`lite: bus.${key} still live at ${value}`);
+  }
+  for (const [key, value] of Object.entries(litHost.fxProbe)) {
+    if (value != null && Math.abs(value) > 0.001) errors.push(`lite: masterFx.${key} still live at ${value}`);
+  }
 
   // Guest on a soft-lite host: is-lite + trimmed sheets.
   const code = await host.evaluate(() => document.getElementById('host-code').textContent);
@@ -183,6 +217,8 @@ try {
     // The master sheet stayed open across the toggle — it must have re-rendered.
     masterSlidersOpen: document.querySelectorAll('#host-master-sliders .fx-slider').length,
     drumFx: document.querySelectorAll('#host-drum-fx .fx-slider').length,
+    busProbe: globalThis.__jam.audio.bus.liteProbe?.() ?? {},
+    fxProbe: globalThis.__jam.audio.engine.masterFx?.liteProbe?.() ?? {},
   })`);
   console.log('host back to full:', JSON.stringify(backHost));
   if (backHost.liteMode !== false) errors.push('back: liteMode should be false');
@@ -191,6 +227,11 @@ try {
   if (backHost.loopNotes !== loopBefore) errors.push(`back: loop notes ${backHost.loopNotes} ≠ ${loopBefore}`);
   if (backHost.masterSlidersOpen !== 3) errors.push(`back: open master sheet shows ${backHost.masterSlidersOpen} sliders — want 3`);
   if (backHost.drumFx !== 1) errors.push(`back: drum fx sliders ${backHost.drumFx} — want 1`);
+  // The parked amounts come back — a soft-lite session must not eat the mix.
+  if (!(backHost.busProbe.padSend > 0.01)) errors.push(`back: pad reverb send did not restore (${backHost.busProbe.padSend})`);
+  if (!(backHost.busProbe.padChorusWet > 0.01)) errors.push(`back: pad chorus did not restore (${backHost.busProbe.padChorusWet})`);
+  if (!(backHost.fxProbe.crushIn > 0.01)) errors.push(`back: 8-bit did not restore (${backHost.fxProbe.crushIn})`);
+  if (!(backHost.fxProbe.wahIn > 0.01)) errors.push(`back: wah did not restore (${backHost.fxProbe.wahIn})`);
 
   await sleep(500);
   const guestBack = await guest.evaluate(`({

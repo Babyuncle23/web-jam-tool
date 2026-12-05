@@ -648,6 +648,34 @@ input[type='range'] {
   cursor: default;
 }
 
+/* The auto-adaptation flipped the rig — the pill flags it in amber so a
+   lite session the user never asked for can't pass as a manual one. */
+.pill--auto {
+  color: var(--sun);
+  border-color: var(--sun);
+  font-weight: 700;
+}
+
+/* Transient bottom toast — the lite auto-switch explains itself and fades. */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 400;
+  max-width: min(92vw, 460px);
+  padding: 10px 18px;
+  border-radius: 14px;
+  border: 2px solid var(--ink);
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+  box-shadow: 0 8px 28px rgb(var(--shadow-rgb) / 0.55);
+  pointer-events: none;
+}
+
 /* ---------- Экран хоста ---------- */
 
 .screen--host {
@@ -1877,11 +1905,27 @@ input[type='range'] {
   border-radius: 4px;
 }
 
-/* Vertical zoom scrollbar: a zero-size grid item pinned by sticky top/right
-   to the scrollport corner — the thumb's edges stretch the row height.
-   It overlays the grid column only, so the track never covers the keys —
-   and every real item needs its own definite grid placement: a spanning
-   overlay would occupy their cells and push them into implicit rows. */
+/* A note crossing the loop seam paints as two strips sharing one voice:
+   the head ends flat at the last step, the tail continues from step 0 —
+   dashed, softer, and without its own caption or resize grip. */
+.roll__note--head {
+  border-radius: 7px 0 0 7px;
+}
+
+.roll__note--tail {
+  border-radius: 0 7px 7px 0;
+  border-left-style: dashed;
+  font-size: 0;
+  padding: 0 4px;
+  opacity: 0.82;
+}
+
+/* Vertical scrollbar: a zero-size grid item pinned by sticky top/right to
+   the scrollport corner. It overlays the grid column's dead margin — the
+   sheet reserves RPAD_PX of space past the last step on fine pointers, so
+   the track never covers a note — and every real item needs its own
+   definite grid placement: a spanning overlay would occupy their cells
+   and push them into implicit rows. */
 .roll__vscroll {
   grid-column: 2;
   grid-row: 1 / -1;
@@ -1922,43 +1966,31 @@ input[type='range'] {
   background: rgb(var(--ink-rgb) / 0.6);
 }
 
-.roll__vgrip {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 9px;
-  cursor: ns-resize;
-}
-
-.roll__vgrip--top {
-  top: 0;
-}
-
-.roll__vgrip--bottom {
-  bottom: 0;
-}
-
-.roll__vgrip::after {
-  content: '';
-  position: absolute;
-  left: 3px;
-  right: 3px;
-  height: 2px;
-  border-radius: 1px;
-  background: rgb(var(--ink-rgb) / 0.75);
-}
-
-.roll__vgrip--top::after {
-  top: 2px;
-}
-
-.roll__vgrip--bottom::after {
-  bottom: 2px;
-}
-
-/* Touch zooms by pinch — the grip edges are too small for fingers. */
+/* Touch zooms by pinch — the thin track is a mouse affordance. */
 @media (pointer: coarse) {
   .roll__vscroll {
+    display: none;
+  }
+}
+
+/* Row-height zoom buttons in the notes sheet action bar — hidden on touch
+   where the two-finger pinch already does the job. */
+.roll-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.roll-zoom .btn {
+  min-width: 44px;
+  padding: 0 12px;
+  font-size: 20px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+@media (pointer: coarse) {
+  .roll-zoom {
     display: none;
   }
 }

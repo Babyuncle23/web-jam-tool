@@ -2105,8 +2105,12 @@ export class PerformanceRecorder {
     const id = `loop:${this.#playerId}:${event.voiceId}`;
     if (event.instrument === SAMPLER_INSTRUMENT) {
       // 'up' with a frac cuts inside the step — gate hits keep their real
-      // recorded length; only the start was quantized.
-      if (event.type === 'up') this.#sampler?.release(id, time + (event.frac || 0) * this.stepSeconds);
+      // recorded length; only the start was quantized. A one-shot's 'up'
+      // only draws the roll strip: the voice rings to its buffer end.
+      if (event.type === 'up') {
+        if (sampleMode(event.sample) === 'gate')
+          this.#sampler?.release(id, time + (event.frac || 0) * this.stepSeconds);
+      }
       // Beat-locked pads replay at the hit's own loop position — a bar-3
       // trigger continues the loop's third bar, wherever it was tapped.
       else

@@ -132,6 +132,8 @@
           </div>
         </header>
 
+        <div id="host-toast" class="toast" role="status" aria-live="polite" hidden></div>
+
         <div class="play-bar" id="play-bar">
           <div class="play-bar__modes" id="mode-row">
             <button class="chip" type="button" data-mode="single">Notes</button>
@@ -367,6 +369,10 @@
           </div>
           <div id="host-note-tape" class="roll" aria-label="Notes"></div>
           <div class="stage-bar">
+            <div class="roll-zoom" role="group" aria-label="Row zoom">
+              <button id="host-roll-zoom-out" class="btn btn--ghost" type="button" aria-label="Zoom rows out">−</button>
+              <button id="host-roll-zoom-in" class="btn btn--ghost" type="button" aria-label="Zoom rows in">+</button>
+            </div>
             <button id="host-select-move" class="btn btn--ghost select-move" type="button" aria-pressed="false">select and move</button>
             <button id="host-note-duplicate" class="btn btn--ghost" type="button" aria-label="Duplicate the selected notes" disabled>duplicate</button>
             <button id="host-undo" class="btn btn--ghost" type="button" disabled>Undo</button>
@@ -564,6 +570,10 @@
           </div>
           <div id="controller-note-tape" class="roll" aria-label="Notes"></div>
           <div class="stage-bar">
+            <div class="roll-zoom" role="group" aria-label="Row zoom">
+              <button id="controller-roll-zoom-out" class="btn btn--ghost" type="button" aria-label="Zoom rows out">−</button>
+              <button id="controller-roll-zoom-in" class="btn btn--ghost" type="button" aria-label="Zoom rows in">+</button>
+            </div>
             <button id="controller-select-move" class="btn btn--ghost select-move" type="button" aria-pressed="false">select and move</button>
             <button id="controller-note-duplicate" class="btn btn--ghost" type="button" aria-label="Duplicate the selected notes" disabled>duplicate</button>
             <button id="controller-undo" class="btn btn--ghost" type="button" disabled>Undo</button>

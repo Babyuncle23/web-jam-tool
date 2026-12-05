@@ -193,6 +193,37 @@ try {
   await clickSelector(guestB, '#controller-loop-undo');
   await pollExpr(host, `(() => ({ ok: ${loopTotal} >= 2, total: ${loopTotal} }))()`);
 
+  // A note crossing the loop seam renders as head+tail strips sharing one
+  // voiceId — both visible halves delete together.
+  const wrapVoice = await host.evaluate(() => {
+    const instrument = document.getElementById('host-note-tape').__instrument || 'pad';
+    globalThis.__jam.loopFor('host').addNote({ step: 30, duration: 4, x: 0.5, y: 0.5, instrument, degree: 0 });
+    // addNote bypasses the view's dirty marking — re-run the sheet's paint
+    // path so the tape picks the new note up.
+    document.getElementById('btn-notes').click();
+    return globalThis.__jam.loopFor('host').notes().find((n) => n.step === 30)?.voiceId ?? null;
+  });
+  const halves = await pollExpr(host, `(() => {
+    const strips = [...document.querySelectorAll('#host-note-tape .roll__note')]
+      .filter((s) => s.dataset.voice === ${JSON.stringify(wrapVoice)});
+    const parts = strips.map((s) => s.dataset.part).sort().join(',');
+    return { ok: strips.length === 2 && parts === 'head,tail', parts, count: strips.length };
+  })()`);
+  // Tap the tail half — the whole wrapped note (both strips) is removed.
+  await host.evaluate((voice) => {
+    const roll = document.getElementById('host-note-tape');
+    const tail = [...roll.querySelectorAll('.roll__note')]
+      .find((s) => s.dataset.voice === voice && s.dataset.part === 'tail');
+    tail.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 7, button: 0, clientX: 20, clientY: 20, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 7, button: 0, clientX: 20, clientY: 20, bubbles: true }));
+  }, wrapVoice);
+  const wrapGone = await pollExpr(host, `(() => ({
+    ok: [...document.querySelectorAll('#host-note-tape .roll__note')]
+      .filter((s) => s.dataset.voice === ${JSON.stringify(wrapVoice)}).length === 0,
+  }))()`);
+  console.log('  wrapped note halves:', halves.parts, '| tail tap removes both:', wrapGone.ok);
+  if (!halves.ok || !wrapGone.ok) throw new Error('wrapped-note split regression');
+
   const serious = errors.filter((line) => /pageerror|TypeError|ReferenceError|is not a function/i.test(line));
   if (serious.length) throw new Error(serious.join('\n'));
 

@@ -21,6 +21,9 @@ function rowSize(scrollEl) {
 const RULER_PX = 26;
 const KEY_PX = 42;
 const OCTAVE = 12;
+/** Dead margin after the last step on precise pointers — the overlay
+ * scrollbar lands in it instead of covering step 31. */
+const RPAD_PX = 18;
 
 /**
  * Notes editor: time runs left to right, pitch runs top to bottom.
@@ -102,11 +105,14 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
   }
   scrollEl.__frame = frame;
 
+  /* The overlay scrollbar sits in a margin past the last step, not on top
+     of it — coarse pointers never see that scrollbar, so they skip the pad. */
+  const rpad = globalThis.matchMedia?.('(pointer: fine)')?.matches ? RPAD_PX : 0;
   const sheet = document.createElement('div');
   sheet.className = 'roll__sheet';
-  sheet.style.width = `${KEY_PX + safeSteps * stepPx}px`;
+  sheet.style.width = `${KEY_PX + safeSteps * stepPx + rpad}px`;
   sheet.style.height = `${RULER_PX + Math.max(1, rows.length) * rowPx}px`;
-  sheet.style.gridTemplateColumns = `${KEY_PX}px ${safeSteps * stepPx}px`;
+  sheet.style.gridTemplateColumns = `${KEY_PX}px ${safeSteps * stepPx + rpad}px`;
   sheet.style.gridTemplateRows = `${RULER_PX}px ${Math.max(1, rows.length) * rowPx}px`;
 
   const corner = document.createElement('div');
@@ -189,9 +195,11 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
   for (const note of notes) {
     const duration = noteDuration(note, safeSteps);
     for (const place of stripPlacements(scrollEl, note, pitchesFor, rowOf)) {
-      grid.append(
-        makeStrip(scrollEl, note, place.midi, place.row, duration, { steps: safeSteps, stepPx, rowPx, colorFor, onResize, owner }),
-      );
+      for (const seg of wrapSegments(note, duration, safeSteps)) {
+        grid.append(
+          makeStrip(scrollEl, note, place.midi, place.row, duration, seg, { steps: safeSteps, stepPx, rowPx, colorFor, onResize, owner }),
+        );
+      }
     }
   }
 
@@ -221,10 +229,40 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
   return { notes: notes.length, steps: safeSteps };
 }
 
+/**
+ * A note crossing the loop seam draws as two strips sharing one voiceId:
+ * the head ends flat at the last step, the tail continues from step 0.
+ * 'main' is an unwrapped note's only segment.
+ */
+function wrapSegments(note, duration, steps) {
+  const head = Math.max(1, Math.min(duration, steps - note.step));
+  if (head >= duration) return [{ start: note.step, len: duration, part: 'main' }];
+  return [
+    { start: note.step, len: head, part: 'head' },
+    { start: 0, len: duration - head, part: 'tail' },
+  ];
+}
+
+/** This segment's step span for a note of `duration`: the head caps at the
+ * seam, the tail gets whatever wrapped past it (0 → hidden). */
+function segLen(item, duration, steps) {
+  const step = Number(item.dataset.step) || 0;
+  const head = Math.max(1, Math.min(duration, steps - step));
+  return item.dataset.part === 'tail' ? Math.max(0, duration - head) : head;
+}
+
+/** The tail element a note already grew — it shares voice and midi with the head. */
+function findTailStrip(strip) {
+  for (const el of strip.parentElement?.querySelectorAll('.roll__note--tail') ?? []) {
+    if (el.dataset.voice === strip.dataset.voice && el.dataset.midi === strip.dataset.midi) return el;
+  }
+  return null;
+}
+
 /** Everything one strip paints — an identical signature keeps the element. */
-function stripSignature(note, midi, row, duration, colorFor, owner) {
+function stripSignature(note, midi, row, duration, part, colorFor, owner) {
   const remote = Boolean(note.owner && owner && note.owner !== owner);
-  return [note.step, midi, row, duration, note.instrument || '', remote ? 1 : 0, colorFor(note)].join('|');
+  return [note.step, midi, row, duration, part, note.instrument || '', remote ? 1 : 0, colorFor(note)].join('|');
 }
 
 /**
@@ -247,8 +285,8 @@ function stripPlacements(scrollEl, note, pitchesFor, rowOf) {
   return placements;
 }
 
-/** One note strip: geometry, colors and the drag/resize bindings for a row. */
-function makeStrip(scrollEl, note, midi, row, duration, { steps, stepPx, rowPx = ROW_PX, colorFor, onResize, owner }) {
+/** One strip segment: geometry, colors and the drag/resize bindings for a row. */
+function makeStrip(scrollEl, note, midi, row, duration, seg, { steps, stepPx, rowPx = ROW_PX, colorFor, onResize, owner }) {
   const lanes = scrollEl.__lanes;
   const lane = lanes ? lanes[midi] : null;
   const strip = pressable('roll__note');
@@ -256,6 +294,7 @@ function makeStrip(scrollEl, note, midi, row, duration, { steps, stepPx, rowPx =
   strip.dataset.step = String(note.step);
   strip.dataset.midi = String(midi);
   strip.dataset.duration = String(duration);
+  strip.dataset.part = seg.part;
   strip.dataset.instrument = note.instrument || '';
   strip.dataset.owner = note.owner || '';
   /* Z-order used to come from a DOM re-append pass over every strip on each
@@ -266,8 +305,9 @@ function makeStrip(scrollEl, note, midi, row, duration, { steps, stepPx, rowPx =
   strip.style.setProperty('--strip-z', String(ownStrip ? 10 + Math.max(0, 64 - Math.round(duration)) : 2));
   if (note.owner && owner && note.owner !== owner) strip.classList.add('is-remote');
   if (scrollEl.__selected?.has(note.voiceId)) strip.classList.add('is-selected');
-  const width = Math.max(stepPx - 2, duration * stepPx - 2);
-  strip.style.left = `${note.step * stepPx + 1}px`;
+  if (seg.part !== 'main') strip.classList.add(`roll__note--${seg.part}`);
+  const width = Math.max(stepPx - 2, seg.len * stepPx - 2);
+  strip.style.left = `${seg.start * stepPx + 1}px`;
   strip.style.width = `${width}px`;
   strip.style.top = `${row * rowPx + 3}px`;
   strip.style.height = `${Math.max(6, rowPx - 6)}px`;
@@ -276,10 +316,15 @@ function makeStrip(scrollEl, note, midi, row, duration, { steps, stepPx, rowPx =
   if (rowPx < 20) strip.classList.add('is-tiny');
   strip.setAttribute(
     'aria-label',
-    lane ? `${lane.label} hit, delete or drag` : `${midiToName(midi)}, delete, move, or drag the right edge`,
+    seg.part === 'tail'
+      ? `${lane ? lane.label : midiToName(midi)}, continues from the loop start`
+      : lane
+        ? `${lane.label} hit, delete or drag`
+        : `${midiToName(midi)}, delete, move, or drag the right edge`,
   );
-  // One-shot hits are fixed at one step; gate pads stretch like notes.
-  if (!lane || sampleMode(lane.id) === 'gate') {
+  // One-shot hits are fixed at one step; gate pads stretch like notes. The
+  // grip lives on the LAST segment — a wrapped head's right edge is the seam.
+  if ((!lane || sampleMode(lane.id) === 'gate') && seg.part !== 'head') {
     const grip = document.createElement('span');
     grip.className = 'roll__resize';
     grip.setAttribute('aria-hidden', 'true');
@@ -288,7 +333,30 @@ function makeStrip(scrollEl, note, midi, row, duration, { steps, stepPx, rowPx =
     bindResize(grip, strip, note, duration, steps, onResize);
   }
   bindStrip(strip, scrollEl, steps);
-  strip.__sig = stripSignature(note, midi, row, duration, colorFor, owner);
+  strip.__sig = stripSignature(note, midi, row, duration, seg.part, colorFor, owner);
+  // A resize that crosses the seam grows the tail here — waiting for the
+  // commit repaint would leave the drag looking dead-ended at the edge.
+  if (seg.part !== 'tail') {
+    strip.__spawnTail = () => {
+      const found = findTailStrip(strip);
+      if (found) return found;
+      const span = Number(strip.dataset.duration) || duration;
+      const room = Math.max(1, steps - note.step);
+      if (span <= room) return null;
+      strip.classList.add('roll__note--head');
+      const tail = makeStrip(
+        scrollEl,
+        note,
+        midi,
+        row,
+        span,
+        { start: 0, len: span - room, part: 'tail' },
+        { steps, stepPx: stepSize(scrollEl), rowPx: rowSize(scrollEl), colorFor, onResize, owner },
+      );
+      strip.parentElement?.append(tail);
+      return tail;
+    };
+  }
   return strip;
 }
 
@@ -306,23 +374,25 @@ function patchRollNotes(grid, scrollEl, notes, { steps, pitchesFor, colorFor, on
   for (const note of notes) {
     const duration = noteDuration(note, steps);
     for (const place of stripPlacements(scrollEl, note, pitchesFor, rowOf)) {
-      wanted.set(`${note.voiceId}@${place.midi}`, { note, midi: place.midi, row: place.row, duration });
+      for (const seg of wrapSegments(note, duration, steps)) {
+        wanted.set(`${note.voiceId}@${place.midi}@${seg.part}`, { note, midi: place.midi, row: place.row, duration, seg });
+      }
     }
   }
   const kept = new Map();
   for (const strip of grid.querySelectorAll('.roll__note')) {
-    const key = `${strip.dataset.voice}@${strip.dataset.midi}`;
+    const key = `${strip.dataset.voice}@${strip.dataset.midi}@${strip.dataset.part || 'main'}`;
     if (!wanted.has(key) || kept.has(key)) strip.remove();
     else kept.set(key, strip);
   }
   for (const [key, item] of wanted) {
     const strip = kept.get(key);
-    const sig = stripSignature(item.note, item.midi, item.row, item.duration, colorFor, owner);
+    const sig = stripSignature(item.note, item.midi, item.row, item.duration, item.seg.part, colorFor, owner);
     if (strip && strip.__sig === sig) {
       strip.classList.toggle('is-selected', Boolean(scrollEl.__selected?.has(item.note.voiceId)));
       continue;
     }
-    const next = makeStrip(scrollEl, item.note, item.midi, item.row, item.duration, {
+    const next = makeStrip(scrollEl, item.note, item.midi, item.row, item.duration, item.seg, {
       steps,
       stepPx,
       rowPx,
@@ -661,7 +731,8 @@ function bindPan(scrollEl) {
     const steps = scrollEl.__steps || 16;
     if (!place || !grid || !midis.length) return;
     const point = gridPoint(grid, event);
-    if (point.y < 0 || point.y > grid.clientHeight || point.x < 0) return;
+    // The dead margin past the last step holds the scrollbar — no writes.
+    if (point.y < 0 || point.y > grid.clientHeight || point.x < 0 || point.x >= steps * stepSize(scrollEl)) return;
     const step = Math.max(0, Math.min(steps - 1, Math.floor(point.x / stepSize(scrollEl))));
     const row = Math.max(0, Math.min(midis.length - 1, Math.floor(point.y / rowSize(scrollEl))));
     const midi = midis[row];
@@ -674,9 +745,30 @@ function bindPan(scrollEl) {
      resurrect the pinch on the next touch. */
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
+  /* Alt+wheel or Ctrl+Shift+wheel: row height zoomed at the cursor — the
+     same zoom the pinch gives on touch, coalesced through rAF so a fast
+     wheel never rebuilds the sheet more than once a frame. */
+  const wheelZoomY = { dy: 0, y: 0, raf: 0 };
+  const applyWheelZoomY = () => {
+    wheelZoomY.raf = 0;
+    const before = rowSize(scrollEl);
+    const rect = scrollEl.getBoundingClientRect();
+    const anchorY = scrollEl.scrollTop + wheelZoomY.y - rect.top - RULER_PX;
+    const wanted = before * Math.pow(1.15, -wheelZoomY.dy / 100);
+    wheelZoomY.dy = 0;
+    const applied = scrollEl.__onZoomY?.(wanted) ?? wanted;
+    scrollEl.scrollTop = Math.max(0, RULER_PX + anchorY * (applied / before) - (wheelZoomY.y - rect.top));
+  };
   scrollEl.addEventListener(
     'wheel',
     (event) => {
+      if (event.altKey || ((event.ctrlKey || event.metaKey) && event.shiftKey)) {
+        event.preventDefault();
+        wheelZoomY.dy += event.deltaY;
+        wheelZoomY.y = event.clientY;
+        if (!wheelZoomY.raf) wheelZoomY.raf = requestAnimationFrame(applyWheelZoomY);
+        return;
+      }
       if (event.ctrlKey || event.metaKey) {
         event.preventDefault();
         const before = stepSize(scrollEl);
@@ -709,11 +801,16 @@ function bindResize(grip, strip, note, duration, steps, onResize) {
     } catch {
       // Capture is optional. The drag still listens on the window.
     }
-    // With a group selected, the grip drags every selected strip by the same
-    // step delta — one gesture, one undo entry.
+    // A wrapped note's halves resize together — the head caps at the seam
+    // and the tail grows or hides. With a group selected, the grip drags
+    // every selected strip by the same step delta — one gesture, one undo.
+    const siblings = () =>
+      [...rollEl.querySelectorAll('.roll__note')].filter(
+        (item) => item.dataset.voice === strip.dataset.voice && item.dataset.midi === strip.dataset.midi,
+      );
     const members = () => {
       const selected = rollEl?.__selected;
-      if (!rollEl?.__selectMode || !selected?.has(strip.dataset.voice) || selected.size < 2) return [strip];
+      if (!rollEl?.__selectMode || !selected?.has(strip.dataset.voice) || selected.size < 2) return siblings();
       return [...rollEl.querySelectorAll('.roll__note')].filter(
         (item) => selected.has(item.dataset.voice) && item.dataset.instrument === rollEl.__instrument,
       );
@@ -724,6 +821,12 @@ function bindResize(grip, strip, note, duration, steps, onResize) {
     const scroller = edgeScroller(rollEl, () => applyWidth({ clientX: lastX }));
     let dragged = false;
     let nextDuration = duration;
+    const paintSeg = (item, next) => {
+      const stepPx = stepSize(rollEl);
+      const len = segLen(item, next, steps);
+      item.hidden = len <= 0;
+      if (len > 0) item.style.width = `${Math.max(stepPx - 2, len * stepPx - 2)}px`;
+    };
     const applyWidth = (point) => {
       const dx = point.clientX - startX + (rollEl ? rollEl.scrollLeft - startLeft : 0);
       const stepPx = stepSize(grip.closest('.roll'));
@@ -732,7 +835,14 @@ function bindResize(grip, strip, note, duration, steps, onResize) {
       for (const item of members()) {
         const base = Number(item.dataset.duration) || 1;
         const next = Math.max(1, Math.min(steps - 1, base + delta));
-        item.style.width = `${Math.max(stepPx - 2, next * stepPx - 2)}px`;
+        paintSeg(item, next);
+        // The drag just crossed the seam — grow the continuation now so the
+        // tail appears under the pointer, not a beat later at the repaint.
+        const room = Math.max(1, steps - (Number(item.dataset.step) || 0));
+        if (item.dataset.part !== 'tail' && next > room) {
+          const tail = item.__spawnTail?.();
+          if (tail) paintSeg(tail, next);
+        }
       }
     };
     const move = (ev) => {
@@ -756,7 +866,11 @@ function bindResize(grip, strip, note, duration, steps, onResize) {
       const group = members();
       if (group.length > 1 && delta) {
         const changes = [];
+        const seen = new Set();
         for (const item of group) {
+          // Wrap halves share one voiceId — one change lands per note.
+          if (seen.has(item.dataset.voice)) continue;
+          seen.add(item.dataset.voice);
           const base = Number(item.dataset.duration) || 1;
           const next = Math.max(1, Math.min(steps - 1, base + delta));
           if (next !== base) changes.push({ voiceId: item.dataset.voice, duration: next });
@@ -767,12 +881,8 @@ function bindResize(grip, strip, note, duration, steps, onResize) {
           return;
         }
       }
-      // A rejected group drag leaves no repaint — put the widths back.
-      const stepPx = stepSize(rollEl);
-      for (const item of group) {
-        const base = Number(item.dataset.duration) || 1;
-        item.style.width = `${Math.max(stepPx - 2, base * stepPx - 2)}px`;
-      }
+      // A rejected drag leaves no repaint — put the segment widths back.
+      for (const item of group) paintSeg(item, Number(item.dataset.duration) || 1);
       if (group.length === 1 && nextDuration !== duration) onResize?.(note.voiceId, { duration: nextDuration });
     };
     window.addEventListener('pointermove', move, { passive: false });
@@ -913,7 +1023,10 @@ function bindStrip(strip, scrollEl, steps) {
       const deltaMidi = scrollEl.__lanes ? deltaRow : -deltaRow;
       const shift = `translate(${deltaStep * stepPx}px, ${deltaRow * rowPx}px)`;
       if (!selectMode) {
-        strip.style.transform = shift;
+        // A wrapped note's halves travel as one strip — same voice, same row.
+        scrollEl.querySelectorAll('.roll__note').forEach((item) => {
+          if (item.dataset.voice === voice && item.dataset.midi === strip.dataset.midi) item.style.transform = shift;
+        });
         return;
       }
       if (!scrollEl.__selected.has(voice)) return;
@@ -965,6 +1078,7 @@ function bindStrip(strip, scrollEl, steps) {
         ? [...grid.querySelectorAll('.roll__note')].filter((item) => scrollEl.__selected.has(item.dataset.voice))
         : [strip];
       const changes = [];
+      const seen = new Set();
       let ok = deltaStep !== 0 || deltaMidi !== 0;
       const rows = scrollEl.__midis || [];
       for (const item of members) {
@@ -978,14 +1092,20 @@ function bindStrip(strip, scrollEl, steps) {
         if (nextStep + duration <= 0 || nextStep >= steps) ok = false;
         if (!rows.includes(nextMidi)) ok = false;
         if (scrollEl.__inScale && !scrollEl.__inScale(nextMidi)) ok = false;
-        changes.push({
+        // Wrap halves compute the same change — one lands per note.
+        const change = {
           voiceId: item.dataset.voice,
           step: nextStep,
           midi: nextMidi,
           lane: scrollEl.__lanes?.[nextMidi]?.id,
-        });
+        };
+        const key = `${change.voiceId}@${change.step}@${change.midi}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          changes.push(change);
+        }
       }
-      members.forEach((item) => {
+      scrollEl.querySelectorAll('.roll__note').forEach((item) => {
         item.style.transform = '';
       });
       if (!ok) return;
@@ -1046,10 +1166,9 @@ function setSelected(scrollEl, ids) {
 
 /**
  * A real scrollbar stand-in pinned to the tape's right edge. The thumb
- * keeps the native proportions — dragging its TOP or BOTTOM edge stretches
- * it, which is exactly "more of the tape must fit", so rows shrink or
- * grow. The middle drags the scroll like a native thumb; a track click
- * page-jumps. On touch devices the pinch does the same job.
+ * keeps the native proportions and drags the scroll like a native thumb;
+ * a track click page-jumps. Row zoom lives on Alt/Ctrl+Shift+wheel and
+ * the ± buttons — on touch devices the pinch does the same job.
  */
 function bindVscroll(scrollEl) {
   if (scrollEl.__vscroll) return;
@@ -1060,11 +1179,6 @@ function bindVscroll(scrollEl) {
   track.className = 'roll__vtrack';
   const thumb = document.createElement('div');
   thumb.className = 'roll__vthumb';
-  const gripTop = document.createElement('i');
-  gripTop.className = 'roll__vgrip roll__vgrip--top';
-  const gripBottom = document.createElement('i');
-  gripBottom.className = 'roll__vgrip roll__vgrip--bottom';
-  thumb.append(gripTop, gripBottom);
   rail.append(track, thumb);
   scrollEl.__vscroll = rail;
 
@@ -1101,20 +1215,11 @@ function bindVscroll(scrollEl) {
     event.preventDefault();
     event.stopPropagation();
     const rect = thumb.getBoundingClientRect();
-    // The grips mark the stretch edges; the same zone without the grip
-    // still catches a near miss.
-    const zone =
-      event.target === gripTop || event.clientY - rect.top <= 9
-        ? 'top'
-        : event.target === gripBottom || rect.bottom - event.clientY <= 9
-          ? 'bottom'
-          : 'mid';
     const rollRect = scrollEl.getBoundingClientRect();
     const viewH = scrollEl.clientHeight;
     const maxScroll = Math.max(1, scrollEl.scrollHeight - viewH);
     const thumbH = rect.height;
     const grab = event.clientY - rect.top;
-    const startY = event.clientY;
     try {
       thumb.setPointerCapture(event.pointerId);
     } catch {
@@ -1123,18 +1228,8 @@ function bindVscroll(scrollEl) {
     const move = (ev) => {
       if (ev.pointerId !== event.pointerId) return;
       ev.preventDefault();
-      if (zone === 'mid') {
-        const frac = (ev.clientY - rollRect.top - grab) / Math.max(1, viewH - thumbH);
-        scrollEl.scrollTop = Math.max(0, Math.min(maxScroll, frac * maxScroll));
-        return;
-      }
-      // Thumb length IS the visible fraction: stretching it demands the
-      // rows squeeze until track/content matches the new thumb size.
-      const dy = ev.clientY - startY;
-      const nextH = Math.max(18, Math.min(viewH, thumbH + (zone === 'top' ? -dy : dy)));
-      const rowsLen = Math.max(1, scrollEl.__midis?.length || 1);
-      const wanted = (viewH * viewH) / nextH - RULER_PX;
-      scrollEl.__onZoomY?.(wanted / rowsLen);
+      const frac = (ev.clientY - rollRect.top - grab) / Math.max(1, viewH - thumbH);
+      scrollEl.scrollTop = Math.max(0, Math.min(maxScroll, frac * maxScroll));
     };
     const up = (ev) => {
       if (ev.pointerId !== event.pointerId) return;

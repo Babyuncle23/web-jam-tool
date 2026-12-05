@@ -23,6 +23,14 @@ const LITE_CONTEXT_OPTIONS = [
   { sampleRate: LITE_SAMPLE_RATE, latencyHint: 'balanced' },
   { sampleRate: LITE_SAMPLE_RATE },
 ];
+/** The full rig gets the same renderSizeHint win on its device-rate context —
+ * 256-frame quanta doubled the callback budget with no latency change
+ * (probe: 30 → 0 underruns per 5 s idle at 44.1 kHz). */
+const FULL_CONTEXT_OPTIONS = [
+  { latencyHint: 'balanced', renderSizeHint: 256 },
+  { latencyHint: 'balanced' },
+  {},
+];
 let liteContext = null;
 /** Tone's Context wrapper around liteContext — reused on every lite entry so
  * swaps do not stack Transport/Destination singletons on the raw context. */
@@ -44,6 +52,19 @@ function parkContext(raw) {
   } catch {
     // A closing or already-suspended context does not matter here.
   }
+}
+
+/** Walk an option cascade widest-first; a null return leaves the caller on
+ * whatever context Tone already had — better plain audio than no audio. */
+function createContext(Ctor, optionSets) {
+  for (const options of optionSets) {
+    try {
+      return new Ctor(options);
+    } catch {
+      // This engine rejects those options — try a narrower set.
+    }
+  }
+  return null;
 }
 
 export class AudioEngine {
@@ -122,12 +143,13 @@ export class AudioEngine {
 
   /**
    * Point Tone at the right context for this rig before anything is built:
-   * lite gets the shared 24 kHz context, full gets a device-rate one. Must
-   * run before tone.start()/getContext() builds nodes — after a swap the old
+   * lite gets the shared 24 kHz context, full gets a managed device-rate one
+   * (256-frame quanta when the engine supports renderSizeHint). Must run
+   * before tone.start()/getContext() builds nodes — after a swap the old
    * context strands whatever was constructed on it. The swap back matters on
    * re-entry: without it a full session after a lite one would silently keep
-   * rendering at 24 kHz. Old Safari/Firefox may refuse the sampleRate option
-   * — then lite just keeps the device rate.
+   * rendering at 24 kHz. Old Safari/Firefox may refuse the options — then
+   * the session just keeps a default context.
    */
   #pickContext() {
     if (typeof this.#tone.setContext !== 'function') return;
@@ -136,24 +158,10 @@ export class AudioEngine {
     try {
       if (this.#lite?.lowSampleRate) {
         if (!onLiteContext) {
-          // Capture the context Tone is leaving — both the raw context (to
-          // park it) and its Tone wrapper (to restore it wholesale later).
-          const currentTone = this.#tone.getContext();
-          const current = currentTone?.rawContext;
-          if (current && current.sampleRate !== LITE_SAMPLE_RATE) {
-            nativeContext ??= current;
-            nativeToneContext ??= currentTone;
-          }
-          if (!liteContext) {
-            for (const options of LITE_CONTEXT_OPTIONS) {
-              try {
-                liteContext = new Ctor(options);
-                break;
-              } catch {
-                // This engine rejects those options — try a narrower set.
-              }
-            }
-          }
+          // Park whatever Tone currently runs — the managed native context
+          // or the lazily-created default — it renders again on re-entry.
+          const current = this.#tone.getContext()?.rawContext;
+          liteContext ??= createContext(Ctor, LITE_CONTEXT_OPTIONS);
           if (!liteContext) return;
           liteToneContext ??= new this.#tone.Context(liteContext);
           this.#tone.setContext(liteToneContext);
@@ -165,12 +173,26 @@ export class AudioEngine {
       }
       if (onLiteContext) {
         if (!nativeToneContext) {
-          if (!nativeContext) nativeContext = new Ctor();
-          nativeToneContext = new this.#tone.Context(nativeContext);
+          nativeContext ??= createContext(Ctor, FULL_CONTEXT_OPTIONS);
+          if (nativeContext) nativeToneContext = new this.#tone.Context(nativeContext);
         }
+        if (!nativeToneContext) return;
         this.#tone.setContext(nativeToneContext);
         onLiteContext = false;
         parkContext(liteContext);
+        return;
+      }
+      // Full on Tone's lazily-created default context: swap it for the
+      // managed 256-quantum one before a single node is built. The default
+      // context's module-level singletons park with it — nothing in the app
+      // reaches them (drums paint via the machine's own context.draw).
+      if (!nativeToneContext) {
+        const current = this.#tone.getContext()?.rawContext;
+        nativeContext ??= createContext(Ctor, FULL_CONTEXT_OPTIONS);
+        if (!nativeContext) return;
+        nativeToneContext = new this.#tone.Context(nativeContext);
+        this.#tone.setContext(nativeToneContext);
+        if (current && current !== nativeContext) parkContext(current);
       }
     } catch {
       // Context creation can fail at the browser's AudioContext cap — keep
