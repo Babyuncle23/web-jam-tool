@@ -19,6 +19,14 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
   if (!ok) fails.push(name);
 }
+const until = async (fn, timeout = 20000) => {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    if (await fn()) return true;
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  return false;
+};
 
 const host = await browser.newPage();
 host.on('pageerror', (e) => console.log('[host pageerror]', e.message));
@@ -654,6 +662,73 @@ check(
   choke.ringing > 0.04 && choke.mid <= choke.ringing * 1.5 && choke.fresh.ids.includes('animewow') && chokeDone,
   JSON.stringify({ ...choke, ended: chokeDone }),
 );
+
+// --- Decode resilience: a beat fetch that dies at boot must not brick the
+// pad, and a tap parked through the retry's decode must enter on-grid.
+// Boom-bap fetches abort while allowBeat is false (initial batch + every
+// ensureLoaded sweep); once the press lands, the recovery fetch is slowed
+// ~900 ms so the queued gate hit exercises the stale-phase walk. ---
+const cold = await browser.newPage();
+cold.on('pageerror', (e) => console.log('[cold pageerror]', e.message));
+await cold.setViewport({ width: 1366, height: 800 });
+await cold.setRequestInterception(true);
+let beatFetches = 0;
+let allowBeat = false;
+cold.on('request', (req) => {
+  if (req.url().includes('/samples/boom-bap-90bpm.wav')) {
+    beatFetches += 1;
+    if (!allowBeat) req.abort().catch(() => {});
+    else setTimeout(() => req.continue().catch(() => {}), 900);
+    return;
+  }
+  req.continue().catch(() => {});
+});
+await cold.goto(`${URL}?role=host`, { waitUntil: 'networkidle2' });
+await cold.waitForFunction(() => /^[A-Z2-9]{4}$/.test(document.getElementById('host-code')?.textContent || ''), { timeout: 10000 });
+await cold.click('#splash-start');
+await cold.waitForFunction(() => document.getElementById('audio-splash')?.hidden === true, { timeout: 30000 });
+await cold.waitForFunction(() => globalThis.__jam.audio.sampler.loaded === true, { timeout: 20000 });
+// The boot batch's aborted fetch is #1; the deferred boot sweep's retry #2.
+await until(() => beatFetches >= 2);
+await cold.evaluate(() => {
+  const s = globalThis.__jam.audio.sampler;
+  globalThis.__beatSpy = [];
+  const orig = s.trigger.bind(s);
+  s.trigger = (id, opts) => {
+    globalThis.__beatSpy.push({ id, voiceId: opts?.id, phase: opts?.phase, cycle: opts?.cycle, at: opts?.time ?? globalThis.Tone.immediate() });
+    return orig(id, opts);
+  };
+});
+await cold.evaluate(() => document.getElementById('btn-transport').click());
+await cold.click('#host-pad-mode [data-padmode="sampler"]'); // SMP-open sweep retries too
+await new Promise((r) => setTimeout(r, 300));
+allowBeat = true; // the press's own retry now lands after ~900 ms
+const coldPad = await (await cold.$('#host-sampler .sampler-pad[data-sample="boombap"]')).boundingBox();
+await cold.mouse.move(coldPad.x + coldPad.width / 2, coldPad.y + coldPad.height / 2);
+await cold.mouse.down(); // dead pad: the tap kicks a fresh fetch and parks the hit
+const coldSounded = await until(
+  () => cold.evaluate(() => globalThis.__jam.audio.sampler.soundingIds.includes('boombap')),
+  12000,
+);
+await cold.mouse.up();
+check('cold: BEAT retries the fetch after boot failures', beatFetches >= 3, `fetches=${beatFetches}`);
+check('cold: dead-pad tap parks and fires once decoded', coldSounded === true, `fetches=${beatFetches}`);
+const coldErr = await cold.evaluate(() => {
+  const tr = globalThis.Tone.getTransport();
+  const hit = [...(globalThis.__beatSpy || [])].reverse().find(
+    (e) => e.id === 'boombap' && String(e.voiceId || '').startsWith('smp:'),
+  );
+  if (!hit || !Number.isFinite(hit.phase)) return null;
+  const steps = Math.max(1, Math.round(globalThis.__jam.noteSteps || 16));
+  const ticksPerStep = (tr.PPQ || 192) / 4;
+  const stepSec = 15 / (tr.bpm.value || 96);
+  const cycle = Number.isFinite(hit.cycle) && hit.cycle > 0 ? hit.cycle : steps * stepSec;
+  const sess = ((((tr.getTicksAtTime(hit.at) / ticksPerStep) % steps) + steps) % steps) * stepSec;
+  const d = (((hit.phase - sess) % cycle) + cycle) % cycle;
+  return Math.min(d, cycle - d);
+});
+check('cold: beat held through decode enters on-grid', coldErr != null && coldErr < 0.05, `err=${coldErr == null ? 'n/a' : `${(coldErr * 1000).toFixed(1)}ms`}`);
+await cold.close();
 
 // --- Guest: joins, switches to SMP, taps reach the host. ---
 const guest = await browser.newPage();

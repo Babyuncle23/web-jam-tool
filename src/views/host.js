@@ -1580,13 +1580,17 @@ export async function createHostView({ lite } = {}) {
    * at this phase, so a mid-bar tap continues the loop's bar instead of
    * restarting it. Null before the audio engine exists.
    */
-  function sampleLoopClock() {
+  function sampleLoopClock(at) {
     const transport = audio?.engine.tone.getTransport();
     if (!transport) return {};
     const steps = Math.max(1, Math.round(state.noteSteps || 16));
     const stepSeconds = 15 / (transport.bpm.value || state.bpm || 120);
     const ticksPerStep = (transport.PPQ || 192) / 4;
-    let pos = transport.getTicksAtTime(audio.engine.tone.now()) / ticksPerStep;
+    // Read the session position on the clock the voice actually starts on —
+    // PadSampler.#when falls back to immediate() for live hits, so sampling
+    // the phase at now() would enter the beat lookAhead ahead of the grid.
+    const when = Number.isFinite(at) ? at : audio.engine.tone.immediate();
+    let pos = transport.getTicksAtTime(when) / ticksPerStep;
     if (!Number.isFinite(pos) || pos < 0) pos = 0;
     pos %= steps;
     return { phase: pos * stepSeconds, cycle: steps * stepSeconds };
@@ -3014,9 +3018,11 @@ export async function createHostView({ lite } = {}) {
       applyMix();
       applyMasterFx({ prime: true });
       partial.drums.start();
-      // Decode pad buffers now that the engine is up — the first tap then
-      // fires instead of dropping; a tap mid-decode queues inside the sampler.
-      partial.sampler.ensureLoaded();
+      // Decode pad buffers once the kit is in — the first tap then fires
+      // instead of dropping; a tap mid-decode queues inside the sampler.
+      // Deferred a tick so eleven wav fetches+decodes don't contend with the
+      // rest of boot (applyMix, FX prime, first paint) on weak lite CPUs.
+      setTimeout(() => partial.sampler.ensureLoaded(), 0);
       paintBar(parkedLoopStep());
 
       el.drumSource.textContent = describeSamples(sampleState);

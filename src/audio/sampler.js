@@ -121,7 +121,9 @@ export function sampleBpm(id) {
 }
 
 const VOICES_PER_PAD = 3;
-const LOAD_TIMEOUT_MS = 5000;
+// Covers fetch AND decodeAudioData of the 1.9 MB beat wav — a slow 24 kHz
+// resample on a weak lite CPU eats most of this before the network finishes.
+const LOAD_TIMEOUT_MS = 12000;
 const CHOKE_SECONDS = 0.014;
 const GATE_RELEASE_SECONDS = 0.06;
 /** ~-38 dBFS: above encoder noise, below any real transient. */
@@ -194,8 +196,6 @@ export class PadSampler {
   #lite = false;
   /** Buffer load promise — null until something actually asks for pads. */
   #ready = null;
-  /** True only while #load is in flight — pending hits flush on its finally. */
-  #loading = false;
   /** Hits that arrived mid-decode: key → { id, opts, at }. A still-held gate
    * key survives its release call; a stale one-shot is dropped on flush. */
   #pending = new Map();
@@ -229,6 +229,8 @@ export class PadSampler {
         vol: 1,
         /** Last emitted gate-sounding state — onVoice dedupes on it. */
         voiceOn: false,
+        /** In-flight #decode promise — dedupes asks, null when nothing runs. */
+        loading: null,
         pool: [],
         cursor: 0,
         lastSync: null,
@@ -255,18 +257,20 @@ export class PadSampler {
     return this.#ready ?? Promise.resolve(this);
   }
 
-  /** First real need pulls the pad buffers; idempotent. */
+  /** First real need pulls the pad buffers; idempotent. Dead pads retry. */
   ensureLoaded() {
-    return this.#ensureLoad();
+    this.#ensureLoad();
+    // A settled #ready doesn't mean done: a pad whose decode timed out at
+    // boot gets re-kicked here so it can't stay bricked for the session.
+    for (const pad of this.#pads.values()) {
+      if (!pad.buffer && !pad.loading) this.#loadPad(pad);
+    }
+    return this.#ready;
   }
 
   #ensureLoad() {
     if (!this.#ready) {
-      this.#loading = true;
-      this.#ready = this.#load().finally(() => {
-        this.#loading = false;
-        this.#flushPending();
-      });
+      this.#ready = this.#load().finally(() => this.#flushPending());
     }
     return this.#ready;
   }
@@ -282,8 +286,22 @@ export class PadSampler {
     this.#pending.clear();
     for (const entry of pending) {
       const pad = this.#pads.get(entry.id);
+      // A pad whose load just failed keeps its silence — the hit dies here and
+      // the next real tap kicks the retry. Hits on pads still decoding fall
+      // through and re-park inside trigger().
+      if (!pad?.buffer && !pad?.loading) continue;
       const fresh = performance.now() - entry.at <= 180;
       if (!fresh && pad?.spec.mode !== 'gate') continue;
+      // A queued sync hit carries the tap-time phase: walk it forward by the
+      // decode delay so a beat held through the load still locks to the grid.
+      // A stopped transport doesn't move the session phase either — skip.
+      if (pad.spec.sync && Number.isFinite(entry.opts.phase) && this.#tone.getTransport().state === 'started') {
+        const lag = (performance.now() - entry.at) / 1000;
+        const cycle = entry.opts.cycle;
+        entry.opts.phase = Number.isFinite(cycle) && cycle > 0
+          ? (entry.opts.phase + lag) % cycle
+          : entry.opts.phase + lag;
+      }
       this.trigger(entry.id, entry.opts);
     }
   }
@@ -357,33 +375,49 @@ export class PadSampler {
   }
 
   /**
+   * Fetch + decode one pad's wav. A failure leaves pad.buffer null so a later
+   * trigger/ensureLoaded re-kicks — a boot-time timeout must not brick a pad.
+   */
+  async #decode(pad) {
+    try {
+      const buffer = new this.#tone.ToneAudioBuffer();
+      await Promise.race([
+        buffer.load(pad.spec.src),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('sample load timeout')), LOAD_TIMEOUT_MS)),
+      ]);
+      if (!buffer.loaded || !(buffer.duration > 0)) throw new Error(`missing sample ${pad.spec.src}`);
+      pad.buffer = buffer;
+      // Skip encoder delay and any leading hush baked into the file.
+      pad.offset = onsetSeconds(buffer);
+      const peak = peakAmplitude(buffer);
+      if (peak > 0) {
+        const norm = (TARGET_PEAK / peak) * (pad.spec.gain ?? 1);
+        pad.vol = Math.max(NORM_MIN, Math.min(NORM_MAX, norm));
+      }
+    } catch {
+      // A missing file leaves the pad silent instead of breaking the boot.
+    }
+  }
+
+  /**
+   * One pad's buffer — pad.loading dedupes concurrent asks and its settle
+   * flushes hits queued while it decoded.
+   */
+  #loadPad(pad) {
+    if (pad.buffer) return Promise.resolve(this);
+    pad.loading ??= this.#decode(pad).finally(() => {
+      pad.loading = null;
+      this.#flushPending();
+    });
+    return pad.loading;
+  }
+
+  /**
    * Buffer fetch only — no filter, no voices, no grain machinery until the
    * pad actually plays. Kicked by ensureLoaded()/eager construction.
    */
   async #load() {
-    const tone = this.#tone;
-    await Promise.all(
-      [...this.#pads.values()].map(async (pad) => {
-        try {
-          const buffer = new tone.ToneAudioBuffer();
-          await Promise.race([
-            buffer.load(pad.spec.src),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('sample load timeout')), 4000)),
-          ]);
-          if (!buffer.loaded || !(buffer.duration > 0)) throw new Error(`missing sample ${pad.spec.src}`);
-          pad.buffer = buffer;
-          // Skip encoder delay and any leading hush baked into the file.
-          pad.offset = onsetSeconds(buffer);
-          const peak = peakAmplitude(buffer);
-          if (peak > 0) {
-            const norm = (TARGET_PEAK / peak) * (pad.spec.gain ?? 1);
-            pad.vol = Math.max(NORM_MIN, Math.min(NORM_MAX, norm));
-          }
-        } catch {
-          // A missing file leaves the pad silent instead of breaking the boot.
-        }
-      }),
-    );
+    await Promise.all([...this.#pads.values()].map((pad) => this.#loadPad(pad)));
     return this;
   }
 
@@ -582,9 +616,11 @@ export class PadSampler {
     this.#ensureLoad();
     const pad = this.#pads.get(id);
     if (!pad?.buffer) {
-      // Buffers still decoding: park a fresh hit and let #flushPending fire it
-      // — a cold pad tap once dropped silently here.
-      if (pad && this.#loading) {
+      if (pad) {
+        // Park the hit for the settle flush — a cold tap once dropped silently
+        // here. A pad whose earlier load failed gets its retry kicked by the
+        // same tap; the parked entry dies only if that retry fails too.
+        if (!pad.loading) this.#loadPad(pad);
         this.#pending.set(voiceId ?? `${id}:tap`, { id, opts: { time, id: voiceId, phase, cycle }, at: performance.now() });
       }
       return false;
@@ -725,7 +761,9 @@ export class PadSampler {
   releasePad(id, time) {
     this.#ensureLoad();
     for (const [key, entry] of this.#pending) {
-      if (entry.id === id) this.#pending.delete(key);
+      // A finger lift cancels only ITS queued hits — a recorded loop hit
+      // parked mid-decode is not the finger's to release.
+      if (entry.id === id && !String(key).startsWith('loop:')) this.#pending.delete(key);
     }
     const pad = this.#pads.get(id);
     if (pad?.spec.mode !== 'gate') return;

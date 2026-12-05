@@ -79,6 +79,83 @@ async function openHost(query) {
 const counts = (page) => page.evaluate(() => ({ ...globalThis.__counts }));
 const sampler = (page, expr) => page.evaluate(`(() => { const s = globalThis.__jam.audio.sampler; return (${expr}); })()`);
 
+/**
+ * Wrap s.trigger so each hit records the phase it was handed plus the clock
+ * the voice actually starts on — opts.time for scheduled loop hits, or
+ * immediate() for live ones (the same fallback PadSampler.#when uses).
+ */
+const installBeatSpy = (page) =>
+  page.evaluate(`(() => {
+    const s = globalThis.__jam.audio.sampler;
+    globalThis.__beatSpy = [];
+    const orig = s.trigger.bind(s);
+    s.trigger = (id, opts) => {
+      globalThis.__beatSpy.push({ id, voiceId: opts?.id, phase: opts?.phase, cycle: opts?.cycle, at: opts?.time ?? globalThis.Tone.immediate() });
+      return orig(id, opts);
+    };
+  })()`);
+
+/**
+ * Wrap-distance between the handed phase and the session position at the
+ * voice's own start clock. A phase sampled at now() while the voice starts
+ * at immediate() shows up as a full lookAhead lead — the 3bbea7f break.
+ */
+const phaseLockErr = (page, prefix) =>
+  page.evaluate(`(() => {
+    const tr = globalThis.Tone.getTransport();
+    const hit = [...(globalThis.__beatSpy || [])].reverse().find(
+      (e) => e.id === 'boombap' && String(e.voiceId || '').startsWith(${JSON.stringify(prefix)}),
+    );
+    if (!hit || !Number.isFinite(hit.phase)) return null;
+    const steps = Math.max(1, Math.round(globalThis.__jam.noteSteps || 16));
+    const ticksPerStep = (tr.PPQ || 192) / 4;
+    const stepSec = 15 / (tr.bpm.value || 96);
+    const cycle = Number.isFinite(hit.cycle) && hit.cycle > 0 ? hit.cycle : steps * stepSec;
+    const sess = ((((tr.getTicksAtTime(hit.at) / ticksPerStep) % steps) + steps) % steps) * stepSec;
+    const d = (((hit.phase - sess) % cycle) + cycle) % cycle;
+    return Math.min(d, cycle - d);
+  })()`);
+
+/**
+ * A real pad press must enter the beat on the session grid, and a recorded
+ * beat hold must replay on-grid too. Covers both directions: live taps go
+ * through fireSample→sampleLoopClock, looped hits through LoopRecorder.
+ */
+async function beatGridCheck(page, rig) {
+  await installBeatSpy(page);
+  await page.evaluate(() => document.getElementById('btn-transport').click());
+  await page.click('#host-pad-mode [data-padmode="sampler"]');
+  await sleep(450);
+  const box = await (await page.$('#host-sampler .sampler-pad[data-sample="boombap"]')).boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await sleep(300);
+  await page.mouse.up();
+  const liveErr = await phaseLockErr(page, 'smp:');
+  check(
+    `${rig}: live BEAT tap locks to the session grid`,
+    liveErr != null && liveErr < 0.015,
+    `err=${liveErr == null ? 'n/a' : `${(liveErr * 1000).toFixed(1)}ms`}`,
+  );
+  await page.evaluate(() => document.getElementById('btn-loop').click());
+  await sleep(250);
+  await page.mouse.down();
+  await sleep(350);
+  await page.mouse.up();
+  await page.evaluate(() => document.getElementById('btn-loop').click());
+  let loopErr = null;
+  for (let i = 0; i < 24 && loopErr == null; i += 1) {
+    await sleep(500);
+    loopErr = await phaseLockErr(page, 'loop:');
+  }
+  check(
+    `${rig}: recorded BEAT replay stays on-grid`,
+    loopErr != null && loopErr < 0.015,
+    `err=${loopErr == null ? 'n/a' : `${(loopErr * 1000).toFixed(1)}ms`}`,
+  );
+  await page.evaluate(() => document.getElementById('btn-transport').click());
+}
+
 try {
   // ---------------- Full rig ----------------
   const host = await openHost('?role=host');
@@ -130,6 +207,8 @@ try {
     t4.bufStart > t3.bufStart && t4.playerStart === t3.playerStart,
     JSON.stringify({ buf: t4.bufStart - t3.bufStart, players: t4.playerStart - t3.playerStart }),
   );
+  // Live + looped beat hits must land on the session grid.
+  await beatGridCheck(host, 'full');
   await host.close();
 
   // ---------------- Lite rig ----------------
@@ -192,6 +271,9 @@ try {
   await sleep(400);
   const lf1 = await counts(lite);
   check('lite: retuned pad engages the grain engine', lf1.gpStart > lf0.gpStart, `gpStart ${lf0.gpStart}→${lf1.gpStart}`);
+  // Same grid-lock checks on the lean rig — its doubled lookAhead made the
+  // phase-clock drift twice as audible.
+  await beatGridCheck(lite, 'lite');
   await lite.close();
 } finally {
   await browser.close();
