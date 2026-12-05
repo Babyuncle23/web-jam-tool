@@ -624,7 +624,10 @@ check(
   JSON.stringify(afterUpStep),
 );
 // Same-pad retrigger still chokes: the old voice fades over ~14 ms while
-// the new one takes over the pad and rings its buffer out.
+// the new one takes over the pad and rings its buffer out. mid is bounded,
+// not strictly below ringing — the retrigger fires at immediate() now, so
+// the new voice's attack transient is already inside the sample window
+// (under the old lookAhead deferral it had not even started at +10 ms).
 const choke = await host.evaluate(async () => {
   const s = globalThis.__jam.audio.sampler;
   const analyser = new globalThis.Tone.Analyser('waveform', 256);
@@ -648,7 +651,7 @@ const chokeDone = await host
   .catch(() => false);
 check(
   'host: pad retrigger chokes the old voice, new one rings out',
-  choke.ringing > 0.04 && choke.mid < choke.ringing && choke.fresh.ids.includes('animewow') && chokeDone,
+  choke.ringing > 0.04 && choke.mid <= choke.ringing * 1.5 && choke.fresh.ids.includes('animewow') && chokeDone,
   JSON.stringify({ ...choke, ended: chokeDone }),
 );
 

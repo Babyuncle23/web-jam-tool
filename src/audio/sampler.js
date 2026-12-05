@@ -194,6 +194,11 @@ export class PadSampler {
   #lite = false;
   /** Buffer load promise — null until something actually asks for pads. */
   #ready = null;
+  /** True only while #load is in flight — pending hits flush on its finally. */
+  #loading = false;
+  /** Hits that arrived mid-decode: key → { id, opts, at }. A still-held gate
+   * key survives its release call; a stale one-shot is dropped on flush. */
+  #pending = new Map();
   /** sampleId → pad record; pool/filter stay empty until #ensurePad. */
   #pads = new Map();
   /** voiceId → { pad, slot } so loop/live voices can be cut by prefix. */
@@ -256,8 +261,31 @@ export class PadSampler {
   }
 
   #ensureLoad() {
-    this.#ready ??= this.#load();
+    if (!this.#ready) {
+      this.#loading = true;
+      this.#ready = this.#load().finally(() => {
+        this.#loading = false;
+        this.#flushPending();
+      });
+    }
     return this.#ready;
+  }
+
+  /**
+   * Fire the taps queued while buffers decoded. A fresh one-shot still lands;
+   * a stale one does not (the ear stopped listening for it). A gate pad fires
+   * whenever it is still held — its release key leaves the map only when the
+   * finger's note-off already arrived.
+   */
+  #flushPending() {
+    const pending = [...this.#pending.values()];
+    this.#pending.clear();
+    for (const entry of pending) {
+      const pad = this.#pads.get(entry.id);
+      const fresh = performance.now() - entry.at <= 180;
+      if (!fresh && pad?.spec.mode !== 'gate') continue;
+      this.trigger(entry.id, entry.opts);
+    }
   }
 
   /** Lite rig switch — the flag only steers future triggers. */
@@ -542,7 +570,7 @@ export class PadSampler {
   #when(time) {
     const context = this.#output.context;
     const floor = context.isOffline ? 0 : (context.rawContext?.currentTime ?? 0) + 0.001;
-    return Math.max(floor, Number.isFinite(time) ? time : this.#tone.now());
+    return Math.max(floor, Number.isFinite(time) ? time : this.#tone.immediate());
   }
 
   /**
@@ -553,7 +581,14 @@ export class PadSampler {
   trigger(id, { time, id: voiceId, phase, cycle } = {}) {
     this.#ensureLoad();
     const pad = this.#pads.get(id);
-    if (!pad?.buffer) return false;
+    if (!pad?.buffer) {
+      // Buffers still decoding: park a fresh hit and let #flushPending fire it
+      // — a cold pad tap once dropped silently here.
+      if (pad && this.#loading) {
+        this.#pending.set(voiceId ?? `${id}:tap`, { id, opts: { time, id: voiceId, phase, cycle }, at: performance.now() });
+      }
+      return false;
+    }
     this.#ensurePad(pad);
     const when = this.#when(time);
     for (const slot of pad.pool) {
@@ -672,11 +707,12 @@ export class PadSampler {
   /** Release a single voice (the id passed to trigger as opts.id). */
   release(voiceId, time) {
     this.#ensureLoad();
+    this.#pending.delete(voiceId);
     const entry = this.#voices.get(voiceId);
     // A one-shot cannot be cut by a note-off: its voice rings to the buffer
     // end (onended/onstop clears it) and dies by trigger-choke or stopAll.
     if (!entry || entry.slot.pad.spec.mode !== 'gate') return;
-    const when = time ?? this.#tone.now();
+    const when = time ?? this.#tone.immediate();
     this.#voices.delete(voiceId);
     entry.slot.voiceId = null;
     this.#stopSlot(entry.slot, when);
@@ -688,9 +724,12 @@ export class PadSampler {
    */
   releasePad(id, time) {
     this.#ensureLoad();
+    for (const [key, entry] of this.#pending) {
+      if (entry.id === id) this.#pending.delete(key);
+    }
     const pad = this.#pads.get(id);
     if (pad?.spec.mode !== 'gate') return;
-    const when = time ?? this.#tone.now();
+    const when = time ?? this.#tone.immediate();
     for (const slot of pad.pool) {
       if (this.#slotActive(slot) && !String(slot.voiceId || '').startsWith('loop:')) {
         this.#stopSlot(slot, when);
@@ -733,6 +772,9 @@ export class PadSampler {
   /** Cut every voice whose id starts with `prefix` (e.g. `loop:peerId:`). */
   releaseMatching(prefix, time) {
     this.#ensureLoad();
+    for (const key of [...this.#pending.keys()]) {
+      if (String(key).startsWith(prefix)) this.#pending.delete(key);
+    }
     const targets = [...this.#voices.keys()].filter((v) => String(v).startsWith(prefix));
     for (const voiceId of targets) this.release(voiceId, time);
   }
@@ -741,7 +783,8 @@ export class PadSampler {
   stopAll(time) {
     // No #ensureLoad: empty pools stop empty anyway — a teardown must not
     // start a phantom fetch (lite→full swap disposes a fresh sampler).
-    const when = Math.max(0, time ?? this.#tone.now());
+    this.#pending.clear();
+    const when = Math.max(0, time ?? this.#tone.immediate());
     for (const pad of this.#pads.values()) {
       for (const slot of pad.pool) this.#stopSlot(slot, when);
     }

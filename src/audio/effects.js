@@ -753,7 +753,7 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
   };
 
   const capture = () => {
-    const now = tone.now();
+    const now = tone.immediate();
     const length = sliceLength();
     const fade = Math.min(0.004, length * 0.12);
     try {
@@ -776,7 +776,7 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
   };
 
   const release = () => {
-    const now = tone.now();
+    const now = tone.immediate();
     held = false;
     grab.gain.cancelScheduledValues(now);
     grab.gain.setValueAtTime(0, now);

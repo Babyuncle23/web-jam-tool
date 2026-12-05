@@ -530,7 +530,7 @@ function floorTime(tone, time, node) {
     ? 0
     : (raw?.currentTime ?? 0);
   const floor = now + 0.001;
-  return Number.isFinite(time) ? Math.max(time, floor) : tone.now();
+  return Number.isFinite(time) ? Math.max(time, floor) : tone.immediate();
 }
 
 /** Single phase-coherent 12-partial stack — replaces the detuned fatsawtooth
@@ -583,7 +583,7 @@ function createMonoVoice(tone, SynthClass, options, destination) {
     silence() {
       if (!on) return;
       try {
-        synth.triggerRelease(Math.max(tone.now(), lastAttack + 0.0005));
+        synth.triggerRelease(Math.max(tone.immediate(), lastAttack + 0.0005));
       } catch {
         // The oscillator had already stopped.
       }
@@ -716,7 +716,7 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony) {
       held.delete(id);
     },
     silence() {
-      const when = tone.now();
+      const when = tone.immediate();
       for (const slots of held.values()) {
         for (const slot of slots) releaseSlot(slot, when);
       }
@@ -1020,7 +1020,7 @@ export class TouchSynth {
    */
   attack(touch = {}) {
     const id = touch.id ?? 'default';
-    const when = touch.time ?? this.#tone.now();
+    const when = touch.time ?? this.#tone.immediate();
     const gesture = this.#resolve(touch);
     const voice = this.#voices[gesture.instrument];
     if (touch.chordGroup || this.#isChord(gesture)) {
@@ -1088,7 +1088,7 @@ export class TouchSynth {
     const sameNotes = current.instrument === gesture.instrument && samePitchSet(current.frequencies, gesture.frequencies);
     if (sameNotes) return gesture;
     if (gesture.instrument === 'bass' && current.instrument === 'bass' && this.#bassNotes.has(id)) {
-      const when = touch.time ?? this.#tone.now();
+      const when = touch.time ?? this.#tone.immediate();
       const velocity = this.#velocity(gesture, touch.y);
       const held = this.#bassNotes.get(id);
       held.frequencies = gesture.frequencies;
@@ -1114,7 +1114,7 @@ export class TouchSynth {
     this.#chopped.delete(id);
     if (!active) return false;
     if (active.instrument === 'bass') return this.release(id, time);
-    const when = time ?? this.#tone.now();
+    const when = time ?? this.#tone.immediate();
     const voice = this.#voices[active.instrument];
     if (voice?.choke) voice.choke(active.frequencies, when, id);
     else voice?.release(active.frequencies, when, id);
@@ -1129,7 +1129,7 @@ export class TouchSynth {
       this.#bassNotes.delete(id);
       return false;
     }
-    const when = time ?? this.#tone.now();
+    const when = time ?? this.#tone.immediate();
     if (active.instrument === 'bass') {
       this.#active.delete(id);
       this.#bassNotes.delete(id);
@@ -1143,7 +1143,7 @@ export class TouchSynth {
 
   /** Drop every voice whose id starts with `prefix` (a guest disconnecting, for example). */
   releaseMatching(prefix, time) {
-    const when = time ?? this.#tone.now();
+    const when = time ?? this.#tone.immediate();
     let bassLeadCleared = false;
     for (const id of [...this.#active.keys()]) {
       if (!String(id).startsWith(prefix)) continue;
@@ -1166,7 +1166,7 @@ export class TouchSynth {
   releaseAll() {
     for (const id of [...this.#active.keys()]) this.release(id);
     for (const voice of Object.values(this.#voices)) {
-      if (voice.kind === 'sustain') voice.release([], this.#tone.now());
+      if (voice.kind === 'sustain') voice.release([], this.#tone.immediate());
     }
   }
 

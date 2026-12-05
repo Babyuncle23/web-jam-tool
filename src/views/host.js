@@ -1265,7 +1265,7 @@ export async function createHostView({ lite } = {}) {
       audio.engine.setLookAhead(next ? 0.06 : 0.03, next ? 0.025 : 0.012);
     }
     renderer.setLite(next);
-    hostPad.setThrottleMs(next ? 48 : 33);
+    hostPad.setThrottleMs(next ? 48 : 22);
     el.hostScreen.classList.toggle('is-lite', effLite());
     paintLitePill();
     if (next && auto) showLiteToast('switched to lite automatically — tap the pill to go back to full');
@@ -3014,6 +3014,9 @@ export async function createHostView({ lite } = {}) {
       applyMix();
       applyMasterFx({ prime: true });
       partial.drums.start();
+      // Decode pad buffers now that the engine is up — the first tap then
+      // fires instead of dropping; a tap mid-decode queues inside the sampler.
+      partial.sampler.ensureLoaded();
       paintBar(parkedLoopStep());
 
       el.drumSource.textContent = describeSamples(sampleState);

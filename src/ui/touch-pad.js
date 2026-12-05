@@ -7,8 +7,8 @@
 import { CHORD_ZONE_EDGES } from '../audio/synth.js';
 import { FX_PAD_DIVISIONS } from '../audio/effects.js';
 
-/** 30 Hz is the cap: finer than the ear or the eye needs, far cheaper than 60. */
-const THROTTLE_MS = 33;
+/** ~45 Hz is the cap: finer than the ear or the eye needs, far cheaper than 60. */
+const THROTTLE_MS = 22;
 
 /** Below this the move is inaudible and invisible, so it never leaves the device. */
 const MIN_DELTA = 0.002;

@@ -32,7 +32,7 @@ const SERVER_FULL_MESSAGE = 'Server is full';
 const SERVER_FULL_RETRY_MS = 2500;
 
 /** Continuous controls go out at most this often; the trailing value always lands. */
-const CONTROL_THROTTLE_MS = 50;
+const CONTROL_THROTTLE_MS = 25;
 /** One session request (create/join) may wait this long for a waking backend. */
 const REQUEST_BUDGET_MS = 75000;
 /** One emit+ack round-trip. Retried until the request budget runs out. */
