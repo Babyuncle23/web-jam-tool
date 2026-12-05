@@ -242,6 +242,18 @@ export class AudioEngine {
     return this.#bpm;
   }
 
+  /** Live retune of the scheduler window — the dynamic-lite toggle and the
+   * auto-adaptation use it. Order matters: the lookAhead setter rewrites
+   * updateInterval to ahead/2, so the finer wake-up is assigned after. */
+  setLookAhead(lookAhead, updateInterval) {
+    if (!this.#started) return;
+    const context = this.#tone.getContext();
+    if (Number(context.lookAhead) !== lookAhead) context.lookAhead = lookAhead;
+    if (Number(updateInterval) > 0 && Number(context.updateInterval) !== updateInterval) {
+      context.updateInterval = updateInterval;
+    }
+  }
+
   setMasterVolume(gain) {
     if (this.#master) this.#master.gain.rampTo(Math.min(1, Math.max(0, gain)), 0.05);
   }

@@ -261,6 +261,26 @@ export async function createHostView({ lite } = {}) {
   /** @type {{ engine: AudioEngine, drums: DrumMachine, synth: TouchSynth, bus: ReturnType<typeof createInstrumentBus>, drumsFx: ReturnType<typeof createDrumBus>, loops: Map<string, PerformanceRecorder> } | null} */
   let audio = null;
 
+  /* ---------- Dynamic (soft) lite + auto-adaptation ---------- */
+
+  /** Soft-lite flip on a full rig — hardware-lite stays the `lite` flags. */
+  let dynLite = false;
+  /** What guests and the FX spec helpers should treat as "lite" right now. */
+  const effLite = () => Boolean(lite) || dynLite;
+
+  /** Auto-adapt is a real-browser feature: headless Chrome underruns at
+   * idle, so probes/tests are exempt by webdriver — ?autolite=0 is the
+   * explicit off switch for real devices. */
+  const AUTO_LITE_OFF = Boolean(lite)
+    || new URLSearchParams(location.search).get('autolite') === '0'
+    || Boolean(navigator.webdriver);
+  let autoLiteStage = 0; // 0 = full window, 1 = widened lookAhead, 2 = soft lite on
+  let autoLiteLocked = false; // a manual return to Full pins the session there
+  let autoLiteTimer = 0;
+  let autoLiteStreak = 0; // consecutive distressed 2 s windows
+  let autoLiteLastStats = null;
+  let autoLiteLastTickAt = 0;
+
   const renderer = new TouchPadRenderer(el.canvas, { columns: 12, maxRatio: lite?.lowDpi ? 1.5 : 0, lite: lite?.cheapViz });
   const socket = new JamSocket();
 
@@ -319,7 +339,7 @@ export async function createHostView({ lite } = {}) {
     // newer word, so the wire order must not let a stale pending patch win.
     flushPatch();
     socket.broadcastState({
-      lite: Boolean(lite),
+      lite: effLite(),
       root: state.root,
       scale: state.scale,
       audioReady: state.audioReady,
@@ -979,7 +999,7 @@ export async function createHostView({ lite } = {}) {
 
   /** Drum effects moved into the drum sheet's Advanced panel as sliders. */
   function renderDrumFx() {
-    const specs = drumFxSpecs(lite);
+    const specs = drumFxSpecs(effLite());
     const box = el.drumFxBox;
     if (!box) return;
     box.replaceChildren();
@@ -1132,7 +1152,7 @@ export async function createHostView({ lite } = {}) {
       rows.push(row);
     };
     // Lite builds no 8-bit/wah inserts — only the volume slider stays.
-    for (const key of lite ? ['volume'] : ['grit', 'wah', 'volume']) {
+    for (const key of effLite() ? ['volume'] : ['grit', 'wah', 'volume']) {
       add(
         key,
         () => masterLabel(key),
@@ -1168,7 +1188,125 @@ export async function createHostView({ lite } = {}) {
     el.masterSheet.hidden = true;
   });
 
-  el.qrCard?.addEventListener('click', () => {
+  /** The pill is a static badge on the lean rig, a Full↔Lite toggle otherwise. */
+  function paintLitePill() {
+    if (!el.litePill) return;
+    if (lite) {
+      el.litePill.hidden = false;
+      el.litePill.textContent = 'lite';
+      el.litePill.setAttribute('aria-disabled', 'true');
+      el.litePill.setAttribute('aria-pressed', 'true');
+      el.litePill.tabIndex = -1;
+      return;
+    }
+    el.litePill.hidden = false;
+    el.litePill.removeAttribute('aria-disabled');
+    el.litePill.tabIndex = 0;
+    el.litePill.textContent = dynLite ? (autoLiteStage >= 2 ? 'lite · auto' : 'lite') : 'full';
+    el.litePill.setAttribute('aria-pressed', String(dynLite));
+  }
+
+  /**
+   * Live Full↔Lite flip on a full rig: the FX nodes already exist, so they
+   * park behind their silence gates and come back with stored amounts. The
+   * lean rig (lite flags) never built those nodes — no toggle there.
+   */
+  function setLiteMode(on, { auto = false } = {}) {
+    if (lite) return false;
+    const next = Boolean(on);
+    if (next === dynLite) return dynLite;
+    dynLite = next;
+    if (!next && !auto) {
+      // A manual return to Full pins the session: auto never pushes again.
+      autoLiteLocked = true;
+      autoLiteStage = 0;
+      autoLiteStreak = 0;
+    }
+    if (audio) {
+      audio.bus.setLite(next);
+      audio.engine.masterFx?.setLite(next);
+      audio.synth.setLite(next);
+      audio.sampler.setLite(next);
+      audio.engine.setLookAhead(next ? 0.06 : 0.03, next ? 0.025 : 0.012);
+    }
+    renderer.setLite(next);
+    hostPad.setThrottleMs(next ? 48 : 33);
+    el.hostScreen.classList.toggle('is-lite', effLite());
+    paintLitePill();
+    if (!el.fxSheet.hidden) renderFxSliders();
+    if (!el.masterSheet.hidden) renderMasterSliders();
+    renderDrumFx();
+    // Guests must flip open sheets now — not after the 85 ms coalesce.
+    flushPatch();
+    socket.broadcastState({ lite: effLite() });
+    log(
+      next
+        ? auto
+          ? 'audio glitches — switched to lite automatically'
+          : 'lite mode on — FX parked, fewer voices'
+        : 'full mode restored — FX back, full voice pools',
+      'lite',
+    );
+    return dynLite;
+  }
+
+  /**
+   * One 2 s adaptation window. Chrome reports underruns via playbackStats;
+   * where it is missing (Safari/Firefox) an interval arriving >120 ms late
+   * tells the same story. Two distressed windows widen the scheduler window,
+   * the third engages soft lite. Tests feed `sample` directly via
+   * __jam.autoLiteSample — that path bypasses the webdriver/param gates.
+   */
+  function autoLiteTick(sample = null) {
+    if (!audio || dynLite || autoLiteLocked) return;
+    if (document.visibilityState === 'hidden' || parked) return;
+    let distressed = false;
+    if (sample) {
+      distressed = sample.underrunEvents >= 4 || sample.underrunDuration >= 40 || sample.drift > 120;
+    } else {
+      const stats = audio.engine.playbackStats();
+      if (stats) {
+        const dEvents = (stats.underrunEvents ?? 0) - (autoLiteLastStats?.underrunEvents ?? 0);
+        const dMs = (stats.underrunDuration ?? 0) - (autoLiteLastStats?.underrunDuration ?? 0);
+        distressed = dEvents >= 4 || dMs >= 40;
+        autoLiteLastStats = {
+          underrunEvents: stats.underrunEvents ?? 0,
+          underrunDuration: stats.underrunDuration ?? 0,
+        };
+      } else {
+        const now = Date.now();
+        distressed = autoLiteLastTickAt > 0 && now - autoLiteLastTickAt > 2120;
+        autoLiteLastTickAt = now;
+      }
+    }
+    autoLiteStreak = distressed ? autoLiteStreak + 1 : 0;
+    if (autoLiteStreak < 2) return;
+    if (autoLiteStage === 0) {
+      autoLiteStage = 1;
+      audio.engine.setLookAhead(0.05, 0.02);
+      log('audio under load — widened the scheduler window', 'lite');
+    } else if (autoLiteStage === 1) {
+      autoLiteStage = 2;
+      setLiteMode(true, { auto: true });
+    }
+  }
+
+  /** Wake/entry resets: stale baselines would read one long pause as distress. */
+  function resetAutoLiteBaseline() {
+    autoLiteStreak = 0;
+    autoLiteLastStats = null;
+    autoLiteLastTickAt = 0;
+  }
+
+  el.litePill?.addEventListener('click', (event) => {
+    // The pill sits inside the QR card — the tap is ours, not Invite's.
+    event.stopPropagation();
+    if (lite || el.litePill.getAttribute('aria-disabled') === 'true') return;
+    setLiteMode(!dynLite);
+  });
+
+  el.qrCard?.addEventListener('click', (event) => {
+    if (event.target.closest('#host-lite-pill')) return;
     el.shareSheet.hidden = false;
   });
   el.shareClose?.addEventListener('click', () => {
@@ -2529,7 +2667,7 @@ export async function createHostView({ lite } = {}) {
         rows.push(row);
       }
     };
-    const specs = instrumentFxSpecs(instrument, lite);
+    const specs = instrumentFxSpecs(instrument, effLite());
     if (specs.length) {
       addGroup('This instrument', specs, state.effects[instrument], (id, value) => {
         state.effects[instrument][id] = value;
@@ -2766,6 +2904,11 @@ export async function createHostView({ lite } = {}) {
       );
       log(`Tone.js ${globalThis.Tone.version}, context ${engine.contextState} @ ${Math.round(engine.sampleRate / 100) / 10} kHz`, 'audio');
       if (lite) log('lite mode — 24 kHz context, fewer voices, dry instruments, EQ drums, no 8-bit/wah', 'audio');
+      if (!AUTO_LITE_OFF) {
+        resetAutoLiteBaseline();
+        clearInterval(autoLiteTimer);
+        autoLiteTimer = setInterval(autoLiteTick, 2000);
+      }
       return sampleState;
     } catch (error) {
       disposePartial(partial);
@@ -3590,8 +3733,8 @@ export async function createHostView({ lite } = {}) {
   renderDrumPresets();
   publishDrums();
   renderDrumFx();
-  el.litePill.hidden = !lite;
-  el.hostScreen.classList.toggle('is-lite', Boolean(lite));
+  paintLitePill();
+  el.hostScreen.classList.toggle('is-lite', effLite());
   paintInstruments(el.instruments, state.instrument);
   paintInstrumentMini();
   paintSecValues();
@@ -3612,6 +3755,7 @@ export async function createHostView({ lite } = {}) {
    * the orphan socket does not linger on the server.
    */
   function abortBoot() {
+    clearInterval(autoLiteTimer);
     clearTimeout(drumPushTimer);
     clearTimeout(loopPushTimer);
     clearTimeout(patchTimer);
@@ -3689,6 +3833,8 @@ export async function createHostView({ lite } = {}) {
     parked = null;
     parkGen += 1;
     clearTimeout(parkTimer);
+    // The parked stretch must not read as distress — drop the baselines.
+    resetAutoLiteBaseline();
     await audio.engine.resumeContext();
     if (document.visibilityState === 'hidden') {
       beginPark();
@@ -3755,6 +3901,19 @@ export async function createHostView({ lite } = {}) {
     get label() {
       return el.label.textContent;
     },
+    get liteMode() {
+      return effLite();
+    },
+    setLiteMode,
+    get autoLiteStage() {
+      return autoLiteStage;
+    },
+    /** Test hook: feed one synthetic underrun sample into the adaptation
+     * state machine (bypasses the webdriver/param gates, not the lock). */
+    autoLiteSample(sample) {
+      autoLiteTick(sample);
+      return autoLiteStage;
+    },
     loopFor(playerId) {
       return audio?.loops.get(playerId) ?? null;
     },
@@ -3768,6 +3927,7 @@ export async function createHostView({ lite } = {}) {
     destroy() {
       landscapeMq.removeEventListener('change', placeLandscapeChrome);
       document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(autoLiteTimer);
       clearTimeout(parkTimer);
       clearTimeout(drumPushTimer);
       clearTimeout(loopPushTimer);

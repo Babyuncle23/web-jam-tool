@@ -65,10 +65,11 @@ try {
   if (!roleUi.check) errors.push('role screen: no #role-lite checkbox');
   await role.close();
 
-  // Full host: full slider sets in the More sheet, no lite pill.
+  // Full host: full slider sets in the More sheet; the lite pill is the
+  // interactive Full↔Lite toggle (reads "full").
   const full = await openHost(browser, `${BASE}/?role=host&lite=0`);
   const fullUi = await full.evaluate(`({
-    pillHidden: document.getElementById('host-lite-pill')?.hidden,
+    pill: (() => { const p = document.getElementById('host-lite-pill'); return { text: p?.textContent?.trim(), disabled: p?.getAttribute('aria-disabled'), hidden: p?.hidden }; })(),
     drumFx: [...document.querySelectorAll('#host-drum-fx .fx-slider')].length,
     moreButtons: document.querySelectorAll('#instrument-row .inst-card__more').length,
     qr: Boolean(document.querySelector('#host-qr img')),
@@ -82,7 +83,9 @@ try {
     return n;
   })()`);
   console.log('full host:', JSON.stringify({ ...fullUi, instFx: fullInstFx, masterSliders: fullMaster }));
-  if (fullUi.pillHidden !== true) errors.push('full host: lite pill visible');
+  if (fullUi.pill?.hidden || fullUi.pill?.text !== 'full' || fullUi.pill?.disabled === 'true') {
+    errors.push(`full host: lite pill should read "full" and stay tappable, got ${JSON.stringify(fullUi.pill)}`);
+  }
   if (fullInstFx.fx.length !== 2) errors.push(`full host: expected 2 pad fx sliders, got ${JSON.stringify(fullInstFx)}`);
   if (fullUi.drumFx !== 1) errors.push(`full host: expected 1 drum fx slider, got ${fullUi.drumFx}`);
   if (fullMaster !== 3) errors.push(`full host: expected 3 master sliders, got ${fullMaster}`);
@@ -95,7 +98,7 @@ try {
   // the volume and octave sliders.
   const lite = await openHost(browser, `${BASE}/?role=host&lite=1`);
   const liteUi = await lite.evaluate(`({
-    pillHidden: document.getElementById('host-lite-pill')?.hidden,
+    pill: (() => { const p = document.getElementById('host-lite-pill'); return { text: p?.textContent?.trim(), disabled: p?.getAttribute('aria-disabled'), hidden: p?.hidden }; })(),
     isLite: document.getElementById('host-screen')?.classList.contains('is-lite'),
     drumFx: [...document.querySelectorAll('#host-drum-fx .fx-slider')].length,
     moreVisible: [...document.querySelectorAll('#instrument-row .inst-card__more')]
@@ -108,7 +111,9 @@ try {
     })(),
   })`);
   console.log('lite host:', JSON.stringify(liteUi));
-  if (liteUi.pillHidden !== false) errors.push('lite host: lite pill hidden');
+  if (liteUi.pill?.hidden || liteUi.pill?.text !== 'lite' || liteUi.pill?.disabled !== 'true') {
+    errors.push(`lite host: lite pill should be a static badge, got ${JSON.stringify(liteUi.pill)}`);
+  }
   if (!liteUi.isLite) errors.push('lite host: #host-screen missing .is-lite');
   const liteInstFx = await hostFx(lite, 'pad');
   if (liteInstFx.fx.length !== 0) {

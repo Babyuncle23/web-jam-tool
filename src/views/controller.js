@@ -1281,6 +1281,8 @@ export async function createControllerView({ code, name } = {}) {
       renderer.setLite(payload.lite);
       el.screen.classList.toggle('is-lite', payload.lite);
       if (!el.fxSheet.hidden) renderGuestSliders();
+      // The master sheet swaps its 3 sliders for the volume-only one.
+      if (!el.masterSheet.hidden) renderGuestMaster();
     }
     if (payload?.masterFx && typeof payload.masterFx === 'object') {
       const next = payload.masterFx;

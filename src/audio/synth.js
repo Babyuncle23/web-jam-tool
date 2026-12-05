@@ -596,6 +596,8 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony) {
     return slot;
   });
   const held = new Map();
+  /** Live ceiling on checked-out slots — lite shrinks polyphony without a rebuild. */
+  let cap = pool.length;
 
   /** A release lands no earlier than the attack it ends — the envelope drops
    * a release scheduled before its attack and the note would ring forever. */
@@ -667,7 +669,10 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony) {
       slots = [];
       held.set(id, slots);
       frequencies.forEach((frequency) => {
-        const slot = takeFree() ?? stealSlot(when);
+        // Over the cap a new note steals instead of growing the active set —
+        // how lite thins polyphony on a live pool.
+        const overCap = pool.length - free.length >= cap;
+        const slot = overCap ? stealSlot(when) : (takeFree() ?? stealSlot(when));
         if (!slot || !(frequency > 0)) return;
         // Source.start asserts each start is strictly later than the last;
         // the audio clock stays flat across a tick, so a same-tick retrigger
@@ -699,6 +704,17 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony) {
         for (const slot of slots) releaseSlot(slot, when);
       }
       held.clear();
+    },
+    /** Live cap on checked-out slots; the pool itself never changes size. */
+    setPolyphony(next) {
+      cap = Math.max(1, Math.min(pool.length, Math.round(Number(next)) || pool.length));
+      return cap;
+    },
+    /** Retunes the release tail on every slot — lite shortens the pad tail. */
+    setRelease(seconds) {
+      const value = Number(seconds);
+      if (!(value > 0)) return;
+      for (const slot of pool) slot.synth.envelope.release = value;
     },
     warmUp() {},
     dispose() {
@@ -1150,6 +1166,21 @@ export class TouchSynth {
     this.#bassLead = null;
     this.#chopped.clear();
     for (const voice of Object.values(this.#voices)) voice.silence?.();
+  }
+
+  /**
+   * Dynamic lite: caps the active voices (pad 8, organ 8, kalimba 5, synth 6)
+   * and shortens the pad tail to 1.4 s. The pools stay built — a cap above
+   * the pool size just clamps, so Full restores by lifting the caps back.
+   */
+  setLite(on) {
+    const lite = Boolean(on);
+    const caps = lite
+      ? { pad: 8, organ: 8, kalimba: 5, synth: 6 }
+      : { pad: 16, organ: 16, kalimba: 8, synth: 12 };
+    for (const [instrument, n] of Object.entries(caps)) this.#voices[instrument]?.setPolyphony?.(n);
+    this.#voices.pad?.setRelease?.(lite ? 1.4 : 2.2);
+    return lite;
   }
 
   dispose() {

@@ -632,6 +632,22 @@ input[type='range'] {
   animation: pending-pulse 1.4s ease-in-out infinite;
 }
 
+/* On a full session the lite pill doubles as the Full↔Lite toggle; the lean
+   rig keeps it as a plain badge (aria-disabled, no pointer affordance). */
+.pill[role='button'] {
+  cursor: pointer;
+  user-select: none;
+}
+
+.pill[role='button'][aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent-dim);
+}
+
+.pill[role='button'][aria-disabled='true'] {
+  cursor: default;
+}
+
 /* ---------- Экран хоста ---------- */
 
 .screen--host {

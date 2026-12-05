@@ -424,14 +424,39 @@ export function createInstrumentBus(tone, lite) {
   const inputs = { pad: padIn, bass: bassIn, organ: organIn, kalimba: kalimbaIn, synth: synthIn };
   const readiness = [roomReverb, hallReverb].filter(Boolean).map((reverb) => reverb.ready ?? Promise.resolve());
 
+  /** Last requested amount per effect — a soft-lite park writes 0 to the
+   * nodes without losing the user's settings for the way back to Full. */
+  const lastFx = {};
+  let dynLite = false;
+
   return {
     mix,
     inputs,
     ready: Promise.all(readiness),
     setEffect(instrument, id, value) {
       const amount = clampFx(value);
-      apply[instrument]?.[id]?.(amount);
+      (lastFx[instrument] ??= {})[id] = amount;
+      // In soft lite the bass cutoff stays live — every other node keeps its
+      // stored value but stays parked until the rig returns to Full.
+      if (!dynLite || (instrument === 'bass' && id === 'cutoff')) {
+        apply[instrument]?.[id]?.(amount);
+      }
       return amount;
+    },
+    /** Soft lite: parks every send/wet/gated node through its own apply(0),
+     * so wetNow, the makeup gains and the chorus LFOs all settle like a real
+     * bypass. On the lean rig (liteFx) the nodes were never built — no-op. */
+    setLite(on) {
+      const next = Boolean(on);
+      if (next === dynLite || liteFx) return dynLite;
+      dynLite = next;
+      for (const [instrument, parts] of Object.entries(apply)) {
+        for (const [id, fn] of Object.entries(parts)) {
+          if (instrument === 'bass' && id === 'cutoff') continue;
+          fn(next ? 0 : lastFx[instrument]?.[id] ?? 0);
+        }
+      }
+      return dynLite;
     },
     setLevel(instrument, value) {
       const amount = clampFx(value);
@@ -572,6 +597,11 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
   const wah = liteFx ? null : new tone.Filter({ type: 'bandpass', frequency: 800, Q: 5, rolloff: -12 });
   /** Crusher curve cache — applyMasterFx re-enters setCrush on every patch. */
   let crushGrit = -1;
+  /** Stored wah amount — setWah had no live state worth keeping until lite. */
+  let wahAmt = 0;
+  /** Soft lite: crusher and wah park behind their silence gates while the
+   * stutter and the bipolar filter keep running. */
+  let dynLite = false;
   /** Last ramped state per dry/wet gate — a 30 Hz FX-pad move must not re-arm
    * a ramp on a leg already where it should be; initial states match the
    * Gain constructor values above. */
@@ -778,25 +808,32 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
         }
         crusher.curve = curve;
       }
-      gate(crushIn, 'crushIn', grit >= 0.001);
-      gate(crushWet, 'crushWet', grit >= 0.001);
-      gate(crushDry, 'crushDry', grit < 0.001);
+      const engaged = !dynLite && grit >= 0.001;
+      gate(crushIn, 'crushIn', engaged);
+      gate(crushWet, 'crushWet', engaged);
+      gate(crushDry, 'crushDry', !engaged);
       return grit;
     },
     setWah(amount) {
       if (!wah) return 0;
       const value = clampFx(amount);
-      if (value < 0.001) {
-        gate(wahWet, 'wahWet', false);
-        gate(wahIn, 'wahIn', false);
-        gate(wahDry, 'wahDry', true);
-        return 0;
-      }
-      wah.frequency.rampTo(160 * Math.pow(2400 / 160, value), 0.02);
-      gate(wahIn, 'wahIn', true);
-      gate(wahWet, 'wahWet', true);
-      gate(wahDry, 'wahDry', false);
-      return value;
+      wahAmt = value;
+      const engaged = !dynLite && value >= 0.001;
+      if (engaged) wah.frequency.rampTo(160 * Math.pow(2400 / 160, value), 0.02);
+      gate(wahIn, 'wahIn', engaged);
+      gate(wahWet, 'wahWet', engaged);
+      gate(wahDry, 'wahDry', !engaged);
+      return engaged ? value : 0;
+    },
+    /** Soft lite: bypasses 8-bit and wah through their silence gates — the
+     * stored amounts survive, so the return to Full restores them exactly. */
+    setLite(on) {
+      const next = Boolean(on);
+      if (next === dynLite || liteFx) return dynLite;
+      dynLite = next;
+      this.setCrush(crushGrit < 0 ? 0 : crushGrit);
+      this.setWah(wahAmt);
+      return dynLite;
     },
     dispose() {
       release();
