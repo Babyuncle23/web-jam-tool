@@ -144,7 +144,19 @@ function drawEighthNote(svg) {
   svg.append(head, stem, flag);
 }
 
+/** One built node per id — callers stamp clones, the template never mounts. */
+const CACHE = new Map();
+
 export function chipIcon(id) {
+  let cached = CACHE.get(id);
+  if (!cached) {
+    cached = buildChipIcon(id);
+    CACHE.set(id, cached);
+  }
+  return cached.cloneNode(true);
+}
+
+function buildChipIcon(id) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');

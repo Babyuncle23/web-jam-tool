@@ -5,8 +5,14 @@
  */
 
 import { AudioEngine, DEFAULT_MASTER_GAIN } from '../audio/engine.js';
-import { generateBassLine, loopChordSpans } from '../audio/auto-bass.js';
-import { buildLoopMidi, exportFile, mp3Bytes, readRepeats, renderLoopAudio, wavBytes } from '../audio/export-loop.js';
+/** Host-only modules parsed on first use, then shared. */
+const lazyModules = new Map();
+function lazyImport(spec) {
+  if (!lazyModules.has(spec)) lazyModules.set(spec, import(spec));
+  return lazyModules.get(spec);
+}
+const loadExportLoop = () => lazyImport('../audio/export-loop.js');
+const loadAutoBass = () => lazyImport('../audio/auto-bass.js');
 import { DrumMachine, STEPS, TRACKS, DRUM_PRESETS, tileCells, repeatTargets, repeatSpanSteps } from '../audio/drums.js';
 import {
   INSTRUMENT_COLORS,
@@ -739,6 +745,9 @@ export async function createHostView({ lite } = {}) {
   });
 
   function renderSequencer() {
+    // The tape exists only while the sheet is open — a hidden render builds
+    // hundreds of nodes nobody sees; the open handler renders fresh anyway.
+    if (el.drumsSheet.hidden) return;
     drumGrid.render();
   }
 
@@ -1814,10 +1823,24 @@ export async function createHostView({ lite } = {}) {
    * groove is re-voiced over each bar's chord and written into the host
    * loop as ordinary bass notes. A re-tap swaps the previous roll out.
    */
-  function rollAutoBass() {
+  /* The module arrives on the first tap — a second tap while it is still
+     loading must not start a parallel roll over a half-read harmony. */
+  let autoBassModule = null;
+  let autoBassLoading = false;
+  async function rollAutoBass() {
     if (!audio) return;
     const recorder = recorderFor('host');
     if (!recorder) return;
+    if (!autoBassModule) {
+      if (autoBassLoading) return;
+      autoBassLoading = true;
+      try {
+        autoBassModule = await loadAutoBass();
+      } finally {
+        autoBassLoading = false;
+      }
+    }
+    const { generateBassLine, loopChordSpans } = autoBassModule;
     const steps = recorder.loopSteps;
     const bundles = [...audio.loops.values()].map((r) => ({ notes: r.notes(), steps: r.loopSteps }));
     const at = transportAbsoluteStep();
@@ -3001,6 +3024,7 @@ export async function createHostView({ lite } = {}) {
   }
 
   el.exportOpen?.addEventListener('click', () => {
+    loadExportLoop();
     showExportError('');
     el.exportSheet.hidden = false;
   });
@@ -3028,6 +3052,7 @@ export async function createHostView({ lite } = {}) {
   paintExportFormat();
 
   el.exportMidi?.addEventListener('click', async () => {
+    const { buildLoopMidi, exportFile, readRepeats } = await loadExportLoop();
     const repeats = readRepeats(el.exportRepeats.value);
     if (!repeats) {
       showExportError('Use a whole number of repeats from 1 to 128.');
@@ -3038,6 +3063,8 @@ export async function createHostView({ lite } = {}) {
     await exportFile(bytes, 'jam-loop.mid', 'audio/midi');
   });
   el.exportWav?.addEventListener('click', async () => {
+    const { encodeAudioOffThread, exportFile, mp3Bytes, readRepeats, renderLoopAudio, wavBytes } =
+      await loadExportLoop();
     // The share sheet lost its activation on the first try: this tap is a
     // fresh gesture, so save the already-rendered bytes — no re-render.
     if (pendingExport) {
@@ -3075,12 +3102,16 @@ export async function createHostView({ lite } = {}) {
       let mime;
       if (format === 'mp3') {
         el.exportWav.textContent = 'Encoding…';
-        await loadScript(LAME_SRC, 30000);
-        bytes = mp3Bytes(rendered);
+        bytes = await encodeAudioOffThread(rendered, { format: 'mp3', kbps: 192, lameSrc: LAME_SRC });
+        if (!bytes) {
+          // The worker could not run — encode inline and load lamejs here.
+          await loadScript(LAME_SRC, 30000);
+          bytes = mp3Bytes(rendered);
+        }
         filename = 'jam-loop.mp3';
         mime = 'audio/mpeg';
       } else {
-        bytes = wavBytes(rendered);
+        bytes = (await encodeAudioOffThread(rendered, { format: 'wav' })) ?? wavBytes(rendered);
         filename = 'jam-loop.wav';
         mime = 'audio/wav';
       }
@@ -3724,7 +3755,6 @@ export async function createHostView({ lite } = {}) {
     paintTransport(Boolean(audio?.engine.transportRunning));
   }
 
-  renderSequencer();
   paintHostActions();
   paintDrumEditRows();
   paintDrumLength();

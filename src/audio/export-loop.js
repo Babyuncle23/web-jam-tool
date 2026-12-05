@@ -331,6 +331,62 @@ export function mp3Bytes(audioBuffer, kbps = 192) {
 }
 
 /**
+ * Encode the rendered buffer in a classic worker (export-worker.js) so the
+ * main thread stays free for the transport. Channel data goes over as
+ * transferable copies — the source AudioBuffer is never detached, so the
+ * caller can still fall back to wavBytes/mp3Bytes. Resolves to the same
+ * byte shapes as those encoders, or null whenever a worker cannot do the
+ * job (no Worker support, a CSP block, a worker error, or a timeout) —
+ * the caller then encodes inline instead.
+ */
+export async function encodeAudioOffThread(
+  audioBuffer,
+  { format = 'wav', kbps = 192, lameSrc, timeoutMs = 30000 } = {},
+) {
+  if (typeof Worker !== 'function') return null;
+  const raw = typeof audioBuffer.get === 'function' ? audioBuffer.get() : audioBuffer;
+  const channels = [];
+  for (let channel = 0; channel < raw.numberOfChannels; channel += 1) {
+    channels.push(raw.getChannelData(channel).slice());
+  }
+  let worker;
+  try {
+    worker = new Worker(new URL('./export-worker.js', import.meta.url));
+  } catch {
+    return null;
+  }
+  let timer = 0;
+  try {
+    return await new Promise((resolve) => {
+      let settled = false;
+      const done = (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      if (timeoutMs > 0) timer = setTimeout(() => done(null), timeoutMs);
+      worker.onmessage = (event) => done(event.data?.ok ? event.data.bytes : null);
+      worker.onerror = () => done(null);
+      worker.onmessageerror = () => done(null);
+      try {
+        worker.postMessage(
+          { format, kbps, lameSrc, channels, sampleRate: raw.sampleRate, frames: raw.length },
+          channels.map((channel) => channel.buffer),
+        );
+      } catch {
+        done(null);
+      }
+    });
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    worker.terminate();
+  }
+}
+
+/**
  * Save on desktop, share sheet on phones. The <a download> click is a
  * no-op on most mobile browsers, so when the platform can send files
  * (navigator.share level 2 — secure contexts only) the file goes out

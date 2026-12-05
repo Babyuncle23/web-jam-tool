@@ -1304,22 +1304,28 @@ export class PerformanceRecorder {
     // fell beyond the new end wraps back into the loop instead of dropping.
     // What the shrink cuts is stashed, not lost — a later regrow (2→4→2→4
     // bars) puts the clipped bars back exactly as they were.
-    this.#events = this.#events.filter((event) => {
-      if (event.type === 'on' ? event.step < next : sounding.has(event.voiceId)) {
-        if (event.type === 'up' && event.step >= next) {
-          const starts = (this.#byVoice.get(event.voiceId)?.ons ?? [])
-            .filter((item) => item.step < next)
-            .map((item) => item.step);
-          const start = Math.min(...starts);
-          event.step = event.step % next;
-          if (event.step === start) event.step = (start + 1) % next;
-        }
-        return true;
+    // Events are immutable — a step rewrite lands on a fresh object so the
+    // undo snapshots sharing the old one never move under them.
+    const kept = [];
+    for (const event of this.#events) {
+      if (!(event.type === 'on' ? event.step < next : sounding.has(event.voiceId))) {
+        this.#dropped.push(event);
+        this.#countSample(event, -1);
+        continue;
       }
-      this.#dropped.push(event);
-      this.#countSample(event, -1);
-      return false;
-    });
+      if (event.type === 'up' && event.step >= next) {
+        const starts = (this.#byVoice.get(event.voiceId)?.ons ?? [])
+          .filter((item) => item.step < next)
+          .map((item) => item.step);
+        const start = Math.min(...starts);
+        let step = event.step % next;
+        if (step === start) step = (start + 1) % next;
+        kept.push(step === event.step ? event : { ...event, step });
+        continue;
+      }
+      kept.push(event);
+    }
+    this.#events = kept;
     if (next > previous) {
       // An 'up' that fires before its voice's last 'on' wrapped the old
       // seam: in the longer loop the same span ends at previous + step —
@@ -1329,9 +1335,11 @@ export class PerformanceRecorder {
       for (const event of this.#events) {
         if (event.type === 'on') lastOn.set(event.voiceId, event.step);
       }
-      for (const event of this.#events) {
-        if (event.type === 'up' && event.step < (lastOn.get(event.voiceId) ?? -1)) event.step += previous;
-      }
+      this.#events = this.#events.map((event) =>
+        event.type === 'up' && event.step < (lastOn.get(event.voiceId) ?? -1)
+          ? { ...event, step: event.step + previous }
+          : event,
+      );
     }
     this.#byKey = new Map(this.#events.map((event) => [`${event.voiceId}:${event.step}:${event.type}`, event]));
     this.#byVoice.clear();
@@ -1645,7 +1653,7 @@ export class PerformanceRecorder {
       events.push(...entry.ons);
       if (entry.up) events.push(entry.up);
     }
-    return events.map((event) => ({ ...event }));
+    return events;
   }
 
   /**
@@ -1934,19 +1942,49 @@ export class PerformanceRecorder {
   }
 
   /**
-   * Re-point an event at another step in place — #byKey and #byStep follow;
-   * #events order is untouched so undo snapshots and export stay stable.
+   * Swap one live event for a new object across every index. Events are
+   * immutable so undo snapshots sharing them stay frozen; the slot in
+   * #events order is kept so export stays stable.
+   */
+  #replaceEvent(oldEvent, next) {
+    const index = this.#events.indexOf(oldEvent);
+    if (index < 0) return null;
+    this.#events[index] = next;
+    this.#byKey.delete(`${oldEvent.voiceId}:${oldEvent.step}:${oldEvent.type}`);
+    this.#byKey.set(`${next.voiceId}:${next.step}:${next.type}`, next);
+    const bucket = this.#byStep.get(oldEvent.step);
+    if (next.step === oldEvent.step) {
+      if (bucket) {
+        const at = bucket.indexOf(oldEvent);
+        if (at >= 0) bucket[at] = next;
+      }
+    } else {
+      if (bucket) {
+        const at = bucket.indexOf(oldEvent);
+        if (at >= 0) bucket.splice(at, 1);
+        if (!bucket.length) this.#byStep.delete(oldEvent.step);
+      }
+      const target = this.#byStep.get(next.step);
+      if (target) target.push(next);
+      else this.#byStep.set(next.step, [next]);
+    }
+    const entry = this.#byVoice.get(next.voiceId);
+    if (entry) {
+      const at = entry.ons.indexOf(oldEvent);
+      if (at >= 0) entry.ons[at] = next;
+      if (entry.up === oldEvent) entry.up = next;
+    }
+    this.#notesCache = null;
+    return next;
+  }
+
+  /**
+   * Re-point an event at another step — the replacement keeps the slot in
+   * #events order so undo snapshots and export stay stable.
    */
   #moveEventStep(event, step) {
     if (event.step === step) return;
-    this.#unindexEvent(event);
-    this.#byKey.delete(`${event.voiceId}:${event.step}:${event.type}`);
-    event.step = step;
-    this.#byKey.set(`${event.voiceId}:${step}:${event.type}`, event);
-    const bucket = this.#byStep.get(step);
-    if (bucket) bucket.push(event);
-    else this.#byStep.set(step, [event]);
-    this.#notesCache = null;
+    this.#replaceEvent(event, { ...event, step });
   }
 
   /** Rebuild the step index after bulk step rewrites (setLoopSteps). */
@@ -1964,20 +2002,25 @@ export class PerformanceRecorder {
     const key = `${event.voiceId}:${event.step}:${event.type}`;
     const existing = this.#byKey.get(key);
     if (existing) {
-      existing.x = event.x;
-      existing.y = event.y;
-      existing.mode = event.mode;
-      existing.instrument = event.instrument;
-      existing.direction = event.direction;
-      existing.degree = event.degree;
-      existing.group = event.group;
-      if (event.midi !== undefined) existing.midi = storedMidi(event.midi);
-      if (event.sample !== undefined && event.sample !== existing.sample) {
-        this.#countSample(existing, -1);
-        existing.sample = event.sample;
-        this.#countSample(existing, 1);
-      }
-      if (event.frac !== undefined) existing.frac = event.frac;
+      // Same key, updated payload — replace, never mutate: older snapshots
+      // hold this very object.
+      const next = {
+        ...existing,
+        x: event.x,
+        y: event.y,
+        mode: event.mode,
+        instrument: event.instrument,
+        direction: event.direction,
+        degree: event.degree,
+        group: event.group,
+      };
+      if (event.midi !== undefined) next.midi = storedMidi(event.midi);
+      const sampleChanged = event.sample !== undefined && event.sample !== existing.sample;
+      if (sampleChanged) next.sample = event.sample;
+      if (event.frac !== undefined) next.frac = event.frac;
+      if (sampleChanged) this.#countSample(existing, -1);
+      const applied = this.#replaceEvent(existing, next);
+      if (sampleChanged) this.#countSample(applied ?? existing, 1);
       return;
     }
     this.#byKey.set(key, event);
@@ -2145,23 +2188,13 @@ export class PerformanceRecorder {
     return this.#notesCache.slice();
   }
 
-  /** Plain note events for undo. No audio nodes and no buffers. */
+  /**
+   * Live event objects for undo — immutable by contract, so a snapshot
+   * keeps exactly what it captured while the loop edits around it.
+   * No audio nodes, no buffers, no copies.
+   */
   exportEvents() {
-    return this.#events.map((event) => ({
-      voiceId: event.voiceId,
-      step: event.step,
-      type: event.type,
-      x: event.x,
-      y: event.y,
-      mode: event.mode,
-      instrument: event.instrument,
-      direction: event.direction,
-      degree: event.degree,
-      midi: event.midi,
-      group: event.group,
-      sample: event.sample,
-      frac: event.frac,
-    }));
+    return this.#events.slice();
   }
 
   restoreEvents(events) {
@@ -2354,13 +2387,18 @@ export class PerformanceRecorder {
     const up = entry.up;
     const start = Math.max(0, Math.min(this.#loopSteps - 1, Math.round(Number(step) ?? fromStep)));
     this.#retarget(target, start);
-    if (x != null) target.x = Number(x);
-    if (degree !== undefined) target.degree = storedDegree(degree);
-    if (midi !== undefined) target.midi = storedMidi(midi);
-    if (sample !== undefined && String(sample) !== target.sample) {
-      this.#countSample(target, -1);
-      target.sample = String(sample);
-      this.#countSample(target, 1);
+    // #retarget swaps objects now — field edits must land on the live one.
+    const live = ons[index] ?? target;
+    const patch = {};
+    if (x != null) patch.x = Number(x);
+    if (degree !== undefined) patch.degree = storedDegree(degree);
+    if (midi !== undefined) patch.midi = storedMidi(midi);
+    const sampleChanged = sample !== undefined && String(sample) !== live.sample;
+    if (sampleChanged) patch.sample = String(sample);
+    if (Object.keys(patch).length) {
+      if (sampleChanged) this.#countSample(live, -1);
+      const applied = this.#replaceEvent(live, { ...live, ...patch });
+      if (sampleChanged) this.#countSample(applied ?? live, 1);
     }
     if (!Number.isFinite(Number(durationArg))) return true;
     const duration = Math.max(1, Math.min(this.#loopSteps - 1, Math.round(Number(durationArg))));

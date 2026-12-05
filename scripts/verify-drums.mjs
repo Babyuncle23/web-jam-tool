@@ -92,8 +92,11 @@ try {
     b: document.querySelector('#controller-sequencer .step[data-track="kick"][data-step="24"]').classList.contains('is-on'),
   })`);
   console.log('guest tap wasOn(before):', wasOn, 'after:', JSON.stringify(localMirror));
+  // Host grid state lives in the drum machine — the sheet may not be open
+  // (its DOM is rendered lazily now), so assert the model, not .step nodes.
   const hostMirror = await pollExpr(host, `(() => {
-    const on = [8, 9, 24, 25].map((s) => document.querySelector('#sequencer .step[data-track="kick"][data-step="'+s+'"]')?.classList.contains('is-on'));
+    const grid = globalThis.__jam?.audio?.drums?.grid;
+    const on = [8, 9, 24, 25].map((s) => grid?.kick?.[s]?.on);
     // Repeat mirrors onto 8 and 24 only — the cells between must stay untouched.
     const expected = ${JSON.stringify([!wasOn, false, !wasOn, false])};
     return { ok: JSON.stringify(on) === JSON.stringify(expected), on };
@@ -119,7 +122,8 @@ try {
   console.log('guest drag wrote nothing:', JSON.stringify(beforeDrag), '→', JSON.stringify(afterDrag));
   if (JSON.stringify(beforeDrag) !== JSON.stringify(afterDrag)) throw new Error('a drag changed cells');
   const hostDrag = await pollExpr(host, `(() => {
-    const cells = [2, 3, 4, 5].map((s) => document.querySelector('#sequencer .step[data-track="snare"][data-step="'+s+'"]')?.classList.contains('is-on'));
+    const grid = globalThis.__jam?.audio?.drums?.grid;
+    const cells = [2, 3, 4, 5].map((s) => grid?.snare?.[s]?.on);
     return { ok: JSON.stringify(cells) === ${JSON.stringify(JSON.stringify(beforeDrag))}, cells };
   })()`);
   console.log('host unchanged after drag:', JSON.stringify(hostDrag));
@@ -132,8 +136,9 @@ try {
   await sleep(300);
   const tripletOn = await guest.evaluate(`document.querySelector('#controller-sequencer .step[data-track="clap"][data-step="0"]').classList.contains('is-triplet')`);
   const hostTriplet = await pollExpr(host, `(() => {
-    const cell = document.querySelector('#sequencer .step[data-track="clap"][data-step="0"]');
-    return { ok: cell?.classList.contains('is-triplet') === ${tripletOn}, on: cell?.classList.contains('is-triplet') };
+    const cell = globalThis.__jam?.audio?.drums?.grid?.clap?.[0];
+    const triplet = cell?.on && cell?.division === 3;
+    return { ok: triplet === ${tripletOn}, on: triplet };
   })()`);
   console.log('triplet write guest:', tripletOn, 'host:', JSON.stringify(hostTriplet));
 

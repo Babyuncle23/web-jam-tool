@@ -39,9 +39,12 @@ document.getElementById('ai-disclosure-close')?.addEventListener('click', () => 
 /* The '?' buttons live inside the cloned screens, so the open is delegated
    like the back button; the sheet itself sits outside them and stays put. */
 const helpSheet = document.getElementById('help-sheet');
-renderHelp(document.getElementById('help-body'));
 document.addEventListener('click', (event) => {
-  if (event.target.closest('[data-action="help"]')) helpSheet.hidden = false;
+  if (event.target.closest('[data-action="help"]')) {
+    // First open builds the DOM — the sheet's content never changes after.
+    renderHelp(document.getElementById('help-body'));
+    helpSheet.hidden = false;
+  }
 });
 document.getElementById('help-close')?.addEventListener('click', () => {
   helpSheet.hidden = true;
