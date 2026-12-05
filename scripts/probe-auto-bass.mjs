@@ -85,8 +85,8 @@ try {
   if (deleted.after !== deleted.before - 1) throw new Error(`note did not delete: ${JSON.stringify(deleted)}`);
   console.log('auto notes delete like normal notes');
 
-  // The roll shows the written strips, and the scrollbar overlay's zoom
-  // hook actually squeezes the rows.
+  // The roll shows the written strips on native scrollbars only — the
+  // custom overlay is gone, and the fit zoom leaves no horizontal scroll.
   await page.click('#btn-notes');
   await sleep(400);
   const roll = await page.evaluate(`(() => {
@@ -96,18 +96,41 @@ try {
     return {
       strips: tape.querySelectorAll('.roll__note').length,
       rail: Boolean(tape.querySelector('.roll__vscroll')),
+      hScroll: tape.scrollWidth - tape.clientWidth,
       before,
       applied,
       after: tape.__rowPx,
       thinRows: tape.querySelector('.roll__row')?.style.height,
     };
   })()`);
-  if (!roll.rail) throw new Error('no vscroll overlay in the roll');
+  if (roll.rail) throw new Error('custom vscroll overlay is still in the roll');
+  if (roll.hScroll > 1) throw new Error(`unexpected horizontal scroll at fit zoom: ${JSON.stringify(roll)}`);
   if (roll.applied !== 16 || roll.after !== 16 || roll.thinRows !== '16px') {
     throw new Error(`row zoom did not apply: ${JSON.stringify(roll)}`);
   }
   if (roll.strips < 1) throw new Error('rolled strips never rendered');
   console.log(`roll renders ${roll.strips} strips; row zoom 28→16 works`);
+
+  // The sheet's top-row zoom buttons drive the same state as the wheel paths.
+  const zoomBtns = await page.evaluate(`(() => {
+    const tape = document.getElementById('host-note-tape');
+    const row0 = tape.__rowPx;
+    const step0 = tape.__stepPx;
+    document.getElementById('host-roll-zoom-in')?.click();
+    const row1 = tape.__rowPx;
+    document.getElementById('host-roll-zoom-x-in')?.click();
+    const step1 = tape.__stepPx;
+    document.getElementById('host-roll-zoom-out')?.click();
+    document.getElementById('host-roll-zoom-x-out')?.click();
+    return { row0, row1, step0, step1, row2: tape.__rowPx, step2: tape.__stepPx };
+  })()`);
+  if (!(zoomBtns.row1 > zoomBtns.row0 && zoomBtns.step1 > zoomBtns.step0)) {
+    throw new Error(`zoom-in buttons did not apply: ${JSON.stringify(zoomBtns)}`);
+  }
+  if (!(zoomBtns.row2 < zoomBtns.row1 && zoomBtns.step2 < zoomBtns.step1)) {
+    throw new Error(`zoom-out buttons did not apply: ${JSON.stringify(zoomBtns)}`);
+  }
+  console.log(`zoom buttons work: rows ${zoomBtns.row0}→${zoomBtns.row1}→${zoomBtns.row2}, steps ${zoomBtns.step0.toFixed(1)}→${zoomBtns.step1.toFixed(1)}→${zoomBtns.step2.toFixed(1)}`);
 
   if (errors.length) throw new Error(errors.join(' | '));
   console.log('probe-auto-bass: all good');

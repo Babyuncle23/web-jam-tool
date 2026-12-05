@@ -209,6 +209,38 @@ try {
     const parts = strips.map((s) => s.dataset.part).sort().join(',');
     return { ok: strips.length === 2 && parts === 'head,tail', parts, count: strips.length };
   })()`);
+  if (!halves.ok) throw new Error('wrapped-note split regression');
+
+  // Both halves carry the resize grip now — dragging the HEAD half's grip
+  // right grows the same note past the seam (duration 4 → 6, tail stretches).
+  const dragged = await host.evaluate((voice) => {
+    const roll = document.getElementById('host-note-tape');
+    roll.scrollLeft = roll.scrollWidth;
+    const head = [...roll.querySelectorAll('.roll__note')]
+      .find((s) => s.dataset.voice === voice && s.dataset.part === 'head');
+    const grip = head?.querySelector('.roll__resize');
+    if (!grip) return { grip: false };
+    const rect = grip.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    const dx = 2 * roll.__stepPx;
+    grip.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 9, button: 0, clientX: x, clientY: y, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 9, button: 0, clientX: x + dx, clientY: y, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 9, button: 0, clientX: x + dx, clientY: y, bubbles: true }));
+    return { grip: true, dx, stepPx: roll.__stepPx };
+  }, wrapVoice);
+  if (!dragged.grip) throw new Error('wrapped head has no resize grip');
+  const grown = await pollExpr(host, `(() => {
+    const note = globalThis.__jam.loopFor('host').notes().find((n) => n.voiceId === ${JSON.stringify(wrapVoice)});
+    const dur = note ? (note.endStep ?? note.step + (note.duration ?? 1)) - note.step : -1;
+    const norm = dur <= 0 ? dur + 32 : dur;
+    const strips = [...document.querySelectorAll('#host-note-tape .roll__note')]
+      .filter((s) => s.dataset.voice === ${JSON.stringify(wrapVoice)});
+    return { ok: norm === 6 && strips.length === 2, dur: norm, count: strips.length };
+  })()`);
+  console.log('  wrapped note halves:', halves.parts, '| head-grip resize → duration', grown.dur);
+  if (!grown.ok) throw new Error(`head-grip resize failed: ${JSON.stringify({ ...dragged, ...grown })}`);
+
   // Tap the tail half — the whole wrapped note (both strips) is removed.
   await host.evaluate((voice) => {
     const roll = document.getElementById('host-note-tape');

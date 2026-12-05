@@ -13,7 +13,7 @@ import { TRACKS, DRUM_PRESETS, STEPS as DRUM_STEPS, tileCells, repeatTargets, re
 import { JamSocket, EVENTS } from '../network/socket.js';
 import { chipIcon, paintIconButton, setIconLabel } from '../ui/icons.js';
 import { createDrumGrid } from '../ui/drum-grid.js';
-import { renderNoteRoll, rollSelection, scrollRollToMidi, selectRollNotes, setRollPlayhead, setRollSelectMode } from '../ui/note-roll.js';
+import { renderNoteRoll, rollSelection, scrollRollToMidi, selectRollNotes, setRollPlayhead, setRollSelectMode, ROLL_KEY_PX, ROLL_RPAD_PX } from '../ui/note-roll.js';
 import { createSampleGrid } from '../ui/sample-grid.js';
 import { pressable, setControlEnabled, bindHoldTap } from '../ui/quiet-touch.js';
 import { markPageEdges, markScrollEdges } from '../ui/scroll-edges.js';
@@ -54,6 +54,8 @@ export async function createControllerView({ code, name } = {}) {
     noteDuplicate: document.getElementById('controller-note-duplicate'),
     rollZoomOut: document.getElementById('controller-roll-zoom-out'),
     rollZoomIn: document.getElementById('controller-roll-zoom-in'),
+    rollZoomXOut: document.getElementById('controller-roll-zoom-x-out'),
+    rollZoomXIn: document.getElementById('controller-roll-zoom-x-in'),
     instPrev: document.getElementById('controller-inst-prev'),
     instName: document.getElementById('controller-inst-name'),
     instNext: document.getElementById('controller-inst-next'),
@@ -336,7 +338,7 @@ export async function createControllerView({ code, name } = {}) {
     const steps = Math.max(16, state.noteSteps || 32);
     const view = el.noteTape?.clientWidth || 0;
     const width = view > 40 ? view : Math.max(280, window.innerWidth - 16);
-    const fit = Math.max(6, (width - 50) / steps);
+    const fit = Math.max(6, (width - (ROLL_KEY_PX + ROLL_RPAD_PX + 4)) / steps);
     return fit + (Math.max(fit, 44) - fit) * noteZoom;
   }
 
@@ -345,7 +347,7 @@ export async function createControllerView({ code, name } = {}) {
     const steps = Math.max(16, state.noteSteps || 32);
     const view = el.noteTape?.clientWidth || 0;
     const width = view > 40 ? view : Math.max(280, window.innerWidth - 16);
-    const fit = Math.max(6, (width - 50) / steps);
+    const fit = Math.max(6, (width - (ROLL_KEY_PX + ROLL_RPAD_PX + 4)) / steps);
     const span = Math.max(fit, 44) - fit;
     noteZoom = span > 0 ? Math.max(0, Math.min(1, (px - fit) / span)) : 0;
     paintGuestNotes();
@@ -1753,6 +1755,9 @@ export async function createControllerView({ code, name } = {}) {
   // Row-height zoom — the wheel/pinch path to the same rowPx state.
   el.rollZoomOut?.addEventListener('click', () => applyGuestNoteRowPx(noteRowPx / 1.25));
   el.rollZoomIn?.addEventListener('click', () => applyGuestNoteRowPx(noteRowPx * 1.25));
+  // Time zoom — the Ctrl+wheel path to the same noteZoom state.
+  el.rollZoomXOut?.addEventListener('click', () => applyGuestNoteStepPx(guestNoteStepPx() / 1.25));
+  el.rollZoomXIn?.addEventListener('click', () => applyGuestNoteStepPx(guestNoteStepPx() * 1.25));
   el.fxSheetClose.addEventListener('click', () => {
     el.fxSheet.hidden = true;
   });

@@ -1883,6 +1883,7 @@ input[type='range'] {
   bottom: 0;
   width: 22px;
   touch-action: none;
+  cursor: ew-resize;
   z-index: 1;
 }
 
@@ -1906,10 +1907,24 @@ input[type='range'] {
 }
 
 /* A note crossing the loop seam paints as two strips sharing one voice:
-   the head ends flat at the last step, the tail continues from step 0 —
-   dashed, softer, and without its own caption or resize grip. */
+   the head ends flat at the last step with a dashed cut and a › glyph by
+   its resize grip; the tail continues from step 0 — dashed, softer, marked
+   ‹ at its cut, without its own caption. Both halves keep a resize grip. */
 .roll__note--head {
   border-radius: 7px 0 0 7px;
+  border-right-style: dashed;
+}
+
+.roll__note--head .roll__resize::after {
+  content: '›';
+  position: absolute;
+  top: 50%;
+  right: 9px;
+  transform: translateY(-50%);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+  pointer-events: none;
 }
 
 .roll__note--tail {
@@ -1920,77 +1935,69 @@ input[type='range'] {
   opacity: 0.82;
 }
 
-/* Vertical scrollbar: a zero-size grid item pinned by sticky top/right to
-   the scrollport corner. It overlays the grid column's dead margin — the
-   sheet reserves RPAD_PX of space past the last step on fine pointers, so
-   the track never covers a note — and every real item needs its own
-   definite grid placement: a spanning overlay would occupy their cells
-   and push them into implicit rows. */
-.roll__vscroll {
-  grid-column: 2;
-  grid-row: 1 / -1;
-  justify-self: end;
-  align-self: start;
-  width: 0;
-  height: 0;
-  position: sticky;
-  top: 0;
-  right: 0;
-  z-index: 110;
+.roll__note--tail::before {
+  content: '‹';
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
   pointer-events: none;
 }
 
-.roll__vtrack {
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: 17px;
-  background: rgb(var(--ink-rgb) / 0.1);
-  border-left: 1px solid rgb(var(--ink-rgb) / 0.18);
-  pointer-events: auto;
+/* The notes sheet's top row: the instrument carousel owns the stretch, the
+   two zoom groups sit beside it. Desktop-only controls — touch zooms by
+   pinch, so the whole block hides on coarse pointers. */
+.notes-top {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
-.roll__vthumb {
-  position: absolute;
-  right: 2px;
-  width: 13px;
-  border-radius: 6px;
-  background: rgb(var(--ink-rgb) / 0.42);
-  cursor: grab;
-  pointer-events: auto;
-  touch-action: none;
+.notes-top .inst-carousel {
+  flex: 1 1 180px;
+  min-width: 0;
 }
 
-.roll__vthumb:active {
-  cursor: grabbing;
-  background: rgb(var(--ink-rgb) / 0.6);
+.notes-top .inst-carousel__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* Touch zooms by pinch — the thin track is a mouse affordance. */
-@media (pointer: coarse) {
-  .roll__vscroll {
-    display: none;
-  }
+.roll-zooms {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
 }
 
-/* Row-height zoom buttons in the notes sheet action bar — hidden on touch
-   where the two-finger pinch already does the job. */
 .roll-zoom {
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 
+.roll-zoom__axis {
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1;
+  opacity: 0.65;
+}
+
 .roll-zoom .btn {
-  min-width: 44px;
-  padding: 0 12px;
-  font-size: 20px;
+  min-width: 40px;
+  padding: 0 10px;
+  font-size: 18px;
   font-weight: 800;
   line-height: 1;
 }
 
 @media (pointer: coarse) {
-  .roll-zoom {
+  .roll-zooms {
     display: none;
   }
 }

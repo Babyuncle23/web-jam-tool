@@ -26,9 +26,17 @@ await page.setViewport({ width: 844, height: 390, hasTouch: true, isMobile: true
 const cdp = await page.createCDPSession();
 await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
 await page.goto(`${BASE}/?role=host`, { waitUntil: 'domcontentloaded' });
-await sleep(600);
+// __jam is exposed only after createHostView binds the splash listener —
+// without it the synthetic click can land on a listener-less button and
+// unlock never fires. Then wait on audio itself: btn-notes stays disabled
+// until unlockHost runs, and a click on a disabled button is a no-op.
+await page.waitForFunction(
+  () => Boolean(globalThis.__jam) && Boolean(document.getElementById('splash-start')),
+  { timeout: 15000 },
+);
 await page.evaluate(() => document.getElementById('splash-start')?.click());
-await sleep(1000);
+await page.waitForFunction(() => Boolean(globalThis.__jam?.audio), { timeout: 25000 });
+await sleep(400);
 
 console.log('mq:', await page.evaluate(() => matchMedia('(orientation: landscape) and (max-height: 560px) and (pointer: coarse)').matches));
 

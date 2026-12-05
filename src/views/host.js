@@ -65,7 +65,7 @@ import {
 } from '../audio/effects.js';
 import { TouchPad, TouchPadRenderer } from '../ui/touch-pad.js';
 import { paintIconButton, chipIcon, setIconLabel } from '../ui/icons.js';
-import { renderNoteRoll, rollSelection, scrollRollToMidi, selectRollNotes, setRollPlayhead, setRollSelectMode, setRollUndoPreview } from '../ui/note-roll.js';
+import { renderNoteRoll, rollSelection, scrollRollToMidi, selectRollNotes, setRollPlayhead, setRollSelectMode, setRollUndoPreview, ROLL_KEY_PX, ROLL_RPAD_PX } from '../ui/note-roll.js';
 import { createSampleGrid } from '../ui/sample-grid.js';
 import { createDrumGrid } from '../ui/drum-grid.js';
 import { pressable, setControlEnabled, bindHoldTap } from '../ui/quiet-touch.js';
@@ -179,6 +179,8 @@ export async function createHostView({ lite } = {}) {
     noteDuplicate: document.getElementById('host-note-duplicate'),
     rollZoomOut: document.getElementById('host-roll-zoom-out'),
     rollZoomIn: document.getElementById('host-roll-zoom-in'),
+    rollZoomXOut: document.getElementById('host-roll-zoom-x-out'),
+    rollZoomXIn: document.getElementById('host-roll-zoom-x-in'),
     instPrev: document.getElementById('host-inst-prev'),
     instName: document.getElementById('host-inst-name'),
     instNext: document.getElementById('host-inst-next'),
@@ -2312,7 +2314,7 @@ export async function createHostView({ lite } = {}) {
     const steps = Math.max(16, state.noteSteps || 32);
     const view = el.noteTape?.clientWidth || 0;
     const width = view > 40 ? view : Math.max(280, window.innerWidth - 16);
-    const fit = Math.max(6, (width - 50) / steps);
+    const fit = Math.max(6, (width - (ROLL_KEY_PX + ROLL_RPAD_PX + 4)) / steps);
     return fit + (Math.max(fit, 44) - fit) * noteZoom;
   }
 
@@ -2321,7 +2323,7 @@ export async function createHostView({ lite } = {}) {
     const steps = Math.max(16, state.noteSteps || 32);
     const view = el.noteTape?.clientWidth || 0;
     const width = view > 40 ? view : Math.max(280, window.innerWidth - 16);
-    const fit = Math.max(6, (width - 50) / steps);
+    const fit = Math.max(6, (width - (ROLL_KEY_PX + ROLL_RPAD_PX + 4)) / steps);
     const span = Math.max(fit, 44) - fit;
     noteZoom = span > 0 ? Math.max(0, Math.min(1, (px - fit) / span)) : 0;
     paintHostRoll();
@@ -2791,6 +2793,9 @@ export async function createHostView({ lite } = {}) {
   // Row-height zoom — the wheel/pinch path to the same rowPx state.
   el.rollZoomOut?.addEventListener('click', () => applyNoteRowPx(noteRowPx / 1.25));
   el.rollZoomIn?.addEventListener('click', () => applyNoteRowPx(noteRowPx * 1.25));
+  // Time zoom — the Ctrl+wheel path to the same noteZoom state.
+  el.rollZoomXOut?.addEventListener('click', () => applyNoteStepPx(hostNoteStepPx() / 1.25));
+  el.rollZoomXIn?.addEventListener('click', () => applyNoteStepPx(hostNoteStepPx() * 1.25));
 
   /* ---------- Audio boot ---------- */
 

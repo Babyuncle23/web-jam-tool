@@ -362,17 +362,27 @@
 
       <div id="host-notes-sheet" class="fx-sheet fx-sheet--stage" hidden>
         <div class="fx-sheet__card">
-          <div class="inst-carousel" role="group" aria-label="Instrument">
-            <button id="host-inst-prev" class="btn btn--ghost inst-carousel__arrow" type="button" aria-label="Previous instrument"></button>
-            <div id="host-inst-name" class="inst-carousel__name chip has-swatch" aria-live="polite"></div>
-            <button id="host-inst-next" class="btn btn--ghost inst-carousel__arrow" type="button" aria-label="Next instrument"></button>
+          <div class="notes-top">
+            <div class="inst-carousel" role="group" aria-label="Instrument">
+              <button id="host-inst-prev" class="btn btn--ghost inst-carousel__arrow" type="button" aria-label="Previous instrument"></button>
+              <div id="host-inst-name" class="inst-carousel__name chip has-swatch" aria-live="polite"></div>
+              <button id="host-inst-next" class="btn btn--ghost inst-carousel__arrow" type="button" aria-label="Next instrument"></button>
+            </div>
+            <div class="roll-zooms">
+              <div class="roll-zoom" role="group" aria-label="Time zoom" title="Time zoom (Ctrl + scroll)">
+                <span class="roll-zoom__axis" aria-hidden="true">↔</span>
+                <button id="host-roll-zoom-x-out" class="btn btn--ghost" type="button" aria-label="Zoom time out">−</button>
+                <button id="host-roll-zoom-x-in" class="btn btn--ghost" type="button" aria-label="Zoom time in">+</button>
+              </div>
+              <div class="roll-zoom" role="group" aria-label="Row zoom" title="Row height (Alt + scroll)">
+                <span class="roll-zoom__axis" aria-hidden="true">↕</span>
+                <button id="host-roll-zoom-out" class="btn btn--ghost" type="button" aria-label="Zoom rows out">−</button>
+                <button id="host-roll-zoom-in" class="btn btn--ghost" type="button" aria-label="Zoom rows in">+</button>
+              </div>
+            </div>
           </div>
           <div id="host-note-tape" class="roll" aria-label="Notes"></div>
           <div class="stage-bar">
-            <div class="roll-zoom" role="group" aria-label="Row zoom">
-              <button id="host-roll-zoom-out" class="btn btn--ghost" type="button" aria-label="Zoom rows out">−</button>
-              <button id="host-roll-zoom-in" class="btn btn--ghost" type="button" aria-label="Zoom rows in">+</button>
-            </div>
             <button id="host-select-move" class="btn btn--ghost select-move" type="button" aria-pressed="false">select and move</button>
             <button id="host-note-duplicate" class="btn btn--ghost" type="button" aria-label="Duplicate the selected notes" disabled>duplicate</button>
             <button id="host-undo" class="btn btn--ghost" type="button" disabled>Undo</button>
@@ -563,17 +573,27 @@
 
       <div id="controller-notes-sheet" class="fx-sheet fx-sheet--stage" hidden>
         <div class="fx-sheet__card">
-          <div class="inst-carousel" role="group" aria-label="Instrument">
-            <button id="controller-inst-prev" class="btn btn--ghost inst-carousel__arrow" type="button" aria-label="Previous instrument"></button>
-            <div id="controller-inst-name" class="inst-carousel__name chip has-swatch" aria-live="polite"></div>
-            <button id="controller-inst-next" class="btn btn--ghost inst-carousel__arrow" type="button" aria-label="Next instrument"></button>
+          <div class="notes-top">
+            <div class="inst-carousel" role="group" aria-label="Instrument">
+              <button id="controller-inst-prev" class="btn btn--ghost inst-carousel__arrow" type="button" aria-label="Previous instrument"></button>
+              <div id="controller-inst-name" class="inst-carousel__name chip has-swatch" aria-live="polite"></div>
+              <button id="controller-inst-next" class="btn btn--ghost inst-carousel__arrow" type="button" aria-label="Next instrument"></button>
+            </div>
+            <div class="roll-zooms">
+              <div class="roll-zoom" role="group" aria-label="Time zoom" title="Time zoom (Ctrl + scroll)">
+                <span class="roll-zoom__axis" aria-hidden="true">↔</span>
+                <button id="controller-roll-zoom-x-out" class="btn btn--ghost" type="button" aria-label="Zoom time out">−</button>
+                <button id="controller-roll-zoom-x-in" class="btn btn--ghost" type="button" aria-label="Zoom time in">+</button>
+              </div>
+              <div class="roll-zoom" role="group" aria-label="Row zoom" title="Row height (Alt + scroll)">
+                <span class="roll-zoom__axis" aria-hidden="true">↕</span>
+                <button id="controller-roll-zoom-out" class="btn btn--ghost" type="button" aria-label="Zoom rows out">−</button>
+                <button id="controller-roll-zoom-in" class="btn btn--ghost" type="button" aria-label="Zoom rows in">+</button>
+              </div>
+            </div>
           </div>
           <div id="controller-note-tape" class="roll" aria-label="Notes"></div>
           <div class="stage-bar">
-            <div class="roll-zoom" role="group" aria-label="Row zoom">
-              <button id="controller-roll-zoom-out" class="btn btn--ghost" type="button" aria-label="Zoom rows out">−</button>
-              <button id="controller-roll-zoom-in" class="btn btn--ghost" type="button" aria-label="Zoom rows in">+</button>
-            </div>
             <button id="controller-select-move" class="btn btn--ghost select-move" type="button" aria-pressed="false">select and move</button>
             <button id="controller-note-duplicate" class="btn btn--ghost" type="button" aria-label="Duplicate the selected notes" disabled>duplicate</button>
             <button id="controller-undo" class="btn btn--ghost" type="button" disabled>Undo</button>

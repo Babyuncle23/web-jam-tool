@@ -19,11 +19,13 @@ function rowSize(scrollEl) {
   return px >= ROW_MIN && px <= ROW_MAX ? px : ROW_PX;
 }
 const RULER_PX = 26;
-const KEY_PX = 42;
+export const ROLL_KEY_PX = 42;
+const KEY_PX = ROLL_KEY_PX;
 const OCTAVE = 12;
-/** Dead margin after the last step on precise pointers — the overlay
- * scrollbar lands in it instead of covering step 31. */
-const RPAD_PX = 18;
+/** Dead margin after the last step — it keeps step 31's right edge and its
+ * resize grip clear of the native scrollbar; taps there write nothing. */
+export const ROLL_RPAD_PX = 10;
+const RPAD_PX = ROLL_RPAD_PX;
 
 /**
  * Notes editor: time runs left to right, pitch runs top to bottom.
@@ -83,7 +85,6 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
   scrollEl.__onZoom = onZoom || null;
   scrollEl.__onZoomY = onZoomY || null;
   bindPan(scrollEl);
-  bindVscroll(scrollEl);
 
   /* Rows, steps, zoom, instrument, owner and the scale mask make the frame.
      A recording burst changes none of them — only the strips — so patch
@@ -105,9 +106,9 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
   }
   scrollEl.__frame = frame;
 
-  /* The overlay scrollbar sits in a margin past the last step, not on top
-     of it — coarse pointers never see that scrollbar, so they skip the pad. */
-  const rpad = globalThis.matchMedia?.('(pointer: fine)')?.matches ? RPAD_PX : 0;
+  /* A slim dead margin past the last step keeps step 31's right edge — and
+     its resize grip — clear of the native scrollbar. */
+  const rpad = RPAD_PX;
   const sheet = document.createElement('div');
   sheet.className = 'roll__sheet';
   sheet.style.width = `${KEY_PX + safeSteps * stepPx + rpad}px`;
@@ -213,9 +214,6 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
 
   keys.style.height = `${rows.length * rowPx}px`;
   sheet.append(corner, ruler, keys, grid);
-  // The scrollbar overlay is a zero-size grid item at the sheet's top-right —
-  // sticky top/right pins it to the scrollport corner at any scroll offset.
-  if (scrollEl.__vscroll) sheet.append(scrollEl.__vscroll);
   scrollEl.replaceChildren(sheet);
   scrollEl.scrollLeft = previousLeft;
   if (anchorMidi != null && rowOf.has(anchorMidi)) {
@@ -224,7 +222,6 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
     scrollEl.scrollTop = previousTop;
   }
   markScrollEdges(scrollEl, 'both');
-  scrollEl.__paintVscroll?.();
   scrollEl.__onSelection?.(scrollEl.__selected);
   return { notes: notes.length, steps: safeSteps };
 }
@@ -322,9 +319,10 @@ function makeStrip(scrollEl, note, midi, row, duration, seg, { steps, stepPx, ro
         ? `${lane.label} hit, delete or drag`
         : `${midiToName(midi)}, delete, move, or drag the right edge`,
   );
-  // One-shot hits are fixed at one step; gate pads stretch like notes. The
-  // grip lives on the LAST segment — a wrapped head's right edge is the seam.
-  if ((!lane || sampleMode(lane.id) === 'gate') && seg.part !== 'head') {
+  // One-shot hits are fixed at one step; gate pads stretch like notes. Both
+  // halves of a wrapped note carry the grip — the head's right edge is the
+  // seam, and pulling it grows or sheds the tail live.
+  if (!lane || sampleMode(lane.id) === 'gate') {
     const grip = document.createElement('span');
     grip.className = 'roll__resize';
     grip.setAttribute('aria-hidden', 'true');
@@ -543,7 +541,6 @@ function bindPan(scrollEl) {
     'pointerdown',
     (event) => {
       if (event.button !== 0) return;
-      if (event.target.closest?.('.roll__vscroll')) return;
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
       if (pointers.size !== 2 || pinch) return;
       const [a, b] = [...pointers.values()];
@@ -608,7 +605,7 @@ function bindPan(scrollEl) {
 
   scrollEl.addEventListener('pointerdown', (event) => {
     if (pinch || event.button !== 0) return;
-    if (event.target.closest('.roll__note, .roll__keys, .roll__vscroll')) return;
+    if (event.target.closest('.roll__note, .roll__keys')) return;
     const grid = scrollEl.querySelector('.roll__grid');
     const local = gridPoint(grid, event);
     drag = {
@@ -731,7 +728,7 @@ function bindPan(scrollEl) {
     const steps = scrollEl.__steps || 16;
     if (!place || !grid || !midis.length) return;
     const point = gridPoint(grid, event);
-    // The dead margin past the last step holds the scrollbar — no writes.
+    // The dead margin past the last step pads the scrollbar — no writes.
     if (point.y < 0 || point.y > grid.clientHeight || point.x < 0 || point.x >= steps * stepSize(scrollEl)) return;
     const step = Math.max(0, Math.min(steps - 1, Math.floor(point.x / stepSize(scrollEl))));
     const row = Math.max(0, Math.min(midis.length - 1, Math.floor(point.y / rowSize(scrollEl))));
@@ -836,12 +833,17 @@ function bindResize(grip, strip, note, duration, steps, onResize) {
         const base = Number(item.dataset.duration) || 1;
         const next = Math.max(1, Math.min(steps - 1, base + delta));
         paintSeg(item, next);
-        // The drag just crossed the seam — grow the continuation now so the
-        // tail appears under the pointer, not a beat later at the repaint.
+        // The drag crossing the seam grows or sheds the continuation live —
+        // the tail appears under the pointer, not a beat later at the repaint,
+        // and the head's flat cut follows the wrap state in both directions.
         const room = Math.max(1, steps - (Number(item.dataset.step) || 0));
-        if (item.dataset.part !== 'tail' && next > room) {
-          const tail = item.__spawnTail?.();
-          if (tail) paintSeg(tail, next);
+        if (item.dataset.part !== 'tail') {
+          const tailLen = Math.max(0, next - room);
+          item.classList.toggle('roll__note--head', tailLen > 0);
+          if (tailLen > 0) {
+            const tail = item.__spawnTail?.();
+            if (tail) paintSeg(tail, next);
+          }
         }
       }
     };
@@ -881,8 +883,14 @@ function bindResize(grip, strip, note, duration, steps, onResize) {
           return;
         }
       }
-      // A rejected drag leaves no repaint — put the segment widths back.
-      for (const item of group) paintSeg(item, Number(item.dataset.duration) || 1);
+      // A rejected drag leaves no repaint — put the segment widths and the
+      // head's seam class back where the committed duration left them.
+      for (const item of group) {
+        paintSeg(item, Number(item.dataset.duration) || 1);
+        if (item.dataset.part !== 'tail') {
+          item.classList.toggle('roll__note--head', item.dataset.part === 'head');
+        }
+      }
       if (group.length === 1 && nextDuration !== duration) onResize?.(note.voiceId, { duration: nextDuration });
     };
     window.addEventListener('pointermove', move, { passive: false });
@@ -1162,83 +1170,4 @@ function paintSelection(scrollEl) {
 function setSelected(scrollEl, ids) {
   scrollEl.__selected = new Set(ids);
   paintSelection(scrollEl);
-}
-
-/**
- * A real scrollbar stand-in pinned to the tape's right edge. The thumb
- * keeps the native proportions and drags the scroll like a native thumb;
- * a track click page-jumps. Row zoom lives on Alt/Ctrl+Shift+wheel and
- * the ± buttons — on touch devices the pinch does the same job.
- */
-function bindVscroll(scrollEl) {
-  if (scrollEl.__vscroll) return;
-  const rail = document.createElement('div');
-  rail.className = 'roll__vscroll';
-  rail.setAttribute('aria-hidden', 'true');
-  const track = document.createElement('div');
-  track.className = 'roll__vtrack';
-  const thumb = document.createElement('div');
-  thumb.className = 'roll__vthumb';
-  rail.append(track, thumb);
-  scrollEl.__vscroll = rail;
-
-  const paint = () => {
-    const viewH = scrollEl.clientHeight;
-    const maxScroll = Math.max(0, scrollEl.scrollHeight - viewH);
-    const rows = Math.max(1, scrollEl.__midis?.length || 1);
-    const contentH = RULER_PX + rows * rowSize(scrollEl);
-    const thumbH = Math.max(18, Math.min(viewH, (viewH * viewH) / Math.max(viewH, contentH)));
-    const top = maxScroll ? (scrollEl.scrollTop / maxScroll) * (viewH - thumbH) : 0;
-    thumb.style.top = `${top}px`;
-    thumb.style.height = `${thumbH}px`;
-    track.style.height = `${viewH}px`;
-    rail.hidden = !maxScroll || viewH < 40;
-  };
-  scrollEl.__paintVscroll = paint;
-  scrollEl.addEventListener('scroll', paint, { passive: true });
-  new ResizeObserver(paint).observe(scrollEl);
-  paint();
-
-  /** Track click page-jumps like a native scrollbar's. */
-  track.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const rect = scrollEl.getBoundingClientRect();
-    const viewH = scrollEl.clientHeight;
-    const frac = (event.clientY - rect.top) / Math.max(1, viewH);
-    scrollEl.scrollTop = frac * (scrollEl.scrollHeight - viewH);
-  });
-
-  thumb.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const rect = thumb.getBoundingClientRect();
-    const rollRect = scrollEl.getBoundingClientRect();
-    const viewH = scrollEl.clientHeight;
-    const maxScroll = Math.max(1, scrollEl.scrollHeight - viewH);
-    const thumbH = rect.height;
-    const grab = event.clientY - rect.top;
-    try {
-      thumb.setPointerCapture(event.pointerId);
-    } catch {
-      // The drag still listens on the window.
-    }
-    const move = (ev) => {
-      if (ev.pointerId !== event.pointerId) return;
-      ev.preventDefault();
-      const frac = (ev.clientY - rollRect.top - grab) / Math.max(1, viewH - thumbH);
-      scrollEl.scrollTop = Math.max(0, Math.min(maxScroll, frac * maxScroll));
-    };
-    const up = (ev) => {
-      if (ev.pointerId !== event.pointerId) return;
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', up);
-    };
-    window.addEventListener('pointermove', move, { passive: false });
-    window.addEventListener('pointerup', up);
-    window.addEventListener('pointercancel', up);
-  });
 }
