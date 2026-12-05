@@ -28,6 +28,14 @@ function fail(msg) {
   process.exitCode = 1;
 }
 
+// Back only leaves on a 700ms hold or a second tap inside the arming window —
+// the first tap just lights 'is-arming' (the delegated handler in main.js).
+async function tapBack(page, selector) {
+  await page.tap(selector);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  await page.tap(selector);
+}
+
 async function hostCode(page) {
   return page.$eval('#host-code', (el) => el.textContent);
 }
@@ -65,7 +73,7 @@ try {
 
   // --- 3. Host goes back to the start screen and opens a NEW room ---
   await host.bringToFront();
-  await host.tap('#host-screen [data-action="back"]');
+  await tapBack(host, '#host-screen [data-action="back"]');
   await host.waitForFunction(() => document.body.dataset.view === 'role', { timeout: 5000, ...POLL });
   await host.tap('#btn-role-host');
   await waitHostCode(host, 10000, code1);
@@ -74,7 +82,7 @@ try {
 
   // --- 4. Guest goes back and joins the NEW code — no reload ---
   await guest.bringToFront();
-  await guest.tap('#controller-screen [data-action="back"]');
+  await tapBack(guest, '#controller-screen [data-action="back"]');
   await guest.waitForFunction(() => document.body.dataset.view === 'role', { timeout: 5000, ...POLL });
   await guest.$eval('#join-code', (el) => (el.value = ''));
   await guest.type('#join-code', code2);
@@ -87,7 +95,7 @@ try {
 
   // --- 5. And a third round on the host, to catch re-entry regressions ---
   await host.bringToFront();
-  await host.tap('#host-screen [data-action="back"]');
+  await tapBack(host, '#host-screen [data-action="back"]');
   await host.waitForFunction(() => document.body.dataset.view === 'role', { timeout: 5000, ...POLL });
   await host.tap('#btn-role-host');
   await waitHostCode(host, 10000, code1, code2);

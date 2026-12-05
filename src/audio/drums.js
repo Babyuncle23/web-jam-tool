@@ -309,8 +309,6 @@ export class DrumMachine {
   #running = false;
   #onStep = null;
   #currentStep = -1;
-  #paintTimers = new Set();
-  #paintFrame = null;
   #sampleState = {
     mode: 'synth',
     usingSamples: false,
@@ -584,29 +582,23 @@ export class DrumMachine {
   }
 
   /**
-   * One frame per sounding step instead of a polling loop: the audio callback
-   * runs ahead of time, so the repaint waits out the lookahead and then asks
-   * for a single animation frame.
+   * One repaint per sounding step, keyed to the audio clock: Tone.Draw fires
+   * the callback on the context tick just before the hit sounds (~8 ms of
+   * anticipation), replacing the manual setTimeout + rAF hop. The #onStep
+   * guard keeps Tone.Offline exports — which never wire a step callback —
+   * away from Draw entirely.
    */
   #schedulePaint(step, time) {
     if (!this.#onStep) return;
-    const lead = (time - this.#tone.getContext().currentTime) * 1000;
-    const timer = setTimeout(() => {
-      this.#paintTimers.delete(timer);
-      if (this.#paintFrame) cancelAnimationFrame(this.#paintFrame);
-      this.#paintFrame = requestAnimationFrame(() => {
-        this.#paintFrame = null;
-        this.#onStep?.(step);
-      });
-    }, Math.max(0, lead));
-    this.#paintTimers.add(timer);
+    this.#tone.Draw.schedule(() => this.#onStep?.(step), time);
   }
 
   #cancelPaints() {
-    for (const timer of this.#paintTimers) clearTimeout(timer);
-    this.#paintTimers.clear();
-    if (this.#paintFrame) cancelAnimationFrame(this.#paintFrame);
-    this.#paintFrame = null;
+    // Draw.schedule returns no per-event handle — cancel(after) is wholesale.
+    // cancel(0), not cancel(now): now() includes lookAhead and would leave a
+    // paint already queued inside [currentTime, currentTime + lookAhead].
+    // Nothing else in the app uses Draw, so clearing all of it is safe.
+    this.#tone.Draw.cancel(0);
   }
 
   /**

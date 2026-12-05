@@ -199,9 +199,24 @@ export function scalePitchClasses(root, scale) {
   return new Set(steps.map((step) => mod12(rootPc + step)));
 }
 
+/** (root, scale) → 12-bit mask of in-scale pitch classes — built once per pair. */
+const SCALE_PC_MASKS = new Map();
+
+function scalePcMask(root, scale) {
+  const key = `${root}|${scale}`;
+  let mask = SCALE_PC_MASKS.get(key);
+  if (mask === undefined) {
+    mask = 0;
+    const rootPc = NOTE_NAMES.indexOf(root);
+    for (const step of SCALES[scale] ?? SCALES.major) mask |= 1 << mod12(rootPc + step);
+    SCALE_PC_MASKS.set(key, mask);
+  }
+  return mask;
+}
+
 export function midiInScale(midi, root, scale) {
   const pc = mod12(Math.round(Number(midi)));
-  return scalePitchClasses(root, scale).has(pc);
+  return (scalePcMask(root, scale) & (1 << pc)) !== 0;
 }
 
 /**
@@ -438,11 +453,13 @@ export function padNoteMarks(notes, instrument, { columns = 12 } = {}) {
   return marks;
 }
 
+/** resolveGesture() always emits frequencies low → high, so a pairwise scan suffices. */
 function samePitchSet(left, right) {
-  if (!left || left.length !== right.length) return false;
-  const a = [...left].sort((x, y) => x - y);
-  const b = [...right].sort((x, y) => x - y);
-  return a.every((frequency, index) => Math.abs(frequency - b[index]) < 0.5);
+  if (!left || !right || left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (Math.abs(left[index] - right[index]) >= 0.5) return false;
+  }
+  return true;
 }
 
 /** Short enough that a new chord does not sit under the previous pad tail. */
@@ -1187,6 +1204,8 @@ export class PerformanceRecorder {
   #dupSeq = 0;
   /** Gate pads still held: sampleId → [{ voiceId, onAbs, on }] — the 'up' is written on release. */
   #openHits = new Map();
+  /** Live 'on' events per sampleId — O(1) sampleHasHits without a notes() scan. */
+  #sampleCounts = new Map();
   /** Events a loop shrink cut off the grid — a regrow restores them verbatim. */
   #dropped = [];
   /** Take base → loop snapshot at its first note-on, for per-take undo. */
@@ -1211,6 +1230,11 @@ export class PerformanceRecorder {
 
   get isRecording() {
     return this.#recording;
+  }
+
+  /** True when the loop holds at least one recorded hit of this sample pad. */
+  hasSample(sample) {
+    return this.#sampleCounts.has(String(sample));
   }
 
   get length() {
@@ -1262,6 +1286,7 @@ export class PerformanceRecorder {
         return true;
       }
       this.#dropped.push(event);
+      this.#countSample(event, -1);
       return false;
     });
     if (next > previous) {
@@ -1486,8 +1511,9 @@ export class PerformanceRecorder {
   /**
    * Keep one note-on per voice per grid step (the last finger position in that
    * step wins). The event joins the loop on the next bar and repeats every bar.
+   * `gesture` is the caller's own describe() result, sparing a re-resolve.
    */
-  capture(event) {
+  capture(event, gesture) {
     if (!this.#recording) return false;
     const transport = this.#tone.getTransport();
     const ticksPerStep = (transport.PPQ || 192) / 4;
@@ -1506,7 +1532,9 @@ export class PerformanceRecorder {
       this.#takePre.set(voiceId, { events: this.exportEvents(), index: this.#closedLog.length });
     }
 
-    const heard = typeof this.#synth.describe === 'function' ? this.#synth.describe(event) : null;
+    // The caller may already hold the resolved gesture (attack/move both
+    // describe the touch) — a second describe() here would repeat the work.
+    const heard = gesture ?? (typeof this.#synth.describe === 'function' ? this.#synth.describe(event) : null);
     const degree = heard?.degree ?? event.degree;
     const pitched = { ...event, degree };
 
@@ -1530,7 +1558,7 @@ export class PerformanceRecorder {
       return closed;
     }
 
-    const chord = this.#chordDegrees(event);
+    const chord = this.#chordDegrees(event, heard);
     if (chord) {
       if (this.#line.has(voiceId)) this.#closeSingleTake(voiceId, step, pitched);
       return this.#captureChord(event, step, voiceId, chord);
@@ -1701,12 +1729,11 @@ export class PerformanceRecorder {
     return 'chord';
   }
 
-  #chordDegrees(event) {
+  #chordDegrees(event, gesture) {
     if (event.mode !== 'chords' || normalizeInstrument(event.instrument) === 'bass') return null;
-    if (typeof this.#synth.describe !== 'function') return null;
-    const gesture = this.#synth.describe(event);
-    if (!gesture || gesture.mode !== 'chords' || gesture.instrument === 'bass') return null;
-    const degrees = chordToneDegrees(gesture);
+    const heard = gesture ?? (typeof this.#synth.describe === 'function' ? this.#synth.describe(event) : null);
+    if (!heard || heard.mode !== 'chords' || heard.instrument === 'bass') return null;
+    const degrees = chordToneDegrees(heard);
     return degrees.length > 1 ? degrees : null;
   }
 
@@ -1845,6 +1872,16 @@ export class PerformanceRecorder {
     );
   }
 
+  /** Keep #sampleCounts in step with sampler 'on' events entering/leaving #events. */
+  #countSample(event, delta) {
+    if (event.type !== 'on' || event.sample == null) return;
+    if (storedInstrument(event.instrument) !== SAMPLER_INSTRUMENT) return;
+    const key = String(event.sample);
+    const next = (this.#sampleCounts.get(key) ?? 0) + delta;
+    if (next > 0) this.#sampleCounts.set(key, next);
+    else this.#sampleCounts.delete(key);
+  }
+
   /** Track an event under its voiceId — mirrors #events for O(1) voice lookups. */
   #indexEvent(event) {
     let entry = this.#byVoice.get(event.voiceId);
@@ -1904,13 +1941,18 @@ export class PerformanceRecorder {
       existing.degree = event.degree;
       existing.group = event.group;
       if (event.midi !== undefined) existing.midi = storedMidi(event.midi);
-      if (event.sample !== undefined) existing.sample = event.sample;
+      if (event.sample !== undefined && event.sample !== existing.sample) {
+        this.#countSample(existing, -1);
+        existing.sample = event.sample;
+        this.#countSample(existing, 1);
+      }
       if (event.frac !== undefined) existing.frac = event.frac;
       return;
     }
     this.#byKey.set(key, event);
     this.#indexEvent(event);
     this.#events.push(event);
+    this.#countSample(event, 1);
     const bucket = this.#byStep.get(event.step);
     if (bucket) bucket.push(event);
     else this.#byStep.set(event.step, [event]);
@@ -2106,6 +2148,7 @@ export class PerformanceRecorder {
     this.#byStep.clear();
     this.#byVoice.clear();
     this.#notesCache = null;
+    this.#sampleCounts.clear();
     this.#attackStep.clear();
     this.#chordTakes.clear();
     this.#chordGen.clear();
@@ -2262,6 +2305,7 @@ export class PerformanceRecorder {
     for (const event of removed) {
       this.#byKey.delete(`${event.voiceId}:${event.step}:${event.type}`);
       this.#unindexEvent(event);
+      this.#countSample(event, -1);
     }
     this.#attackStep.delete(voiceId);
     this.#syncTick();
@@ -2282,7 +2326,11 @@ export class PerformanceRecorder {
     if (x != null) target.x = Number(x);
     if (degree !== undefined) target.degree = storedDegree(degree);
     if (midi !== undefined) target.midi = storedMidi(midi);
-    if (sample !== undefined) target.sample = String(sample);
+    if (sample !== undefined && String(sample) !== target.sample) {
+      this.#countSample(target, -1);
+      target.sample = String(sample);
+      this.#countSample(target, 1);
+    }
     if (!Number.isFinite(Number(durationArg))) return true;
     const duration = Math.max(1, Math.min(this.#loopSteps - 1, Math.round(Number(durationArg))));
     const end = (start + duration) % this.#loopSteps;
@@ -2317,6 +2365,7 @@ export class PerformanceRecorder {
       for (const event of removed) {
         this.#byKey.delete(`${event.voiceId}:${event.step}:${event.type}`);
         this.#unindexEvent(event);
+        this.#countSample(event, -1);
       }
       const still = Boolean(entry?.ons.length);
       if (!still) {
@@ -2347,6 +2396,7 @@ export class PerformanceRecorder {
     for (const event of removed) {
       this.#byKey.delete(`${event.voiceId}:${event.step}:${event.type}`);
       this.#unindexEvent(event);
+      this.#countSample(event, -1);
     }
     this.#attackStep.delete(voiceId);
     this.#syncTick();
@@ -2393,6 +2443,7 @@ export class PerformanceRecorder {
     this.#byStep.clear();
     this.#byVoice.clear();
     this.#notesCache = null;
+    this.#sampleCounts.clear();
     this.#takes.clear();
     this.#attackStep.clear();
     this.#chordTakes.clear();

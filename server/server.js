@@ -41,7 +41,12 @@ for (const file of ['index.html', 'style.css', 'manifest.json', 'sw.js']) {
 app.get('/', (_req, res) => res.sendFile(path.join(ROOT, 'index.html')));
 
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: process.env.CLIENT_ORIGIN || true } });
+// Compression per websocket frame costs more CPU than it saves on these tiny
+// real-time payloads — keep it for HTTP (express compression above) only.
+const io = new Server(server, {
+  cors: { origin: process.env.CLIENT_ORIGIN || true },
+  perMessageDeflate: false,
+});
 
 // Hard capacity gate: refuse the handshake before the socket joins the
 // namespace map, so io.of('/').sockets.size is the true number of players.
@@ -68,6 +73,66 @@ function createCode() {
 
 function room(code) {
   return `jam:${code}`;
+}
+
+/** controller:control payload keys that are safe to send volatile — continuous
+   drag values where the newest write makes any dropped one irrelevant. */
+const CONTINUOUS_CONTROL_KEYS = new Set([
+  'masterFx',
+  'effect',
+  'level',
+  'octave',
+  'drumPitch',
+  'sampleTune',
+]);
+
+/** Newest packet per slot that hit a busy transport — on 'drain' the newest
+   goes out reliably, so the last frame of a gesture is never left stale. */
+const volatileTails = new Map();
+
+/** Slot granularity for tail coalescing: sender + payload field shape, so two
+   guests and two different sliders keep independent tails. */
+function tailSlot(payload) {
+  const parts = [];
+  for (const [field, value] of Object.entries(payload)) {
+    if (field === 'peerId' || field === 'name' || field === 'serverTime' || field === 'clientTime') continue;
+    const inner =
+      value && typeof value === 'object'
+        ? `${value.instrument ?? Object.keys(value).sort().join(',')}${value.id ? `:${value.id}` : ''}`
+        : '';
+    parts.push(inner ? `${field}(${inner})` : field);
+  }
+  return parts.sort().join('|');
+}
+
+/**
+ * Volatile relay with a reliable tail. A live packet goes out while the
+ * target's transport is writable; while the conn is busy only the newest
+ * payload per slot is kept and delivered on 'drain'. Same drop profile as
+ * io.volatile under load — but a drag's final frame always lands (engine.io
+ * discards volatile packets outright whenever transport.writable is false,
+ * which left the host with a stale value after the finger stopped moving).
+ */
+function emitVolatile(socketId, event, payload, senderId = '') {
+  const conn = io.of('/').sockets.get(socketId)?.client?.conn;
+  if (!conn || conn.readyState !== 'open') return;
+  if (conn.transport?.writable !== false) {
+    io.to(socketId).emit(event, payload);
+    return;
+  }
+  const slot = `${socketId}:${event}:${senderId}:${tailSlot(payload)}`;
+  let tail = volatileTails.get(slot);
+  if (!tail) {
+    tail = { armed: false, payload: null, target: socketId, sender: senderId };
+    volatileTails.set(slot, tail);
+  }
+  tail.payload = payload;
+  if (tail.armed) return;
+  tail.armed = true;
+  conn.transport.once('drain', () => {
+    tail.armed = false;
+    if (volatileTails.delete(slot)) io.to(socketId).emit(event, tail.payload);
+  });
 }
 
 io.on('connection', (socket) => {
@@ -114,12 +179,15 @@ io.on('connection', (socket) => {
     if (!code || socket.data.role !== 'controller') return;
     const session = sessions.get(code);
     if (!session) return;
-    io.to(session.hostId).emit('controller:touch', {
+    const outgoing = {
       ...payload,
       peerId: socket.id,
       name: socket.data.name,
       serverTime: Date.now(),
-    });
+    };
+    // Only 'move' is loss-tolerant — a dropped down/up would desync a take.
+    if (payload?.type === 'move') emitVolatile(session.hostId, 'controller:touch', outgoing, socket.id);
+    else io.to(session.hostId).emit('controller:touch', outgoing);
   });
 
   socket.on('controller:control', (payload) => {
@@ -127,20 +195,41 @@ io.on('connection', (socket) => {
     if (!code || socket.data.role !== 'controller') return;
     const session = sessions.get(code);
     if (!session) return;
-    io.to(session.hostId).emit('controller:control', {
+    // Volatile only when EVERY key is a continuous drag value — discrete
+    // controls (notes, undo, syncRequest, ...) must never be dropped.
+    const keys = payload && typeof payload === 'object' ? Object.keys(payload) : [];
+    const volatile = keys.length > 0 && keys.every((key) => CONTINUOUS_CONTROL_KEYS.has(key));
+    const outgoing = {
       ...payload,
       peerId: socket.id,
       name: socket.data.name,
-    });
+    };
+    if (volatile) emitVolatile(session.hostId, 'controller:control', outgoing, socket.id);
+    else io.to(session.hostId).emit('controller:control', outgoing);
   });
 
   socket.on('host:pulse', (payload) => {
     const code = socket.data.code;
     if (!code || socket.data.role !== 'host') return;
-    socket.volatile.to(room(code)).emit('host:pulse', {
-      step: Number(payload?.step) || 0,
-      running: Boolean(payload?.running),
-    });
+    const tick = { step: Number(payload?.step) || 0, running: Boolean(payload?.running) };
+    const bpm = Number(payload?.bpm);
+    if (Number.isFinite(bpm)) tick.bpm = bpm;
+    // Live ticks may be dropped; boundary ticks (start/stop/bpm change/join)
+    // are flagged reliable by the host and must ride the ordered channel.
+    // Guests also read the flag: a reliable tick always snaps the playhead,
+    // even when it lands one step behind local extrapolation.
+    const reliable = payload?.reliable === true;
+    if (reliable) {
+      tick.reliable = true;
+      socket.to(room(code)).emit('host:pulse', tick);
+      return;
+    }
+    const name = room(code);
+    for (const member of io.of('/').sockets.values()) {
+      if (member.id !== socket.id && member.rooms.has(name)) {
+        emitVolatile(member.id, 'host:pulse', tick, socket.id);
+      }
+    }
   });
 
   socket.on('host:state', (payload) => {
@@ -150,6 +239,9 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
+    for (const [key, tail] of volatileTails) {
+      if (tail.target === socket.id || tail.sender === socket.id) volatileTails.delete(key);
+    }
     const { code, role } = socket.data;
     if (!code) return;
     const session = sessions.get(code);

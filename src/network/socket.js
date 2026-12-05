@@ -58,6 +58,53 @@ function controlSlotKey(control) {
   return keys.join('|');
 }
 
+function isPatchObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Merge a live patch into the accumulated snapshot state. Plain objects merge
+ * recursively so a minimal patch ({ masterFx: { cutoff } }) cannot wipe
+ * sibling keys; arrays and scalars replace whole.
+ */
+function mergeSharedPatch(base, patch) {
+  const out = { ...base };
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === 'loopNotes' && isPatchObject(value)) {
+      out.loopNotes = mergeLoopNotes(base?.loopNotes, value);
+    } else {
+      out[key] =
+        isPatchObject(value) && isPatchObject(base?.[key]) ? mergeSharedPatch(base[key], value) : value;
+    }
+  }
+  return out;
+}
+
+/**
+ * #shared.loopNotes always keeps the FULL players map — broadcastSnapshot()
+ * serves it to late joiners. A partial push only contributes its changed
+ * players; the transient routing fields (partial/prevV/addedFor) never enter
+ * #shared.
+ */
+function mergeLoopNotes(base, patch) {
+  if (patch.partial) {
+    const players = { ...(isPatchObject(base?.players) ? base.players : {}) };
+    for (const [peerId, entry] of Object.entries(patch.players ?? {})) {
+      if (entry == null) delete players[peerId];
+      else players[peerId] = entry;
+    }
+    return {
+      ...(isPatchObject(base) ? base : {}),
+      v: patch.v,
+      noteSteps: patch.noteSteps,
+      canUndoAll: patch.canUndoAll,
+      players,
+    };
+  }
+  const { v, noteSteps, canUndoAll, players } = patch;
+  return { v, noteSteps, canUndoAll, players };
+}
+
 /** True when a connect_error came from the server's capacity gate. */
 export function isServerFullError(error) {
   const text = `${error?.message ?? ''} ${error?.data?.message ?? ''}`.toLowerCase();
@@ -291,20 +338,36 @@ export class JamSocket {
     for (const control of batch) this.#socket?.volatile.emit(EVENTS.control, control);
   }
 
-  /** One transport step for the guest playhead. Live steps are volatile; a stop is reliable. */
-  pulse(step, { reliable = false, running = true } = {}) {
+  /**
+   * One transport step for the guest playhead. Live ticks fly volatile and may
+   * be dropped under load; a boundary tick (start/stop/bpm change/join) is
+   * flagged `reliable` so the server relays it on the ordered channel too —
+   * the volatile flag alone only covers the client→server leg.
+   */
+  pulse(step, { reliable = false, running = true, bpm } = {}) {
+    if (!this.#socket) return;
     const payload = { step, running: Boolean(running) };
-    if (reliable) this.#socket?.emit(EVENTS.pulse, payload);
-    else this.#socket?.volatile.emit(EVENTS.pulse, payload);
+    if (Number.isFinite(bpm)) payload.bpm = bpm;
+    if (reliable) {
+      payload.reliable = true;
+      this.#socket.emit(EVENTS.pulse, payload);
+    } else {
+      this.#socket.volatile.emit(EVENTS.pulse, payload);
+    }
   }
 
   get sharedState() {
     return { ...this.#shared };
   }
 
-  /** Host → room. Emits just the patch; guests merge fields, so a guest always sees the latest key and readiness. */
+  /**
+   * Host → room. Emits just the patch; guests merge fields, so a guest always
+   * sees the latest key and readiness. Nested objects merge into #shared so
+   * live patches may stay minimal ({ masterFx: { cutoff } }) while
+   * broadcastSnapshot() still serves the full accumulated state.
+   */
   broadcastState(state) {
-    this.#shared = { ...this.#shared, ...state };
+    this.#shared = mergeSharedPatch(this.#shared, state);
     this.#socket?.emit(EVENTS.hostState, state);
   }
 

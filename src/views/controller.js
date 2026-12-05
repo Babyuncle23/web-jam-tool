@@ -18,18 +18,6 @@ import { createSampleGrid } from '../ui/sample-grid.js';
 import { pressable, setControlEnabled, bindHoldTap } from '../ui/quiet-touch.js';
 import { markPageEdges, markScrollEdges } from '../ui/scroll-edges.js';
 
-/** Two-level compare for `{ instrument: { fxId: level } }` state patches. */
-function sameFxMap(a, b) {
-  for (const key of new Set([...Object.keys(a || {}), ...Object.keys(b || {})])) {
-    const inner = a?.[key] ?? {};
-    const other = b?.[key] ?? {};
-    for (const id of new Set([...Object.keys(inner), ...Object.keys(other)])) {
-      if (inner[id] !== other[id]) return false;
-    }
-  }
-  return true;
-}
-
 export async function createControllerView({ code, name } = {}) {
   const el = {
     pad: document.getElementById('pad'),
@@ -239,6 +227,8 @@ export async function createControllerView({ code, name } = {}) {
 
   function syncPadPaused() {
     renderer.setPaused(padCovered());
+    // Sheet flips change whether interpolated 16ths have anything to paint.
+    scheduleGuestTick();
   }
 
   /** Section headers always read out the current value when collapsed. */
@@ -713,10 +703,16 @@ export async function createControllerView({ code, name } = {}) {
     }
     if (d.grid && typeof d.grid === 'object') {
       for (const { id } of TRACKS) {
-        const row = Array.isArray(d.grid[id]) ? d.grid[id] : [];
+        const raw = d.grid[id];
+        // gridFmt 'str' rows are '0'/'1'/'3' chars; older hosts send objects.
+        const isStr = typeof raw === 'string';
+        const row = isStr ? raw : Array.isArray(raw) ? raw : [];
         const target = state.drums.grid[id] || (state.drums.grid[id] = []);
         for (let i = 0; i < row.length; i += 1) {
-          const next = { on: Boolean(row[i]?.on), division: row[i]?.division === 3 ? 3 : 1 };
+          const cell = row[i];
+          const next = isStr
+            ? { on: cell !== '0', division: cell === '3' ? 3 : 1 }
+            : { on: Boolean(cell?.on), division: cell?.division === 3 ? 3 : 1 };
           const prev = target[i];
           if (prev && prev.on === next.on && (prev.division || 1) === next.division) continue;
           target[i] = next;
@@ -881,6 +877,10 @@ export async function createControllerView({ code, name } = {}) {
   socket.on('disconnect', () => setStatus('connection lost', 'error'));
   socket.on(EVENTS.sessionClosed, () => setStatus('host closed the session', 'error'));
   let guestStep = null;
+  let guestTickTimer = 0;
+  /** Tempo for the local 16th extrapolation — pulse.bpm, else the snapshot's. */
+  let guestTickBpm = 96;
+
   function paintGuestBeats(step) {
     const beat = step == null || step < 0 ? -1 : Math.floor((Math.floor(step) % 16) / 4);
     const dots = el.beatDots?.children;
@@ -942,8 +942,16 @@ export async function createControllerView({ code, name } = {}) {
     paintGuestTransport();
   }
 
-  socket.on(EVENTS.pulse, ({ step, running }) => {
-    if (!(step >= 0)) return;
+  /** The wire pulse now ticks only every 4th step — between pulses the guest
+     extrapolates 16ths locally, but only while a sheet, the sampler grid, or
+     recorded marks give them something visible to animate. */
+  function pulseVisualsNeeded() {
+    return !el.notesSheet.hidden || !el.drumsSheet.hidden || state.padMode === 'sampler' || state.marks.length > 0;
+  }
+
+  /** The paint work of one tick — wire pulses and local interpolation both
+     run through here so the two paths look identical. */
+  function applyPulseStep(step, running) {
     paintGuestBar(step);
     if (typeof running === 'boolean') syncGuestTransport(running);
     syncGuestPulse(Boolean(running), step);
@@ -968,6 +976,32 @@ export async function createControllerView({ code, name } = {}) {
     if (!el.drumsSheet.hidden) drumGrid.setLit(step % Math.max(1, state.drums.steps));
     if (el.notesSheet.hidden || !(state.noteSteps > 0)) return;
     setRollPlayhead(el.noteTape, step % state.noteSteps);
+  }
+
+  function scheduleGuestTick() {
+    clearTimeout(guestTickTimer);
+    guestTickTimer = 0;
+    if (!state.transportRunning || guestStep == null || !pulseVisualsNeeded()) return;
+    const stepMs = 60000 / Math.min(200, Math.max(40, guestTickBpm)) / 4;
+    guestTickTimer = setTimeout(() => {
+      guestTickTimer = 0;
+      if (guestStep == null || !state.transportRunning) return;
+      applyPulseStep(guestStep + 1, true);
+      scheduleGuestTick();
+    }, stepMs);
+  }
+
+  socket.on(EVENTS.pulse, ({ step, running, bpm, reliable }) => {
+    if (!(step >= 0)) return;
+    // pulse.bpm times the local extrapolation — snapshots still own state.bpm.
+    guestTickBpm = Math.min(200, Math.max(40, Number.isFinite(Number(bpm)) ? Number(bpm) : Number(state.bpm) || 96));
+    // A live tick one step behind the local extrapolation is just jitter —
+    // repainting it would yank the playhead backward. Boundary ticks and
+    // real drift (>=2 steps) always snap to the wire value.
+    const stale = guestStep != null && step - guestStep === -1;
+    if (!stale || reliable) applyPulseStep(step, running);
+    else if (typeof running === 'boolean') syncGuestTransport(running);
+    scheduleGuestTick();
   });
   const GUEST_DIVISIONS = new Set(REPEAT_ORDER);
   /** The master slider under a finger (element), so host echoes don't fight it. */
@@ -1146,6 +1180,8 @@ export async function createControllerView({ code, name } = {}) {
     if (state.padMode === 'sampler') state.samplerEdit = '';
     state.padMode = mode;
     syncChrome();
+    // Sampler lanes are one of the cases interpolated ticks still paint.
+    scheduleGuestTick();
   }
 
   /** The pencil alone is enough — the merged tune/erase layer can read as
@@ -1222,6 +1258,16 @@ export async function createControllerView({ code, name } = {}) {
 
   /** Last loopNotes version seen — identical echoes skip the note rebuild. */
   let hostLoopVersion = -1;
+  /** playerId → loop entry — partial packs merge into it, full packs replace. */
+  const loopPlayers = new Map();
+  /** Set after a prevV gap until the full snapshot answering it lands. */
+  let loopSyncPending = false;
+
+  function requestLoopSync() {
+    if (loopSyncPending) return;
+    loopSyncPending = true;
+    socket.sendControl({ syncRequest: true });
+  }
 
   socket.on(EVENTS.hostState, (payload) => {
     const previousRoot = state.root;
@@ -1258,8 +1304,21 @@ export async function createControllerView({ code, name } = {}) {
     if (payload?.effects && typeof payload.effects === 'object') {
       // Harmony patches echo every ~90 ms while the host drags — the sheet
       // sliders only repaint on a real change so a local drag is not cut.
-      const changed = !sameFxMap(payload.effects, state.effects);
-      state.effects = payload.effects;
+      // Merge strictly the keys the patch carried: a partial patch must not
+      // read as wiping the instruments it omitted.
+      let changed = false;
+      for (const inst in payload.effects) {
+        const patch = payload.effects[inst];
+        if (!patch || typeof patch !== 'object') continue;
+        let target = state.effects[inst];
+        if (!target) target = state.effects[inst] = {};
+        for (const id in patch) {
+          if (target[id] !== patch[id]) {
+            target[id] = patch[id];
+            changed = true;
+          }
+        }
+      }
       if (changed && !el.fxSheet.hidden) renderGuestSliders();
     }
     if (payload?.levels && typeof payload.levels === 'object') {
@@ -1309,7 +1368,29 @@ export async function createControllerView({ code, name } = {}) {
         if (guestStep != null) paintGuestBar(guestStep);
       }
       const players = pack.players && typeof pack.players === 'object' ? pack.players : {};
-      const mine = players[state.peerId];
+      const version = Number(pack.v);
+      const seenVersion = hostLoopVersion;
+      // Partial packs chain on prevV and merge only the players they carry.
+      // A gap means a frame was missed: keep the old map and ask the host
+      // for a full snapshot rather than painting a half-merged state.
+      let applied = true;
+      if (pack.partial && Number.isFinite(version)) {
+        if (pack.prevV === hostLoopVersion) {
+          for (const [owner, entry] of Object.entries(players)) {
+            if (entry == null) loopPlayers.delete(owner);
+            else loopPlayers.set(owner, entry);
+          }
+        } else {
+          applied = false;
+          requestLoopSync();
+        }
+      } else if (!pack.partial) {
+        loopPlayers.clear();
+        for (const [owner, entry] of Object.entries(players)) loopPlayers.set(owner, entry);
+        loopSyncPending = false;
+      }
+      if (Number.isFinite(version) && applied) hostLoopVersion = version;
+      const mine = loopPlayers.get(state.peerId);
       state.canUndo = Boolean(mine?.canUndo);
       state.canUndoAll = Boolean(pack.canUndoAll);
       state.canRedo = Boolean(mine?.canRedo);
@@ -1326,18 +1407,16 @@ export async function createControllerView({ code, name } = {}) {
       // identical echo (a snapshot after another guest joined) skips the
       // note rebuild and the pad/roll repaints entirely. Hosts without `v`
       // fall through to the old always-rebuild behaviour.
-      const version = Number(pack.v);
-      if (!Number.isFinite(version) || version !== hostLoopVersion) {
-        if (Number.isFinite(version)) hostLoopVersion = version;
+      if (applied && (!Number.isFinite(version) || version !== seenVersion)) {
         const marks = [];
-        for (const [owner, entry] of Object.entries(players)) {
+        for (const [owner, entry] of loopPlayers) {
           for (const note of entry?.notes || []) marks.push({ ...note, owner });
         }
         state.marks = marks;
         syncPadMarks();
         samplerUi.refreshErase();
         if (!el.notesSheet.hidden) {
-          if (Object.values(players).some((entry) => entry?.recording)) queueGuestNotes();
+          if ([...loopPlayers.values()].some((entry) => entry?.recording)) queueGuestNotes();
           else paintGuestNotes();
         }
         // A duplicate lights its fresh copies once they land — the strips
@@ -1774,6 +1853,7 @@ export async function createControllerView({ code, name } = {}) {
       samplerUi.destroy();
       renderer.destroy();
       clearTimeout(guestNotesTimer);
+      clearTimeout(guestTickTimer);
       el.screen.removeEventListener('click', onChipClick);
       document.removeEventListener('gesturestart', preventGesture);
       socket.disconnect();

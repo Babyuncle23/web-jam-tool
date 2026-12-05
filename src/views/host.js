@@ -315,6 +315,9 @@ export async function createHostView({ lite } = {}) {
   }
 
   function publishHarmony() {
+    // Land any coalesced slider patch first — the full snapshot below is the
+    // newer word, so the wire order must not let a stale pending patch win.
+    flushPatch();
     socket.broadcastState({
       lite: Boolean(lite),
       root: state.root,
@@ -489,6 +492,7 @@ export async function createHostView({ lite } = {}) {
   function restoreTargets(targets) {
     if (!audio) return;
     for (const { playerId, events } of targets || []) {
+      markLoopDirty(playerId);
       const recorder = recorderFor(playerId);
       if (!recorder) continue;
       // An undo landing inside an open take does not end it: the take keeps
@@ -523,6 +527,7 @@ export async function createHostView({ lite } = {}) {
     if (!entry || !audio) return false;
     dropEntry(globalPast, entry);
     pushFuture(editorId, snapshotOf(entry.targets.map((item) => item.playerId)));
+    markLoopDirty(editorId);
     restoreTargets(entry.targets);
     refreshLoops();
     flushLoopPush();
@@ -536,6 +541,7 @@ export async function createHostView({ lite } = {}) {
     // Whoever pressed 'undo all' gets the redo — a stray press is theirs to
     // take back, not the original author's.
     pushFuture(editorId, snapshotOf(entry.targets.map((item) => item.playerId)));
+    markLoopDirty(editorId, entry.editorId);
     restoreTargets(entry.targets);
     refreshLoops();
     flushLoopPush();
@@ -553,6 +559,7 @@ export async function createHostView({ lite } = {}) {
     }
     pushCapped(own, back);
     pushCapped(globalPast, back, 120);
+    markLoopDirty(editorId, entry.editorId);
     restoreTargets(entry.targets);
     refreshLoops();
     flushLoopPush();
@@ -627,13 +634,15 @@ export async function createHostView({ lite } = {}) {
       preset: state.drumPreset,
       repeat: state.drumRepeat,
       pitch: state.drumPitch,
+      // '0' off, '1' on, '3' triplet — one char per cell instead of an object.
+      gridFmt: 'str',
       grid: Object.fromEntries(
         TRACKS.map(({ id }) => [
           id,
-          (state.grid[id] || []).slice(0, state.drumSteps).map((slot) => ({
-            on: Boolean(slot?.on),
-            division: slot?.division === 3 ? 3 : 1,
-          })),
+          (state.grid[id] || [])
+            .slice(0, state.drumSteps)
+            .map((slot) => (!slot?.on ? '0' : slot.division === 3 ? '3' : '1'))
+            .join(''),
         ]),
       ),
     };
@@ -877,11 +886,24 @@ export async function createHostView({ lite } = {}) {
     return absolute % Math.max(1, state.noteSteps);
   }
 
+  /** Authoritative pulse for boundaries guests can't guess (start/stop/bpm/join). */
+  function pulseNow(reliable = false) {
+    if (!state.peers.size) return;
+    const at = transportAbsoluteStep();
+    if (at < 0) return;
+    socket.pulse(at, { reliable, running: Boolean(audio?.engine.transportRunning), bpm: state.bpm });
+  }
+
   function paintNotePlayhead(drumStep) {
     const absolute = drumStep < 0 ? -1 : transportAbsoluteStep();
     const local = absolute < 0 || !state.noteSteps ? -1 : absolute % state.noteSteps;
     if (!el.notesSheet.hidden) setRollPlayhead(el.noteTape, local);
-    if (state.peers.size && absolute >= 0) socket.pulse(absolute, { running: audio.engine.transportRunning });
+    // Live ticks ride once per quarter note (2 Hz at 120 bpm); guests
+    // interpolate the 16ths in between. Reliable boundary ticks go through
+    // pulseNow so a dropped volatile frame can't hold a stale step.
+    if (state.peers.size && absolute >= 0 && absolute % 4 === 0) {
+      socket.pulse(absolute, { running: audio.engine.transportRunning, bpm: state.bpm });
+    }
   }
 
   function ensureDrumRows(length) {
@@ -987,7 +1009,7 @@ export async function createHostView({ lite } = {}) {
         name.textContent = `${specName} · ${input.value}%`;
         state.effects.drums[spec.id] = value;
         audio?.drumsFx.setEffect(spec.id, value);
-        publishHarmony();
+        queuePatch({ effects: { drums: { [spec.id]: value } } });
       });
       row.append(name, input);
       box.append(row);
@@ -1120,7 +1142,7 @@ export async function createHostView({ lite } = {}) {
         (value) => {
           state.masterFx[key] = value / 100;
           applyMasterFx();
-          publishHarmony();
+          queuePatch({ masterFx: { [key]: value / 100 } });
         },
       );
     }
@@ -1190,14 +1212,39 @@ export async function createHostView({ lite } = {}) {
     return `${fxZone(point).label} · ${fxFilter(point).label}`;
   }
 
-  /** Harmless echo throttle: audio applies instantly, guests can lag a frame or two. */
-  let harmonyPushTimer = 0;
-  function queueHarmony() {
-    if (harmonyPushTimer) return;
-    harmonyPushTimer = setTimeout(() => {
-      harmonyPushTimer = 0;
-      publishHarmony();
-    }, 90);
+  /**
+   * Outgoing state patches coalesce ~85 ms: a slider drag otherwise emits a
+   * full publishHarmony-sized frame per input event. Nested keys merge two
+   * levels (effects/levels/octaves/masterFx/sampler.params), so two different
+   * sliders inside one window can't overwrite each other's pending value.
+   */
+  const PATCH_DEEP_KEYS = new Set(['effects', 'levels', 'octaves', 'masterFx', 'sampler']);
+  let patchPending = null;
+  let patchTimer = 0;
+
+  function mergePendingPatch(base, patch) {
+    const out = { ...base };
+    for (const [key, value] of Object.entries(patch)) {
+      const prev = out[key];
+      const deep = PATCH_DEEP_KEYS.has(key) && prev && value && typeof prev === 'object' && typeof value === 'object';
+      out[key] = deep ? { ...prev, ...value } : value;
+    }
+    return out;
+  }
+
+  function flushPatch() {
+    if (patchTimer) {
+      clearTimeout(patchTimer);
+      patchTimer = 0;
+    }
+    const out = patchPending;
+    patchPending = null;
+    if (out) socket.broadcastState(out);
+  }
+
+  function queuePatch(patch) {
+    patchPending = patchPending ? mergePendingPatch(patchPending, patch) : patch;
+    if (!patchTimer) patchTimer = setTimeout(flushPatch, 85);
   }
 
   /** One finger on the FX pad: X = stutter division (held), Y = master cutoff. */
@@ -1229,7 +1276,7 @@ export async function createHostView({ lite } = {}) {
         if (filterHolder === 'host') filterHolder = null;
       }
       setLabel('—');
-      queueHarmony();
+      queuePatch({ masterFx: { cutoff: state.masterFx.cutoff, hipass: state.masterFx.hipass, hold: state.masterFx.hold } });
       return;
     }
     const { division } = fxZone(point);
@@ -1261,7 +1308,7 @@ export async function createHostView({ lite } = {}) {
         setLabel(fxCaption(point));
         audio?.engine.masterFx?.setCutoff(cutoff);
         audio?.engine.masterFx?.setHipass(hipass);
-        queueHarmony();
+        queuePatch({ masterFx: { division, hold: true, cutoff, hipass } });
         return;
       }
     } else if (wasHeld || (masterHolder === 'host' && state.masterFx.hold)) {
@@ -1269,12 +1316,12 @@ export async function createHostView({ lite } = {}) {
       masterHolder = null;
       state.masterFx.hold = false;
       audio?.engine.masterFx?.setHold(false);
-      queueHarmony();
+      queuePatch({ masterFx: { hold: false } });
     }
     audio?.engine.masterFx?.setCutoff(cutoff);
     audio?.engine.masterFx?.setHipass(hipass);
     setLabel(fxCaption(point));
-    queueHarmony();
+    queuePatch({ masterFx: { cutoff, hipass } });
   }
 
   function fxPadDown(point) {
@@ -1314,8 +1361,12 @@ export async function createHostView({ lite } = {}) {
     if (leaving === 'sampler') state.samplerEdit = '';
     state.padMode = mode;
     // Lazy pads: opening the sampler lane pulls the buffers so the first
-    // tap sounds instead of waiting out a fetch.
-    if (mode === 'sampler') audio?.sampler.ensureLoaded();
+    // tap sounds instead of waiting out a fetch. The ✕ marks also refresh on
+    // entry — refreshLoops() skips them while the sampler layer is hidden.
+    if (mode === 'sampler') {
+      audio?.sampler.ensureLoaded();
+      samplerUi.refreshErase();
+    }
     syncModeChrome();
   }
 
@@ -1377,7 +1428,10 @@ export async function createHostView({ lite } = {}) {
     // so the holder can only be another peer whose finger is still down.
     audio.sampler.trigger(sampleId, { id: `smp:${peerId}:${liveHitSeq++}`, ...sampleLoopClock() });
     const wrote = record && recorderFor(peerId)?.captureHit(sampleId);
-    if (wrote) refreshLoops(true);
+    if (wrote) {
+      markLoopDirty(peerId);
+      refreshLoops(true);
+    }
     return true;
   }
 
@@ -1397,7 +1451,7 @@ export async function createHostView({ lite } = {}) {
     samplerUi.setSoloRemote(soloHolders.has('host') ? false : soloHolders.size > 0);
     if ((soloHolders.size > 0) !== was) {
       applyMix();
-      queueHarmony();
+      queuePatch({ sampler: { solo: soloHolders.size > 0 } });
     }
   }
 
@@ -1411,7 +1465,7 @@ export async function createHostView({ lite } = {}) {
       const cur = audio.sampler.paramsOf(id);
       if (cur && state.sampleParams[id]) state.sampleParams[id].stretch = cur.stretch;
       samplerUi.updateParam(id);
-      queueHarmony();
+      queuePatch({ sampler: { params: { [id]: { ...state.sampleParams[id] } } } });
     }
   }
 
@@ -1437,17 +1491,14 @@ export async function createHostView({ lite } = {}) {
     // 'end' auditions the retuned pad; slider commits arrive as 'set' and
     // stay silent — playback is triggered by the pad/name tap, not the knobs.
     if (phase === 'end') fireSample(peerId, sampleId, { record: false });
-    queueHarmony();
+    queuePatch({ sampler: { params: { [sampleId]: { ...params } } } });
   }
 
   /** Any player's loop carries hits of this sample — gates the pad's ✕. */
   function sampleHasHits(sampleId) {
     if (!audio) return false;
     for (const recorder of audio.loops.values()) {
-      const has = recorder
-        .notes()
-        .some((note) => storedInstrument(note.instrument) === SAMPLER_INSTRUMENT && note.sample === sampleId);
-      if (has) return true;
+      if (recorder.hasSample(sampleId)) return true;
     }
     return false;
   }
@@ -1460,14 +1511,12 @@ export async function createHostView({ lite } = {}) {
     if (!audio || !SAMPLE_BANK.some((sample) => sample.id === sampleId)) return;
     const owners = [];
     for (const [playerId, recorder] of audio.loops) {
-      const has = recorder.notes().some(
-        (note) => storedInstrument(note.instrument) === SAMPLER_INSTRUMENT && note.sample === sampleId,
-      );
-      if (has) owners.push(playerId);
+      if (recorder.hasSample(sampleId)) owners.push(playerId);
     }
     if (!owners.length) return;
     rememberEdit(peerId, owners);
     for (const ownerId of owners) audio.loops.get(ownerId)?.clearSample(sampleId);
+    markLoopDirty(...owners);
     refreshLoops();
     flushLoopPush();
     log(`${sampleLabel(sampleId)} hits cleared`, 'loop');
@@ -1665,6 +1714,7 @@ export async function createHostView({ lite } = {}) {
     );
     for (const id of ids) state.autoBassIds.add(id);
     ensureTransport();
+    markLoopDirty('host');
     refreshLoops();
     flushLoopPush();
     // The caption is the detector's readout: the heard progression in
@@ -1739,6 +1789,7 @@ export async function createHostView({ lite } = {}) {
     el.hostScreen.querySelectorAll('[data-group="bpm"]').forEach((row) => selectInRow(row, 'bpm', String(state.bpm)));
     syncPadPulse(Boolean(audio?.engine.transportRunning), transportAbsoluteStep(), { retune: true });
     publishHarmony();
+    pulseNow(true);
   }
 
   el.hostScreen.querySelectorAll('[data-group="bpm"]').forEach((row) => {
@@ -1752,6 +1803,7 @@ export async function createHostView({ lite } = {}) {
     if (!audio || audio.engine.transportRunning) return;
     audio.engine.startTransport();
     paintTransport(true);
+    pulseNow(true);
   }
 
   function recorderFor(playerId) {
@@ -1774,6 +1826,7 @@ export async function createHostView({ lite } = {}) {
   function setHostRecording(next) {
     const recorder = recorderFor('host');
     if (!recorder) return;
+    markLoopDirty('host');
     if (next) {
       ensureTransport();
       recorder.start();
@@ -1800,6 +1853,7 @@ export async function createHostView({ lite } = {}) {
     const targets = snapshotOf(['host']);
     if (targets.some((target) => target.events?.length)) pushEdit('host', targets);
     recorderFor('host').clear();
+    markLoopDirty('host');
     refreshLoops();
     flushLoopPush();
     log('your loop cleared', 'loop');
@@ -1812,6 +1866,7 @@ export async function createHostView({ lite } = {}) {
     // silently eats — only record a clear that actually removed notes.
     if (targets.some((target) => target.events?.length)) pushEdit('host', targets);
     for (const recorder of audio.loops.values()) recorder.clear();
+    markAllLoopsDirty();
     refreshLoops();
     flushLoopPush();
     log('all loops cleared', 'loop');
@@ -1952,6 +2007,7 @@ export async function createHostView({ lite } = {}) {
     }
     if (!jobs.length) return;
     rememberEdit(editorId, [...targets]);
+    markLoopDirty(...targets);
     for (const { recorder, note, change } of jobs) {
       // Sample strips move along the beat — and a vertical drag re-lanes the
       // hit onto another pad.
@@ -1991,6 +2047,7 @@ export async function createHostView({ lite } = {}) {
     }
     if (!jobs.length) return;
     rememberEdit(editorId, [...targets]);
+    markLoopDirty(...targets);
     for (const { recorder, note, change } of jobs) {
       recorder.moveNote(change.voiceId, {
         step: note.step,
@@ -2036,6 +2093,7 @@ export async function createHostView({ lite } = {}) {
     }
     const offset = (hiBar - loBar + 1) * 16;
     rememberEdit(editorId, [...targets]);
+    markLoopDirty(...targets);
     const created = [];
     for (const { recorder, note, steps, duration } of jobs) {
       let step = note.step + offset;
@@ -2126,6 +2184,7 @@ export async function createHostView({ lite } = {}) {
         if (ownerId == null) return;
         rememberEdit('host', [ownerId]);
         audio?.loops.get(ownerId)?.removeNote(voiceId);
+        markLoopDirty(ownerId);
         refreshLoops();
         log('note removed from the loop', 'loop');
       },
@@ -2154,6 +2213,7 @@ export async function createHostView({ lite } = {}) {
           rememberEdit('host', ['host']);
           writePlacedNotes(recorderFor('host'), { step, instrument: SAMPLER_INSTRUMENT, x: 0.5, y: 0.55, sample: lane });
           ensureTransport();
+          markLoopDirty('host');
           refreshLoops();
           return;
         }
@@ -2172,6 +2232,7 @@ export async function createHostView({ lite } = {}) {
           midi: choice.distance === 0 ? null : midi,
         });
         ensureTransport();
+        markLoopDirty('host');
         refreshLoops();
       },
     });
@@ -2229,7 +2290,8 @@ export async function createHostView({ lite } = {}) {
       }
       // A shrink can cut hits off the grid — the pad marks follow at once,
       // not on the next edit.
-      samplerUi.refreshErase();
+      if (state.padMode === 'sampler') samplerUi.refreshErase();
+      markAllLoopsDirty();
       shareLoop();
       if (copied) log('bars copied into the grown loop', 'loop');
     }
@@ -2264,16 +2326,37 @@ export async function createHostView({ lite } = {}) {
   let loopVersion = 0;
   /** peerId → voiceIds a guest duplicate just created — selects them client-side. */
   const pendingAdded = new Map();
+  /** Players whose loop payload changed since the last push — a partial
+     loopNotes ships only these; #shared still accumulates the full map. */
+  const dirtyPlayers = new Set();
+  /** Structural changes (length, clear-all, session reopen) ship every player. */
+  let loopPushAll = false;
+
+  function markLoopDirty(...playerIds) {
+    for (const id of playerIds) if (id != null) dirtyPlayers.add(id);
+  }
+
+  function markAllLoopsDirty() {
+    loopPushAll = true;
+  }
+
+  /** Wire notes carry 3-decimal positions — plenty for the guest roll. */
+  function wireNote(note) {
+    return { ...note, x: Math.round(note.x * 1000) / 1000, y: Math.round(note.y * 1000) / 1000 };
+  }
 
   /** Every player's loop, broadcast as one map so all editors see all notes. */
   function shareLoop() {
     if (!audio) return;
+    const full = loopPushAll;
+    loopPushAll = false;
     const players = {};
-    const ids = new Set([...audio.loops.keys(), ...ownPast.keys()]);
+    const ids = full ? new Set([...audio.loops.keys(), ...ownPast.keys()]) : new Set(dirtyPlayers);
+    dirtyPlayers.clear();
     for (const playerId of ids) {
       const recorder = audio.loops.get(playerId);
       players[playerId] = {
-        notes: recorder?.notes() ?? [],
+        notes: (recorder?.notes() ?? []).map(wireNote),
         noteSteps: recorder?.loopSteps ?? state.noteSteps,
         canUndo: Boolean(ownPast.get(playerId)?.length),
         canRedo: Boolean(ownFuture.get(playerId)?.length),
@@ -2282,15 +2365,20 @@ export async function createHostView({ lite } = {}) {
     }
     const addedFor = pendingAdded.size ? Object.fromEntries(pendingAdded) : undefined;
     pendingAdded.clear();
-    socket.broadcastState({
-      loopNotes: {
-        v: ++loopVersion,
-        noteSteps: state.noteSteps,
-        players,
-        canUndoAll: globalPast.length > 0,
-        addedFor,
-      },
-    });
+    const pack = {
+      v: ++loopVersion,
+      noteSteps: state.noteSteps,
+      players,
+      canUndoAll: globalPast.length > 0,
+      addedFor,
+    };
+    // A partial push is based on the previous version — a guest whose
+    // hostLoopVersion differs knows it missed a frame and asks to resync.
+    if (!full) {
+      pack.partial = true;
+      pack.prevV = loopVersion - 1;
+    }
+    socket.broadcastState({ loopNotes: pack });
     syncPadMarks();
   }
 
@@ -2357,9 +2445,9 @@ export async function createHostView({ lite } = {}) {
       if (lazy) queueHostRoll();
       else paintHostRoll();
     }
-    // Hits may have appeared/vanished — the pad marks track the loops even
-    // while the erase layer is hidden (the class also dims empty pads).
-    samplerUi.refreshErase();
+    // Hits may have appeared/vanished — the pad ✕ marks track the loops, but
+    // only while the sampler layer is up (it re-syncs on entering SMP mode).
+    if (state.padMode === 'sampler') samplerUi.refreshErase();
     syncHostHistory();
     queueLoopPush();
   }
@@ -2386,7 +2474,7 @@ export async function createHostView({ lite } = {}) {
       volumeName.textContent = `Volume · ${volume.value}%`;
       state.levels[instrument] = value;
       audio?.bus.setLevel(instrument, value);
-      publishHarmony();
+      queuePatch({ levels: { [instrument]: value } });
     });
     volumeRow.append(volumeName, volume);
     rows.push(volumeRow);
@@ -2408,7 +2496,7 @@ export async function createHostView({ lite } = {}) {
       octaveName.textContent = `Octave · ${value}`;
       state.octaves[instrument] = value;
       audio?.synth.setInstrumentOctave(instrument, value);
-      publishHarmony();
+      queuePatch({ octaves: { [instrument]: value } });
     });
     octaveRow.append(octaveName, octave);
     rows.push(octaveRow);
@@ -2446,7 +2534,7 @@ export async function createHostView({ lite } = {}) {
       addGroup('This instrument', specs, state.effects[instrument], (id, value) => {
         state.effects[instrument][id] = value;
         audio?.bus.setEffect(instrument, id, value);
-        publishHarmony();
+        queuePatch({ effects: { [instrument]: { [id]: value } } });
       });
     }
     el.fxSliders.replaceChildren(...rows);
@@ -2515,6 +2603,7 @@ export async function createHostView({ lite } = {}) {
     if (!recorder?.notes().some((note) => storedInstrument(note.instrument) === instrument)) return;
     rememberEdit('host', ['host']);
     recorder.clearInstrument(instrument);
+    markLoopDirty('host');
     refreshLoops();
     flushLoopPush();
     log(`cleared ${instrument} from your loop`, 'loop');
@@ -2876,14 +2965,12 @@ export async function createHostView({ lite } = {}) {
       // cycle, or a note armed at bar N stays silent for N bars after resume.
       for (const recorder of audio.loops.values()) recorder.rearm();
       highlightStep(-1);
-      if (state.peers.size) {
-        const parked = transportAbsoluteStep();
-        if (parked >= 0) socket.pulse(parked, { reliable: true, running: false });
-      }
+      pulseNow(true);
       paintTransport(false);
     } else {
       audio.engine.startTransport();
       paintTransport(true);
+      pulseNow(true);
     }
     publishHarmony();
   }
@@ -2922,8 +3009,11 @@ export async function createHostView({ lite } = {}) {
       else if (payload.type === 'up' && !selectedFingerHeld()) setLabel('—');
     }
     const playerId = playerIdFromTouch(payload.id);
-    const wrote = recorderFor(playerId)?.capture(payload);
-    if (wrote === 'chord' || wrote === 'note') refreshLoops(true);
+    const wrote = recorderFor(playerId)?.capture(payload, gesture);
+    if (wrote === 'chord' || wrote === 'note') {
+      markLoopDirty(playerId);
+      refreshLoops(true);
+    }
   }
 
   const hostPad = new TouchPad(el.pad, {
@@ -2983,7 +3073,7 @@ export async function createHostView({ lite } = {}) {
     state.effects[instrument][effect.id] = level;
     audio?.bus.setEffect(instrument, effect.id, level);
     if (state.fxFor === instrument && !el.fxSheet.hidden) renderFxSliders();
-    queueHarmony();
+    queuePatch({ effects: { [instrument]: { [effect.id]: level } } });
     log(`${data.name ?? 'guest'} · ${instrument} ${effect.id} ${fxAmountLabel(level)}`, 'effect');
   }
 
@@ -2995,7 +3085,7 @@ export async function createHostView({ lite } = {}) {
     state.octaves[instrument] = value;
     audio?.synth.setInstrumentOctave(instrument, value);
     if (state.fxFor === instrument && !el.fxSheet.hidden) renderFxSliders();
-    queueHarmony();
+    queuePatch({ octaves: { [instrument]: value } });
   }
 
   function applyGuestLevel(data) {
@@ -3006,7 +3096,7 @@ export async function createHostView({ lite } = {}) {
     state.levels[instrument] = value;
     audio?.bus.setLevel(instrument, value);
     if (state.fxFor === instrument && !el.fxSheet.hidden) renderFxSliders();
-    queueHarmony();
+    queuePatch({ levels: { [instrument]: value } });
   }
 
   function applyGuestMaster(data) {
@@ -3019,19 +3109,19 @@ export async function createHostView({ lite } = {}) {
       if (Number(patch.cutoff) > 0 || Number(patch.hipass) > 0) filterHolder = peerId;
       else if (filterHolder === peerId) filterHolder = null;
     }
-    let changed = false;
+    const sent = {};
     for (const key of ['cutoff', 'hipass', 'grit', 'wah', 'volume']) {
       if (!Number.isFinite(Number(patch[key])) || masterDrag?.dataset?.master === key) continue;
       const value = clampFx(patch[key]);
       if (state.masterFx[key] !== value) {
         state.masterFx[key] = value;
-        changed = true;
+        sent[key] = value;
       }
     }
-    if (!changed) return;
+    if (!Object.keys(sent).length) return;
     applyMasterFx();
     syncMasterSliderInputs();
-    queueHarmony();
+    queuePatch({ masterFx: sent });
   }
 
   function applyGuestHold(data) {
@@ -3095,7 +3185,10 @@ export async function createHostView({ lite } = {}) {
     if (data.sampleRelease) {
       const releaseId = String(data.sampleRelease);
       audio?.sampler.releasePad(releaseId);
-      if (recorderFor(data.peerId)?.captureRelease(releaseId)) refreshLoops(true);
+      if (recorderFor(data.peerId)?.captureRelease(releaseId)) {
+        markLoopDirty(data.peerId);
+        refreshLoops(true);
+      }
     }
     if (data.sampleSolo !== undefined) setSampleSolo(data.peerId, Boolean(data.sampleSolo));
     if (data.sampleClear) eraseSampleHits(data.peerId, String(data.sampleClear));
@@ -3131,6 +3224,7 @@ export async function createHostView({ lite } = {}) {
       if (ownerId != null) {
         rememberEdit(data.peerId, [ownerId]);
         audio.loops.get(ownerId).removeNote(voiceId);
+        markLoopDirty(ownerId);
         refreshLoops();
       }
     }
@@ -3157,6 +3251,7 @@ export async function createHostView({ lite } = {}) {
           duration: move.duration,
           sample: move.sample,
         });
+        markLoopDirty(ownerId);
         refreshLoops();
       }
     }
@@ -3176,6 +3271,7 @@ export async function createHostView({ lite } = {}) {
           duration: add.duration,
         });
         ensureTransport();
+        markLoopDirty(data.peerId);
         refreshLoops();
       }
     }
@@ -3183,7 +3279,12 @@ export async function createHostView({ lite } = {}) {
     if (data.history === 'undo-all' && audio) undoAll(data.peerId);
     if (data.history === 'redo' && audio) redoOwn(data.peerId);
     if (data.transport === 'toggle' && audio) toggleTransport();
-    if (data.erase === 'show' && audio) refreshLoops();
+    if (data.syncRequest) socket.broadcastSnapshot();
+    // 'show' needs the full map — a partial push would leave the sheet stale.
+    if (data.erase === 'show' && audio) {
+      markAllLoopsDirty();
+      refreshLoops();
+    }
     const instrument = namedInstrument(data.instrument);
     if (instrument) {
       state.lastRemote = { peerId: data.peerId, name: data.name, instrument };
@@ -3195,10 +3296,12 @@ export async function createHostView({ lite } = {}) {
     if (data.loop === 'record') {
       ensureTransport();
       recorder.start();
+      markLoopDirty(data.peerId);
       log(`${data.name ?? 'guest'} is recording a loop`, 'loop');
     }
     if (data.loop === 'stop') {
       recorder.stop();
+      markLoopDirty(data.peerId);
       refreshLoops();
       flushLoopPush();
       log(`${data.name ?? 'guest'} loop paused, ${recorder.length} events`, 'loop');
@@ -3220,11 +3323,13 @@ export async function createHostView({ lite } = {}) {
           rememberEdit(data.peerId, [data.peerId]);
           if (instrument) target.clearInstrument(instrument);
           else target.clear();
+          markLoopDirty(data.peerId);
         }
       } else {
         const targets = snapshotOf(audio.loops.keys());
         if (targets.some((target) => target.events?.length)) pushEdit(data.peerId, targets);
         for (const target of audio.loops.values()) target.clear();
+        markAllLoopsDirty();
       }
       refreshLoops();
       flushLoopPush();
@@ -3265,6 +3370,8 @@ export async function createHostView({ lite } = {}) {
         y: finger.y,
       });
     }
+    markLoopDirty(peerId);
+    queueLoopPush();
   }
 
   /* ---------- Socket ---------- */
@@ -3383,6 +3490,10 @@ export async function createHostView({ lite } = {}) {
         recorder.clear();
         audio.loops.delete(playerId);
       }
+      // The gone peers' loops left the map — only a full push drops them
+      // from #shared.loopNotes for the guests who reconnect.
+      markAllLoopsDirty();
+      queueLoopPush();
     }
     publishHarmony();
     paintJoinQr(joinUrl);
@@ -3396,8 +3507,7 @@ export async function createHostView({ lite } = {}) {
     setPeers();
     // Full snapshot: a late joiner gets drums and loopNotes too, not just the harmony patch.
     socket.broadcastSnapshot();
-    const parked = transportAbsoluteStep();
-    if (parked >= 0) socket.pulse(parked, { reliable: true, running: Boolean(audio?.engine.transportRunning) });
+    pulseNow(true);
     log(`${name} joined`, 'guest');
   });
   socket.on(EVENTS.peerLeave, ({ peerId, name }) => {
@@ -3408,6 +3518,8 @@ export async function createHostView({ lite } = {}) {
     // A guest who leaves mid-recording never sends the note-off: close their
     // open takes so the loop does not replay an endless note.
     audio?.loops.get(peerId)?.stop();
+    markLoopDirty(peerId);
+    refreshLoops();
     if (masterHolder === peerId) {
       masterHolder = null;
       state.masterFx.hold = false;
@@ -3502,7 +3614,7 @@ export async function createHostView({ lite } = {}) {
   function abortBoot() {
     clearTimeout(drumPushTimer);
     clearTimeout(loopPushTimer);
-    clearTimeout(harmonyPushTimer);
+    clearTimeout(patchTimer);
     clearTimeout(rollPaintTimer);
     clearTimeout(clearHold);
     drumGrid.destroy();
@@ -3594,6 +3706,9 @@ export async function createHostView({ lite } = {}) {
     if (snapshot.transport) {
       audio.engine.startTransport();
       paintTransport(true);
+      // The transport rewound to 0 while guests interpolated ahead — a
+      // reliable pulse re-anchors their playhead.
+      pulseNow(true);
     } else {
       paintTransport(false);
     }
@@ -3656,7 +3771,7 @@ export async function createHostView({ lite } = {}) {
       clearTimeout(parkTimer);
       clearTimeout(drumPushTimer);
       clearTimeout(loopPushTimer);
-      clearTimeout(harmonyPushTimer);
+      clearTimeout(patchTimer);
       clearTimeout(rollPaintTimer);
       // A clear-hold pending past destroy would fire clearAllLoops on a null audio.
       clearTimeout(clearHold);
