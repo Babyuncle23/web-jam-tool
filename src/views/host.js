@@ -244,6 +244,11 @@ export async function createHostView({ lite } = {}) {
     // Every voice id Auto ever wrote — undo can bring a rolled line back, so
     // the whole history is what a re-roll removes, not just the newest take.
     autoBassIds: new Set(),
+    // Re-roll deck position + the harmony/rhythm context the last roll heard.
+    // A changed context (spans, drum grid, BPM, key, loop length) rewinds the
+    // deck to variant 0; a same-context tap walks it forward.
+    autoBassRollIdx: 0,
+    autoBassContextKey: '',
     // 'sampler' parks the roll on the lane view; anything else follows the
     // pad instrument.
     rollView: null,
@@ -1863,26 +1868,42 @@ export async function createHostView({ lite } = {}) {
     }
     const { generateBassLine, loopChordSpans } = autoBassModule;
     const steps = recorder.loopSteps;
-    const bundles = [...audio.loops.values()].map((r) => ({ notes: r.notes(), steps: r.loopSteps }));
+    const bundles = [...audio.loops].map(([player, r]) => ({ player, notes: r.notes(), steps: r.loopSteps }));
     const at = transportAbsoluteStep();
+    // The detector hears what the mix hears: muted and soloed-out layers are skipped.
+    const anySolo = MIX_VOICES.some((id) => state.solo[id]);
+    const audible = new Set(INSTRUMENT_IDS.filter((id) => !state.mute[id] && (!anySolo || state.solo[id])));
     const spans = loopChordSpans(bundles, {
       steps,
       root: state.root,
       scale: state.scale,
       live: audio.synth.soundingNotes(),
       atStep: at >= 0 ? at : 0,
+      audible,
     });
+    // Re-roll context: harmony path + live kit + tempo + key — any change
+    // rewinds the variant deck; a same-context tap advances it.
+    const drumsSig = TRACKS.map((t) => drumsPayload().grid[t.id]).join('');
+    const contextKey = [state.root, state.scale, steps, state.drumSteps, state.bpm, drumsSig, spans.map((s) => `${s.from}:${s.chord.rootPc}`).join(',')].join('|');
+    const live = new Set(recorder.notes().map((note) => String(note.voiceId).split('@@')[0]));
+    const autoLeft = [...state.autoBassIds].filter((id) => live.has(id));
+    if (contextKey !== state.autoBassContextKey || autoLeft.length === 0) {
+      // Fresh context (or the user cleared the line): the deck restarts.
+      state.autoBassRollIdx = 0;
+      state.autoBassContextKey = contextKey;
+    }
     const line = generateBassLine({
       bars: Math.max(1, Math.round(steps / 16)),
       spans,
       bassHome: () => instrumentHomeMidi(state.root, state.octaves.bass),
       root: state.root,
       scale: state.scale,
+      drums: { grid: state.grid, steps: state.drumSteps, bpm: state.bpm },
+      rollIndex: state.autoBassRollIdx,
     });
     // One undo step covers the whole swap — old auto strips leave, new ones land.
     rememberEdit('host', ['host']);
-    const live = new Set(recorder.notes().map((note) => String(note.voiceId).split('@@')[0]));
-    for (const id of state.autoBassIds) if (live.has(id)) recorder.removeNote(id);
+    for (const id of autoLeft) recorder.removeNote(id);
     const ids = line.map((event) =>
       recorder.addNote({
         step: event.step,
@@ -1895,18 +1916,21 @@ export async function createHostView({ lite } = {}) {
       }),
     );
     for (const id of ids) state.autoBassIds.add(id);
+    state.autoBassRollIdx += 1;
     ensureTransport();
     markLoopDirty('host');
     refreshLoops();
     flushLoopPush();
     // The caption is the detector's readout: the heard progression in
-    // order — that is exactly what the generator was voicing against.
+    // order — that is exactly what the generator was voicing against —
+    // plus the kit's detected style and which deck variant just rolled.
+    const meta = line.meta ?? { style: 'free', variant: 'classic' };
     const heard = [];
     for (const span of spans) {
       if (heard.at(-1) !== span.chord.name) heard.push(span.chord.name);
     }
-    setLabel(`${heard.join(' → ')} · auto`);
-    log(`auto bass rolled ${line.length} notes over ${heard.join(' → ')} — tap to re-roll`, 'bass');
+    setLabel(`${heard.join(' → ')} · ${meta.style} · ${meta.variant}`);
+    log(`auto bass rolled ${line.length} notes over ${heard.join(' → ')} (${meta.style} · ${meta.variant}) — tap to re-roll`, 'bass');
   }
 
   el.autoBass?.addEventListener('click', rollAutoBass);
