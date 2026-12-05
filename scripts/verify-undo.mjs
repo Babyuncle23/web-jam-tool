@@ -2,9 +2,10 @@
  * Undo-history probe: after one undo, recording a fresh take from the pad
  * must leave the undo arrow armed for the new take — the history entry is
  * consumed from BOTH the per-editor and the shared stack, so nothing stale
- * is left to eat a later undo. Also: clr all is undone by the same arrow,
- * redo puts a consumed entry back on both stacks, and an undo landing inside
- * an open take does not stop the recording.
+ * is left to eat a later undo. Also: popover clears (instrument row and
+ * whole-loop row) are undone by the same arrow, redo puts a consumed entry
+ * back on both stacks, and an undo landing inside an open take does not stop
+ * the recording.
  *
  * Usage: node scripts/verify-undo.mjs
  */
@@ -106,31 +107,47 @@ await page.evaluate(() => document.getElementById('btn-loop-undo').click());
 await sleep(200);
 check('take 2 undone again after redo', await page.evaluate(loopTotal), 0);
 
-// A tap on clr clears only your own loop and is reverted by the undo arrow;
-// holding the button clears everyone's loops instead.
-const pressClear = (ms) => page.evaluate(async (holdMs) => {
+// A tap on clr opens the scoped-clear popover: the instrument row clears only
+// the selected instrument of your loop and is reverted by the undo arrow;
+// the whole-loop row does the same for every instrument you recorded.
+const clearViaPopover = (row) => page.evaluate((rowId) => {
   const btn = document.getElementById('btn-loop-clear');
-  btn.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, bubbles: true }));
-  await new Promise((resolve) => setTimeout(resolve, holdMs));
-  btn.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, bubbles: true }));
-}, ms);
+  if (btn.getAttribute('aria-disabled') === 'true') return 'disabled';
+  btn.click();
+  const el = document.querySelector(`.clear-pop__row[data-row="${rowId}"]`);
+  if (!el) return 'norow';
+  el.click();
+  return 'cleared';
+}, row);
 
 await recordTap(page);
-await pressClear(60); // quick tap — own loop only
+check('popover inst-row ran', await clearViaPopover('inst'), 'cleared');
 await sleep(200);
-check('tap clr emptied the loop', await page.evaluate(loopTotal), 0);
+check('inst-row clr emptied the loop', await page.evaluate(loopTotal), 0);
 await page.evaluate(() => document.getElementById('btn-loop-undo').click());
 await sleep(200);
-check('tap clr undone by the undo arrow', await page.evaluate(loopTotal) >= 1, true);
+check('inst-row clr undone by the undo arrow', await page.evaluate(loopTotal) >= 1, true);
 check('redo armed', await page.evaluate(redoEnabled), true);
 
+// Two instruments: the loop row shows (solo keeps no 'clear all' row — there
+// is nothing else to wipe), clears everything, and still lands one entry.
 await recordTap(page);
-await pressClear(700); // hold — clear every player's loop
+await page.evaluate(() => document.querySelector('#instrument-row [data-instrument="bass"]')?.click());
+await recordTap(page);
+check('two instruments recorded', await page.evaluate(loopTotal) >= 2, true);
+const soloRows = await page.evaluate(`(() => {
+  document.getElementById('btn-loop-clear').click();
+  const rows = [...document.querySelectorAll('.clear-pop__row')].map((r) => r.dataset.row).join(',');
+  document.querySelector('.clear-pop__row[data-row="loop"]')?.click();
+  return rows;
+})()`);
+check('solo popover rows are inst+loop', soloRows, 'inst,loop');
 await sleep(200);
-check('hold clr emptied the loop', await page.evaluate(loopTotal), 0);
+check('loop-row clr emptied the loop', await page.evaluate(loopTotal), 0);
 await page.evaluate(() => document.getElementById('btn-loop-undo').click());
 await sleep(200);
-check('hold clr undone by the undo arrow', await page.evaluate(loopTotal) >= 1, true);
+check('loop-row clr undone by the undo arrow', await page.evaluate(loopTotal) >= 1, true);
+await page.evaluate(() => document.querySelector('#instrument-row [data-instrument="pad"]')?.click());
 
 // Undo landing inside an open take no longer ends it: the recorder keeps
 // writing, and the still-held finger simply starts a fresh note on its next

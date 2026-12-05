@@ -157,32 +157,34 @@ try {
     ok: document.querySelectorAll('#controller-note-tape .roll__note').length >= 1,
   }))()`);
 
-  // Host also places a note. A tap on guest B's clr clears only B's own
-  // (empty) loop — nobody else's notes move. Holding it clears every loop.
+  // Host also places a note. A tap on guest B's clr opens the scoped-clear
+  // popover: with B's loop empty the instrument row is disabled and no loop
+  // row shows — only the held clear-all row can wipe every loop.
   await placeNote(host, '#host-note-tape', 8);
   await pollExpr(host, `(() => ({ ok: ${loopTotal} >= 2, total: ${loopTotal} }))()`);
   await clickSelector(guestB, '#controller-notes-close');
-  await guestB.evaluate(() => {
-    const btn = document.getElementById('controller-loop-clear');
-    btn.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, bubbles: true }));
-  });
-  await sleep(80);
-  await guestB.evaluate(() => {
-    const btn = document.getElementById('controller-loop-clear');
-    btn.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, bubbles: true }));
-  });
-  await sleep(400);
+  await clickSelector(guestB, '#controller-loop-clear');
+  await pollExpr(guestB, '({ ok: Boolean(document.querySelector(".clear-pop")) })');
+  const guestBRows = await guestB.evaluate(`(() => [...document.querySelectorAll('.clear-pop__row')]
+    .map((row) => ({ id: row.dataset.row, disabled: row.getAttribute('aria-disabled') === 'true' })))()`);
+  const rowsSig = guestBRows.map((row) => `${row.id}${row.disabled ? ':off' : ''}`).join(',');
+  if (rowsSig !== 'inst:off,all') throw new Error(`unexpected guest popover rows: ${rowsSig}`);
+
+  // A short tap on the hold row only disarms — the menu stays open and no
+  // loop on the host moves.
+  await clickSelector(guestB, '.clear-pop__row[data-row="all"]');
+  await sleep(200);
+  await pollExpr(guestB, '({ ok: Boolean(document.querySelector(".clear-pop")) })');
   await pollExpr(host, `(() => ({ ok: ${loopTotal} >= 2, total: ${loopTotal} }))()`);
 
-  await guestB.evaluate(() => {
-    const btn = document.getElementById('controller-loop-clear');
-    btn.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, bubbles: true }));
-  });
+  const holdRow = await guestB.evaluate(`(() => {
+    const rect = document.querySelector('.clear-pop__row[data-row="all"]').getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  })()`);
+  await guestB.mouse.move(holdRow.x, holdRow.y);
+  await guestB.mouse.down();
   await sleep(700);
-  await guestB.evaluate(() => {
-    const btn = document.getElementById('controller-loop-clear');
-    btn.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, bubbles: true }));
-  });
+  await guestB.mouse.up();
   await pollExpr(host, `(() => ({ ok: ${loopTotal} === 0, total: ${loopTotal} }))()`);
   await pollExpr(guestA, `(() => ({
     ok: document.querySelectorAll('#controller-note-tape .roll__note').length === 0,

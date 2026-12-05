@@ -304,12 +304,15 @@ async function checkStuck(page, settleMs = 400) {
   return stuck;
 }
 
-/** btn-loop-clear only listens to pointerdown/up (hold = clear all): a plain .click() is a no-op, so tap it with real pointer events — a short tap clears the host's own loop. */
+/** btn-loop-clear opens the scoped-clear popover now: tap it, then click the own-loop row (the instrument row stands in when it's the only one). */
 async function pressClear(page) {
   await page.evaluate(() => {
     const btn = document.getElementById('btn-loop-clear');
-    btn.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, bubbles: true }));
-    btn.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, bubbles: true }));
+    if (btn.getAttribute('aria-disabled') === 'true') return;
+    btn.click();
+    const row = document.querySelector('.clear-pop__row[data-row="loop"]')
+      ?? document.querySelector('.clear-pop__row[data-row="inst"]');
+    row?.click();
   });
 }
 

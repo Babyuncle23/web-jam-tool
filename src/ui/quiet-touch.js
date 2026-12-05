@@ -89,7 +89,7 @@ function softenButtons(root) {
 
 function quietTarget(node) {
   const el =
-    node?.closest?.('.pad, .btn, .chip, .mix-flag, .roll__note, .roll__key, input[type="range"], [role="button"]') ||
+    node?.closest?.('.pad, .btn, .chip, .mix-flag, .roll__note, .roll__key, input[type="range"], [role="button"], [role="menuitem"]') ||
     null;
   // .step is left out: drum cells write on their own pointer path, and the
   // touchstart veto would block pan-y scrolling of the sheet over the grid.
@@ -111,7 +111,7 @@ function wantsClick(el) {
   if (el.getAttribute('aria-disabled') === 'true' || el.disabled) return false;
   if (el.closest('.pad')) return false;
   if (el.matches('.roll__note, .roll__key, input')) return false;
-  return el.matches('[role="button"]');
+  return el.matches('[role="button"], [role="menuitem"]');
 }
 
 /**
@@ -293,7 +293,7 @@ export function installQuietTouch(...roots) {
     (event) => {
       if (!event.isTrusted || !suppressClick) return;
       if (performance.now() - suppressAt > 700) return;
-      const hit = event.target?.closest?.('[role="button"], .chip, .step, .mix-flag');
+      const hit = event.target?.closest?.('[role="button"], [role="menuitem"], .chip, .step, .mix-flag');
       if (hit && (hit === suppressClick || suppressClick.contains(event.target))) {
         event.stopPropagation();
         event.preventDefault();
@@ -323,7 +323,7 @@ export function installQuietTouch(...roots) {
 
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
-    const el = event.target?.closest?.('[role="button"]');
+    const el = event.target?.closest?.('[role="button"], [role="menuitem"]');
     if (!el || !inJamScreen(el)) return;
     if (el.getAttribute('aria-disabled') === 'true') return;
     event.preventDefault();

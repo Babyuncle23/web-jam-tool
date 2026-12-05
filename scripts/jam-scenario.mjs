@@ -101,6 +101,10 @@ try {
   if (controls.roots || controls.scales) throw new Error(`guest still has harmony controls ${JSON.stringify(controls)}`);
   if (controls.padHeight < 140) throw new Error(`guest pad too short ${controls.padHeight}`);
 
+  // The harmony section ships collapsed — open it before tapping a scale chip
+  // (a hidden chip has a 0-size rect and the click lands on nothing).
+  await clickSelector(host, '#sec-harmony .tool-sec__head');
+  await pollExpr(host, '({ ok: document.getElementById("sec-harmony").classList.contains("is-open") })');
   await clickSelector(host, '#harmony-row [data-scale="minor"]');
   await pollExpr(guest, '({ ok: document.getElementById("controller-key").textContent.includes("Minor") })');
   await clickSelector(host, '#harmony-row [data-scale="major"]');
@@ -139,7 +143,10 @@ try {
   if (low !== 'C Maj') throw new Error(`low Y label ${low}`);
   if (high !== 'Cmaj9') throw new Error(`high Y label ${high}`);
 
-  await clickSelector(guest, '#controller-instruments [data-instrument="bass"]');
+  // Mobile guests start the instruments section collapsed onto the section
+  // carousel — the next arrow cycles pad → bass (the #controller-inst-next
+  // arrows belong to the notes sheet, hidden until it opens).
+  await clickSelector(guest, '#sec-guest-instruments [data-inst-cycle="1"]');
   await pollExpr(
     host,
     '(() => ({ ok: window.__jam.lastRemote?.instrument === "bass", remote: window.__jam.lastRemote }))()',
@@ -169,7 +176,13 @@ try {
     `(() => { const length = window.__jam.loopFor(${peerId})?.length ?? 0; return { ok: length > 0, length }; })()`,
     { timeout: 4000 },
   );
+  // The trash button opens the scoped-clear popover now — guest B's only row
+  // is the instrument it just recorded (bass), so click it. Wait for the
+  // loopNotes pack to re-arm Trash first (host sees the note a beat earlier).
+  await pollExpr(guest, `({ ok: document.getElementById('controller-loop-clear').getAttribute('aria-disabled') !== 'true' })`);
   await clickSelector(guest, '#controller-loop-clear');
+  await pollExpr(guest, '({ ok: Boolean(document.querySelector(".clear-pop")) })');
+  await clickSelector(guest, '.clear-pop__row[data-row="inst"]');
   await pollExpr(
     host,
     `(() => { const length = window.__jam.loopFor(${peerId})?.length ?? 0; return { ok: length === 0, length }; })()`,

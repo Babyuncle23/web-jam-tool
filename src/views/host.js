@@ -69,6 +69,7 @@ import { renderNoteRoll, rollSelection, scrollRollToMidi, selectRollNotes, setRo
 import { createSampleGrid } from '../ui/sample-grid.js';
 import { createDrumGrid } from '../ui/drum-grid.js';
 import { pressable, setControlEnabled, bindHoldTap } from '../ui/quiet-touch.js';
+import { openClearPopover } from '../ui/clear-popover.js';
 import { markPageEdges, markScrollEdges } from '../ui/scroll-edges.js';
 import { JamSocket, EVENTS, isLocalHostname } from '../network/socket.js';
 import { loadScript } from '../network/load-script.js';
@@ -1533,6 +1534,7 @@ export async function createHostView({ lite } = {}) {
     // gestures (SOLO, a pressed pad) release.
     if (leaving === 'sampler') state.samplerEdit = '';
     state.padMode = mode;
+    clearPop?.close();
     // Lazy pads: opening the sampler lane pulls the buffers so the first
     // tap sounds instead of waiting out a fetch. The ✕ marks also refresh on
     // entry — refreshLoops() skips them while the sampler layer is hidden.
@@ -1811,6 +1813,7 @@ export async function createHostView({ lite } = {}) {
     // group selection both belong to the old view.
     state.rollView = null;
     setSelectMode(false);
+    clearPop?.close();
     paintInstruments(el.instruments, state.instrument);
     paintInstrumentMini();
     paintSecValues();
@@ -2052,8 +2055,7 @@ export async function createHostView({ lite } = {}) {
     setHostRecording(!recorderFor('host').isRecording);
   });
 
-  /** Tap clears only your own loop; holding clears everyone's — the hold is
-   * the confirmation, so a stray tap can't wipe the whole jam. */
+  /** Popover row 2 — every instrument in your loop, one undo entry. */
   function clearOwnLoop() {
     if (!audio) return;
     const targets = snapshotOf(['host']);
@@ -2078,34 +2080,84 @@ export async function createHostView({ lite } = {}) {
     log('all loops cleared', 'loop');
   }
 
-  let clearHold = null;
-  const disarmClear = () => {
-    el.loopClear.classList.remove('is-arming');
-    if (!clearHold) return;
-    clearTimeout(clearHold);
-    clearHold = null;
-  };
-  el.loopClear.addEventListener('pointerdown', () => {
-    if (!audio || clearHold) return;
-    el.loopClear.classList.add('is-arming');
-    clearHold = setTimeout(() => {
-      clearHold = null;
-      disarmClear();
-      clearAllLoops();
-    }, 600);
-  });
-  el.loopClear.addEventListener('pointerup', () => {
-    if (!clearHold) {
-      el.loopClear.classList.remove('is-arming');
-      return;
+  /** Popover row 1 and the editor's 'clear inst' share one path: own loop,
+   * one instrument, one undo entry. A bass wipe also rewinds the auto-bass
+   * deck so the next roll deals from the top. */
+  function clearOwnInstrument(instrument) {
+    if (!audio) return;
+    const inst = storedInstrument(instrument);
+    const recorder = recorderFor('host');
+    if (!recorder?.notes().some((note) => storedInstrument(note.instrument) === inst)) return;
+    rememberEdit('host', ['host']);
+    recorder.clearInstrument(inst);
+    if (inst === 'bass') {
+      state.autoBassRollIdx = 0;
+      state.autoBassIds.clear();
     }
-    disarmClear();
-    clearOwnLoop();
-  });
-  // Dragging off or a cancelled press aborts the hold — no clear at all.
-  for (const type of ['pointerleave', 'pointercancel']) {
-    el.loopClear.addEventListener(type, disarmClear);
+    markLoopDirty('host');
+    refreshLoops();
+    flushLoopPush();
+    log(`cleared ${inst} from your loop`, 'loop');
   }
+
+  /** Trash is dead while nothing is recorded anywhere — there is no scope
+   * the popover could offer that would change anything. */
+  function syncClearEnabled() {
+    let total = 0;
+    for (const recorder of audio?.loops.values() ?? []) total += recorder.notes().length;
+    setControlEnabled(el.loopClear, Boolean(audio) && total > 0);
+  }
+
+  function clearTargetLabel(instrument) {
+    if (instrument === SAMPLER_INSTRUMENT) return 'Sampler';
+    return INSTRUMENTS.find((item) => item.id === instrument)?.label ?? instrument;
+  }
+
+  /** Tap opens the scoped-clear menu anchored under the button; the rows
+   * decide scope — a stray tap can't wipe the whole jam. */
+  let clearPop = null;
+  function openHostClearPopover() {
+    const target = state.padMode === 'sampler' ? SAMPLER_INSTRUMENT : normalizeInstrument(state.instrument);
+    const counts = new Map();
+    for (const note of audio?.loops.get('host')?.notes() ?? []) {
+      const inst = storedInstrument(note.instrument);
+      counts.set(inst, (counts.get(inst) ?? 0) + 1);
+    }
+    const rows = [];
+    const ownTarget = counts.get(target) ?? 0;
+    rows.push(
+      ownTarget
+        ? {
+            id: 'inst',
+            swatch: INSTRUMENT_COLORS[target] || '#e2b43a',
+            label: `Clear my ${clearTargetLabel(target)}`,
+            badge: ownTarget,
+            action: () => clearOwnInstrument(target),
+          }
+        : { id: 'inst', disabled: true, label: `No ${clearTargetLabel(target)} notes` },
+    );
+    const distinct = [...counts.keys()];
+    if (distinct.length > 1 || (distinct.length === 1 && distinct[0] !== target)) {
+      rows.push({
+        id: 'loop',
+        label: 'Clear my loop',
+        summary: distinct.map(clearTargetLabel).join(' · '),
+        action: clearOwnLoop,
+      });
+    }
+    const othersPresent =
+      state.peers.size > 0 ||
+      [...(audio?.loops.entries() ?? [])].some(([id, recorder]) => id !== 'host' && recorder.notes().length > 0);
+    if (othersPresent) {
+      rows.push({ id: 'all', danger: true, label: 'Hold: Clear all', hold: clearAllLoops });
+    }
+    clearPop = openClearPopover(el.loopClear, { mount: el.hostScreen, rows });
+  }
+  el.loopClear.addEventListener('click', () => {
+    if (!audio || el.loopClear.getAttribute('aria-disabled') === 'true') return;
+    if (clearPop?.isOpen) clearPop.close();
+    else openHostClearPopover();
+  });
 
   el.loopUndo.addEventListener('click', () => {
     if (undoOwn('host')) log('change undone', 'loop');
@@ -2655,6 +2707,7 @@ export async function createHostView({ lite } = {}) {
     // only while the sampler layer is up (it re-syncs on entering SMP mode).
     if (state.padMode === 'sampler') samplerUi.refreshErase();
     syncHostHistory();
+    syncClearEnabled();
     queueLoopPush();
   }
 
@@ -2804,15 +2857,8 @@ export async function createHostView({ lite } = {}) {
     if (!audio) return;
     // 'clear inst' touches only your own loop — in a jam the whole-party
     // wipe stays on the held clear-all.
-    const recorder = recorderFor('host');
     const instrument = rollInstrument() === SAMPLER_INSTRUMENT ? SAMPLER_INSTRUMENT : normalizeInstrument(state.instrument);
-    if (!recorder?.notes().some((note) => storedInstrument(note.instrument) === instrument)) return;
-    rememberEdit('host', ['host']);
-    recorder.clearInstrument(instrument);
-    markLoopDirty('host');
-    refreshLoops();
-    flushLoopPush();
-    log(`cleared ${instrument} from your loop`, 'loop');
+    clearOwnInstrument(instrument);
   });
   // Row-height zoom — the wheel/pinch path to the same rowPx state.
   el.rollZoomOut?.addEventListener('click', () => applyNoteRowPx(noteRowPx / 1.25));
@@ -2869,7 +2915,7 @@ export async function createHostView({ lite } = {}) {
     hostPad.setLocked(false);
     el.pad.classList.remove('is-locked');
     setControlEnabled(el.loop, true);
-    setControlEnabled(el.loopClear, true);
+    syncClearEnabled();
     setControlEnabled(el.notes, true);
     setControlEnabled(el.transport, true);
     setControlEnabled(el.drumTransport, true);
@@ -3510,7 +3556,9 @@ export async function createHostView({ lite } = {}) {
       markAllLoopsDirty();
       refreshLoops();
     }
-    const instrument = namedInstrument(data.instrument);
+    // A clear control carries `instrument` as its scope, not a pick — feeding
+    // it here would fake a `guest → inst` switch for fromEditor/'inst' clears.
+    const instrument = data.loop === 'clear' ? null : namedInstrument(data.instrument);
     if (instrument) {
       state.lastRemote = { peerId: data.peerId, name: data.name, instrument };
       log(`${data.name ?? 'guest'} → ${instrument}`, 'tone');
@@ -3532,14 +3580,16 @@ export async function createHostView({ lite } = {}) {
       log(`${data.name ?? 'guest'} loop paused, ${recorder.length} events`, 'loop');
     }
     if (data.loop === 'clear') {
-      if (data.fromEditor || data.scope === 'mine') {
-        // Editor 'clear inst' and the panel tap both stay in your own loop;
-        // clearing everyone's takes the held clear-all.
-        const instrument = data.fromEditor
-          ? data.instrument === SAMPLER_INSTRUMENT
-            ? SAMPLER_INSTRUMENT
-            : namedInstrument(data.instrument)
-          : null;
+      const scoped = data.fromEditor || data.scope === 'mine' || data.scope === 'inst';
+      if (scoped) {
+        // Editor 'clear inst', the popover's 'inst' row and the panel tap all
+        // stay in your own loop; clearing everyone's takes the held clear-all.
+        const instrument =
+          data.fromEditor || data.scope === 'inst'
+            ? data.instrument === SAMPLER_INSTRUMENT
+              ? SAMPLER_INSTRUMENT
+              : namedInstrument(data.instrument)
+            : null;
         const target = recorderFor(data.peerId);
         const has = instrument
           ? target?.notes().some((note) => storedInstrument(note.instrument) === instrument)
@@ -3558,7 +3608,7 @@ export async function createHostView({ lite } = {}) {
       }
       refreshLoops();
       flushLoopPush();
-      log(`${data.name ?? 'guest'} cleared ${data.scope === 'mine' ? 'their loop' : data.fromEditor ? `${data.instrument || 'notes'} in their loop` : 'all loops'}`, 'loop');
+      log(`${data.name ?? 'guest'} cleared ${data.scope === 'mine' ? 'their loop' : data.fromEditor || data.scope === 'inst' ? `${data.instrument || 'notes'} in their loop` : 'all loops'}`, 'loop');
     }
     state.lastRemote = {
       peerId: data.peerId,
@@ -3777,7 +3827,10 @@ export async function createHostView({ lite } = {}) {
     el.loopUndo.replaceChildren(chipIcon('undo'));
     el.loopRedo.replaceChildren(chipIcon('redo'));
     el.loopClear.replaceChildren(chipIcon('erase'));
-    el.loopClear.setAttribute('aria-label', 'Clear all loops');
+    el.loopClear.setAttribute('aria-label', 'Clear notes…');
+    el.loopClear.title = 'Clear notes…';
+    el.loopClear.setAttribute('aria-haspopup', 'menu');
+    el.loopClear.setAttribute('aria-expanded', 'false');
     paintIconButton(el.notes, 'notes', 'Edit notes');
     paintIconButton(el.bars, 'bars', barCountLabel(state.noteSteps));
     paintIconButton(el.drumsOpen, 'edit', 'Edit drums');
@@ -4014,8 +4067,8 @@ export async function createHostView({ lite } = {}) {
       clearTimeout(loopPushTimer);
       clearTimeout(patchTimer);
       clearTimeout(rollPaintTimer);
-      // A clear-hold pending past destroy would fire clearAllLoops on a null audio.
-      clearTimeout(clearHold);
+      // An open popover would outlive the screen it is anchored to.
+      clearPop?.close();
       // Same for a length-button hold armed but not yet fired.
       cancelBarsHold();
       for (const cancel of cancelLengthHolds) cancel();

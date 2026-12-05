@@ -16,6 +16,7 @@ import { createDrumGrid } from '../ui/drum-grid.js';
 import { renderNoteRoll, rollSelection, scrollRollToMidi, selectRollNotes, setRollPlayhead, setRollSelectMode, ROLL_KEY_PX, ROLL_RPAD_PX } from '../ui/note-roll.js';
 import { createSampleGrid } from '../ui/sample-grid.js';
 import { pressable, setControlEnabled, bindHoldTap } from '../ui/quiet-touch.js';
+import { openClearPopover } from '../ui/clear-popover.js';
 import { markPageEdges, markScrollEdges } from '../ui/scroll-edges.js';
 
 export async function createControllerView({ code, name } = {}) {
@@ -255,7 +256,7 @@ export async function createControllerView({ code, name } = {}) {
     pad.setLocked(false);
     el.pad.classList.remove('is-locked');
     setControlEnabled(el.loop, true);
-    setControlEnabled(el.loopClear, true);
+    syncClearEnabled();
     setControlEnabled(el.notes, true);
     setControlEnabled(el.transport, true);
     syncGuestHistory();
@@ -329,6 +330,7 @@ export async function createControllerView({ code, name } = {}) {
     setControlEnabled(el.noteRedo, state.canRedo);
     setControlEnabled(el.loopUndo, state.audioReady && state.canUndo);
     setControlEnabled(el.loopRedo, state.audioReady && state.canRedo);
+    syncClearEnabled();
   }
 
   let noteZoom = 0;
@@ -1183,6 +1185,7 @@ export async function createControllerView({ code, name } = {}) {
     if (mode === 'sampler' && state.recording) setRecording(false);
     if (state.padMode === 'sampler') state.samplerEdit = '';
     state.padMode = mode;
+    clearPop?.close();
     syncChrome();
     // Sampler lanes are one of the cases interpolated ticks still paint.
     scheduleGuestTick();
@@ -1420,6 +1423,7 @@ export async function createControllerView({ code, name } = {}) {
         }
         state.marks = marks;
         syncPadMarks();
+        syncClearEnabled();
         samplerUi.refreshErase();
         if (!el.notesSheet.hidden) {
           if ([...loopPlayers.values()].some((entry) => entry?.recording)) queueGuestNotes();
@@ -1548,6 +1552,7 @@ export async function createControllerView({ code, name } = {}) {
     // group selection both belong to the old view.
     state.rollView = null;
     setGuestSelectMode(false);
+    clearPop?.close();
     // The More sheet follows the playing instrument until a card reopens it.
     state.fxFor = state.instrument;
     socket.sendControl({ instrument: state.instrument });
@@ -1668,48 +1673,93 @@ export async function createControllerView({ code, name } = {}) {
 
   function paintGuestClear() {
     el.loopClear.replaceChildren(chipIcon('erase'));
-    el.loopClear.setAttribute('aria-label', 'Clear your loop — hold to clear all loops');
-    el.loopClear.title = 'Tap clears your loop. Hold clears all loops.';
+    el.loopClear.setAttribute('aria-label', 'Clear notes…');
+    el.loopClear.title = 'Clear notes…';
+    el.loopClear.setAttribute('aria-haspopup', 'menu');
+    el.loopClear.setAttribute('aria-expanded', 'false');
   }
 
-  /** Tap clears only your own loop; holding clears everyone's — the hold is
-   * the confirmation, so a stray tap can't wipe the whole jam. */
+  /** Trash is dead while nothing is recorded anywhere — there is no scope
+   * the popover could offer that would change anything. */
+  function syncClearEnabled() {
+    setControlEnabled(el.loopClear, state.audioReady && state.marks.length > 0);
+  }
+
+  /** Popover row 2 — every instrument in your loop, one undo entry on host. */
   function fireGuestClear(scope) {
     if (!state.audioReady) return;
     state.marks = scope === 'mine' ? state.marks.filter((mark) => mark.owner !== state.peerId) : [];
     syncPadMarks();
+    syncClearEnabled();
     if (!el.notesSheet.hidden) paintGuestNotes();
     socket.sendControl(scope === 'mine' ? { loop: 'clear', scope: 'mine' } : { loop: 'clear' });
   }
 
-  let guestClearHold = null;
-  const disarmGuestClear = () => {
-    el.loopClear.classList.remove('is-arming');
-    if (!guestClearHold) return;
-    clearTimeout(guestClearHold);
-    guestClearHold = null;
-  };
-  el.loopClear.addEventListener('pointerdown', () => {
-    if (!state.audioReady || guestClearHold) return;
-    el.loopClear.classList.add('is-arming');
-    guestClearHold = setTimeout(() => {
-      guestClearHold = null;
-      disarmGuestClear();
-      fireGuestClear('all');
-    }, 600);
-  });
-  el.loopClear.addEventListener('pointerup', () => {
-    if (!guestClearHold) {
-      el.loopClear.classList.remove('is-arming');
-      return;
-    }
-    disarmGuestClear();
-    fireGuestClear('mine');
-  });
-  // Dragging off or a cancelled press aborts the hold — no clear at all.
-  for (const type of ['pointerleave', 'pointercancel']) {
-    el.loopClear.addEventListener(type, disarmGuestClear);
+  /** Popover row 1 — one instrument of your loop, filtered optimistically so
+   * a reopened menu never counts notes the host has not confirmed yet. */
+  function fireGuestInstClear(instrument) {
+    if (!state.audioReady) return;
+    const inst = storedInstrument(instrument);
+    state.marks = state.marks.filter(
+      (mark) => !(mark.owner === state.peerId && storedInstrument(mark.instrument) === inst),
+    );
+    syncPadMarks();
+    syncClearEnabled();
+    if (!el.notesSheet.hidden) paintGuestNotes();
+    socket.sendControl({ loop: 'clear', scope: 'inst', instrument: inst });
   }
+
+  function clearTargetLabel(instrument) {
+    if (instrument === SAMPLER_INSTRUMENT) return 'Sampler';
+    return INSTRUMENTS.find((item) => item.id === instrument)?.label ?? instrument;
+  }
+
+  /** Tap opens the scoped-clear menu anchored under the button; the rows
+   * decide scope — a stray tap can't wipe the whole jam. */
+  let clearPop = null;
+  function openGuestClearPopover() {
+    const target = state.padMode === 'sampler' ? SAMPLER_INSTRUMENT : normalizeInstrument(state.instrument);
+    const counts = new Map();
+    for (const mark of state.marks) {
+      if (mark.owner !== state.peerId) continue;
+      const inst = storedInstrument(mark.instrument);
+      counts.set(inst, (counts.get(inst) ?? 0) + 1);
+    }
+    const rows = [];
+    const ownTarget = counts.get(target) ?? 0;
+    rows.push(
+      ownTarget
+        ? {
+            id: 'inst',
+            swatch: INSTRUMENT_COLORS[target] || '#e2b43a',
+            label: `Clear my ${clearTargetLabel(target)}`,
+            badge: ownTarget,
+            action: () => fireGuestInstClear(target),
+          }
+        : { id: 'inst', disabled: true, label: `No ${clearTargetLabel(target)} notes` },
+    );
+    const distinct = [...counts.keys()];
+    if (distinct.length > 1 || (distinct.length === 1 && distinct[0] !== target)) {
+      rows.push({
+        id: 'loop',
+        label: 'Clear my loop',
+        summary: distinct.map(clearTargetLabel).join(' · '),
+        action: () => fireGuestClear('mine'),
+      });
+    }
+    const othersPresent =
+      state.marks.some((mark) => mark.owner !== state.peerId) ||
+      [...loopPlayers.keys()].some((id) => id !== state.peerId && (loopPlayers.get(id)?.notes?.length ?? 0) > 0);
+    if (othersPresent) {
+      rows.push({ id: 'all', danger: true, label: 'Hold: Clear all', hold: () => fireGuestClear('all') });
+    }
+    clearPop = openClearPopover(el.loopClear, { mount: el.screen, rows });
+  }
+  el.loopClear.addEventListener('click', () => {
+    if (!state.audioReady || el.loopClear.getAttribute('aria-disabled') === 'true') return;
+    if (clearPop?.isOpen) clearPop.close();
+    else openGuestClearPopover();
+  });
 
   el.loopUndo.addEventListener('click', () => socket.sendControl({ history: 'undo' }));
   el.loopRedo.addEventListener('click', () => socket.sendControl({ history: 'redo' }));
@@ -1860,6 +1910,7 @@ export async function createControllerView({ code, name } = {}) {
     },
     destroy() {
       landscapeMq.removeEventListener('change', placeLandscapeChrome);
+      clearPop?.close();
       pad.destroy();
       drumGrid.destroy();
       samplerUi.destroy();
