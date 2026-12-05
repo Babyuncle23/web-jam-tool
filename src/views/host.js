@@ -364,10 +364,20 @@ export async function createHostView({ lite } = {}) {
   const ZONE_SPAN = { ninth: 0, seventh: 1, sus2: 2, sus4: 2, triad: 3 };
 
   function paintZone(y) {
+    if (y != null && padCovered()) return;
     const spans = el.zones?.children;
     if (!spans?.length) return;
     const hit = y == null ? -1 : ZONE_SPAN[extensionFromY(y)] ?? -1;
     [...spans].forEach((span, index) => span.classList.toggle('is-active', index === hit));
+  }
+
+  /** The pad's canvas is pointless under a fullscreen sheet or the SMP grid. */
+  function padCovered() {
+    return state.padMode === 'sampler' || !el.notesSheet.hidden || !el.drumsSheet.hidden;
+  }
+
+  function syncPadPaused() {
+    renderer.setPaused(padCovered());
   }
 
   function syncModeChrome() {
@@ -414,6 +424,7 @@ export async function createHostView({ lite } = {}) {
     } else {
       el.hint.textContent = 'X is the note. Hold and slide.';
     }
+    syncPadPaused();
   }
 
   /* ---------- Sequencer ---------- */
@@ -429,6 +440,7 @@ export async function createHostView({ lite } = {}) {
   /** Redo is personal like undo: each editor gets back only their own undos. */
   const ownFuture = new Map();
   let litStep = -1;
+  let lastBeatSeconds = 0;
 
   function pushCapped(stack, entry, cap = 40) {
     stack.push(entry);
@@ -790,7 +802,7 @@ export async function createHostView({ lite } = {}) {
 
   function highlightStep(step) {
     litStep = step;
-    drumGrid.setLit(step);
+    if (!el.drumsSheet.hidden) drumGrid.setLit(step);
     const running = Boolean(audio?.engine.transportRunning);
     const shown = running && step >= 0 ? step % Math.max(1, state.noteSteps) : parkedLoopStep();
     paintBar(shown);
@@ -808,7 +820,10 @@ export async function createHostView({ lite } = {}) {
     const pad = el.pad;
     if (!pad) return;
     const seconds = beatSeconds();
-    pad.style.setProperty('--beat-seconds', `${seconds}s`);
+    if (seconds !== lastBeatSeconds) {
+      lastBeatSeconds = seconds;
+      pad.style.setProperty('--beat-seconds', `${seconds}s`);
+    }
     if (!running) {
       pad.classList.remove('is-pulsing');
       return;
@@ -929,9 +944,13 @@ export async function createHostView({ lite } = {}) {
   el.drumsOpen?.addEventListener('click', () => {
     el.drumsSheet.hidden = false;
     renderSequencer();
+    // Steps kept landing while the sheet was shut — light the current one.
+    drumGrid.setLit(litStep);
+    syncPadPaused();
   });
   el.drumsClose?.addEventListener('click', () => {
     el.drumsSheet.hidden = true;
+    syncPadPaused();
   });
 
   /* ---------- Per-instrument and drum effects ---------- */
@@ -2468,9 +2487,11 @@ export async function createHostView({ lite } = {}) {
     paintRollInstrument();
     paintHostRoll();
     revealRoll();
+    syncPadPaused();
   });
   el.notesClose.addEventListener('click', () => {
     el.notesSheet.hidden = true;
+    syncPadPaused();
   });
   el.noteDuplicate?.addEventListener('click', () => {
     const created = duplicateShared('host', [...rollSelection(el.noteTape)]);

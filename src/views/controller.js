@@ -136,7 +136,7 @@ export async function createControllerView({ code, name } = {}) {
   );
   let guestSelectMode = false;
   const socket = new JamSocket();
-  const renderer = new TouchPadRenderer(el.canvas, { columns: 12 });
+  const renderer = new TouchPadRenderer(el.canvas, { columns: 12, maxRatio: 2 });
 
   function setStatus(text, stateName) {
     el.status.textContent = text;
@@ -145,7 +145,8 @@ export async function createControllerView({ code, name } = {}) {
 
   function updateKey() {
     const scale = SCALE_LABELS[state.scale] ?? state.scale;
-    el.key.textContent = `${state.root} · ${scale}`;
+    const text = `${state.root} · ${scale}`;
+    if (el.key.textContent !== text) el.key.textContent = text;
   }
 
   function setLabel(text) {
@@ -219,6 +220,7 @@ export async function createControllerView({ code, name } = {}) {
           : chords
             ? 'X is the chord. Y is triad, sus, 7th, 9th.'
             : 'X is one note in the host key.';
+    syncPadPaused();
   }
 
   /** Recorded loop notes of the selected instrument show as dots on the pad. */
@@ -228,6 +230,15 @@ export async function createControllerView({ code, name } = {}) {
       return;
     }
     renderer.setMarks(padNoteMarks(state.marks, state.instrument));
+  }
+
+  /** The pad's canvas is pointless under a fullscreen sheet or the SMP grid. */
+  function padCovered() {
+    return !el.notesSheet.hidden || !el.drumsSheet.hidden || state.padMode === 'sampler';
+  }
+
+  function syncPadPaused() {
+    renderer.setPaused(padCovered());
   }
 
   /** Section headers always read out the current value when collapsed. */
@@ -732,9 +743,11 @@ export async function createControllerView({ code, name } = {}) {
   el.drumsOpen?.addEventListener('click', () => {
     el.drumsSheet.hidden = false;
     drumGrid.render();
+    syncPadPaused();
   });
   el.drumsClose?.addEventListener('click', () => {
     el.drumsSheet.hidden = true;
+    syncPadPaused();
   });
   el.drumTransport?.addEventListener('click', () => {
     if (!state.audioReady) return;
@@ -887,12 +900,17 @@ export async function createControllerView({ code, name } = {}) {
     paintGuestBeats(step);
   }
 
+  let lastBeatSeconds = 0;
+
   function syncGuestPulse(running, step = 0, { retune = false } = {}) {
     const pad = el.pad;
     if (!pad) return;
     const bpm = Math.min(200, Math.max(40, Number(state.bpm) || 96));
     const seconds = 60 / bpm;
-    pad.style.setProperty('--beat-seconds', `${seconds}s`);
+    if (seconds !== lastBeatSeconds) {
+      lastBeatSeconds = seconds;
+      pad.style.setProperty('--beat-seconds', `${seconds}s`);
+    }
     if (!running) {
       pad.classList.remove('is-pulsing');
       return;
@@ -971,6 +989,7 @@ export async function createControllerView({ code, name } = {}) {
   }
 
   function syncGuestMasterSliders() {
+    if (el.masterSheet.hidden) return;
     el.masterSliders?.querySelectorAll('[data-master]').forEach((input) => {
       const key = input.dataset.master;
       if (input === guestMasterDrag) return;
@@ -1264,12 +1283,16 @@ export async function createControllerView({ code, name } = {}) {
         for (const spec of SAMPLE_BANK) {
           const next = payload.sampler.params[spec.id];
           if (!next) continue;
-          state.sampleParams[spec.id] = {
+          const params = {
             pitch: Math.round(Number(next.pitch) || 0),
             stretch: Number(next.stretch) || 1,
             volume: clampSampleVolume(next.volume ?? 1),
           };
-          samplerUi.updateParam(spec.id);
+          const current = state.sampleParams[spec.id];
+          state.sampleParams[spec.id] = params;
+          if (!current || current.pitch !== params.pitch || current.stretch !== params.stretch || current.volume !== params.volume) {
+            samplerUi.updateParam(spec.id);
+          }
         }
       }
       if (typeof payload.sampler.solo === 'boolean') samplerUi.setSoloRemote(payload.sampler.solo);
@@ -1328,7 +1351,7 @@ export async function createControllerView({ code, name } = {}) {
       showHostError(payload.audioError);
       return;
     }
-    if (payload?.audioReady) unlock();
+    if (payload?.audioReady && !state.audioReady) unlock();
   });
 
   let joined;
@@ -1616,12 +1639,14 @@ export async function createControllerView({ code, name } = {}) {
     paintRollInstrument();
     paintGuestNotes();
     revealRoll();
+    syncPadPaused();
   });
   el.noteDuplicate?.addEventListener('click', () => {
     socket.sendControl({ duplicateNotes: [...rollSelection(el.noteTape)] });
   });
   el.notesClose.addEventListener('click', () => {
     el.notesSheet.hidden = true;
+    syncPadPaused();
   });
   el.noteUndo.addEventListener('click', () => socket.sendControl({ history: 'undo' }));
   el.noteUndoAll.addEventListener('click', () => socket.sendControl({ history: 'undo-all' }));

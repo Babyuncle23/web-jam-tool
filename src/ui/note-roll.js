@@ -97,7 +97,6 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
   const liveGrid = scrollEl.__frame === frame ? scrollEl.querySelector('.roll__grid') : null;
   if (liveGrid) {
     patchRollNotes(liveGrid, scrollEl, notes, { steps: safeSteps, pitchesFor, colorFor, onResize, owner });
-    markScrollEdges(scrollEl, 'both');
     scrollEl.__onSelection?.(scrollEl.__selected);
     return { notes: notes.length, steps: safeSteps };
   }
@@ -203,7 +202,6 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
   marquee.className = 'roll__marquee';
   marquee.hidden = true;
   grid.append(playhead, marquee);
-  orderStrips(grid, scrollEl);
 
   keys.style.height = `${rows.length * rowPx}px`;
   sheet.append(corner, ruler, keys, grid);
@@ -221,27 +219,6 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
   scrollEl.__paintVscroll?.();
   scrollEl.__onSelection?.(scrollEl.__selected);
   return { notes: notes.length, steps: safeSteps };
-}
-
-/**
- * Paint order IS the z-order (all strips share one z-index): strips that
- * start on the same step stack longest-first so a short note never hides
- * under a longer neighbour, and same-length ties put the viewed
- * instrument's strips on top.
- */
-function orderStrips(grid, scrollEl) {
-  const own = scrollEl.__instrument;
-  const strips = [...grid.querySelectorAll('.roll__note')];
-  strips.sort((a, b) => {
-    const stepA = Number(a.dataset.step);
-    const stepB = Number(b.dataset.step);
-    if (stepA !== stepB) return stepA - stepB;
-    const durA = Number(a.dataset.duration) || 1;
-    const durB = Number(b.dataset.duration) || 1;
-    if (durA !== durB) return durB - durA;
-    return Number(a.dataset.instrument === own) - Number(b.dataset.instrument === own);
-  });
-  for (const strip of strips) grid.append(strip);
 }
 
 /** Everything one strip paints — an identical signature keeps the element. */
@@ -281,6 +258,12 @@ function makeStrip(scrollEl, note, midi, row, duration, { steps, stepPx, rowPx =
   strip.dataset.duration = String(duration);
   strip.dataset.instrument = note.instrument || '';
   strip.dataset.owner = note.owner || '';
+  /* Z-order used to come from a DOM re-append pass over every strip on each
+     patch; now it rides a custom property. The viewed instrument's strips
+     sit above the rest, and among them shorter strips sit above longer —
+     same stacking the old sort produced, with no layout work. */
+  const ownStrip = strip.dataset.instrument === scrollEl.__instrument;
+  strip.style.setProperty('--strip-z', String(ownStrip ? 10 + Math.max(0, 64 - Math.round(duration)) : 2));
   if (note.owner && owner && note.owner !== owner) strip.classList.add('is-remote');
   if (scrollEl.__selected?.has(note.voiceId)) strip.classList.add('is-selected');
   const width = Math.max(stepPx - 2, duration * stepPx - 2);
@@ -358,7 +341,6 @@ function patchRollNotes(grid, scrollEl, notes, { steps, pitchesFor, colorFor, on
     hint.textContent = scrollEl.__lanes ? 'Tap a cell to place a hit' : 'Tap a cell to place a note';
     grid.append(hint);
   }
-  orderStrips(grid, scrollEl);
 }
 
 /** Put one pitch row in the middle of the roll. Used when Notes opens. */

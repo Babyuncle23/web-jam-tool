@@ -26,6 +26,9 @@ export class TouchPad {
   /** @type {Map<number, { x: number, y: number }>} */
   #pointers = new Map();
   #bound = {};
+  /** Geometry cache: listeners only invalidate, the rect re-reads lazily. */
+  #rect = null;
+  #rectObserver = null;
 
   constructor(element, { onStart, onMove, onEnd, throttleMs = THROTTLE_MS, locked = false } = {}) {
     if (!element) throw new Error('TouchPad needs a DOM element');
@@ -52,6 +55,18 @@ export class TouchPad {
     this.#element.addEventListener('touchstart', this.#bound.touch, { passive: false });
     this.#element.addEventListener('contextmenu', this.#bound.menu);
     this.#element.addEventListener('selectstart', this.#bound.menu);
+
+    // No getBoundingClientRect inside scroll: handlers only drop the cache,
+    // the rect is re-measured at the next gesture (or read) instead.
+    this.#bound.invalidate = () => {
+      this.#rect = null;
+    };
+    this.#rectObserver = new ResizeObserver(this.#bound.invalidate);
+    this.#rectObserver.observe(this.#element);
+    window.addEventListener('resize', this.#bound.invalidate, { passive: true });
+    window.addEventListener('orientationchange', this.#bound.invalidate, { passive: true });
+    // capture — the pad can sit inside a nested scroller, scroll doesn't bubble.
+    window.addEventListener('scroll', this.#bound.invalidate, { passive: true, capture: true });
   }
 
   get activePointers() {
@@ -76,8 +91,13 @@ export class TouchPad {
     }
   }
 
+  /** Live throttle retune — the Lite rig uses it for a coarser move rate. */
+  setThrottleMs(ms) {
+    this.#throttleMs = Math.max(1, Number(ms) || THROTTLE_MS);
+  }
+
   toNormalised(event) {
-    const rect = this.#element.getBoundingClientRect();
+    const rect = (this.#rect ??= this.#element.getBoundingClientRect());
     const x = (event.clientX - rect.left) / rect.width;
     const y = 1 - (event.clientY - rect.top) / rect.height;
     return {
@@ -107,6 +127,8 @@ export class TouchPad {
     } catch {
       // ignore
     }
+    // One honest read per gesture start — the moves then run off the cache.
+    this.#rect = this.#element.getBoundingClientRect();
     const point = { ...this.toNormalised(event), direction: 'down' };
     this.#pointers.set(event.pointerId, point);
     this.#lastSent.set(event.pointerId, performance.now());
@@ -200,6 +222,10 @@ export class TouchPad {
     this.#element.removeEventListener('touchstart', this.#bound.touch);
     this.#element.removeEventListener('contextmenu', this.#bound.menu);
     this.#element.removeEventListener('selectstart', this.#bound.menu);
+    this.#rectObserver?.disconnect();
+    window.removeEventListener('resize', this.#bound.invalidate);
+    window.removeEventListener('orientationchange', this.#bound.invalidate);
+    window.removeEventListener('scroll', this.#bound.invalidate, { capture: true });
     for (const pointerId of [...this.#pointers.keys()]) {
       const point = this.#pointers.get(pointerId);
       this.#forget(pointerId);
@@ -234,11 +260,16 @@ export class TouchPadRenderer {
   #onResize;
   /** Cap on devicePixelRatio — lite paints fewer pixels per frame. 0/∞ = native. */
   #maxRatio;
+  /** The constructor's cap — setLite dips below it, never above. */
+  #baseMaxRatio;
   /** Lite: flat finger dot, baked note layer, ~30 fps paint cap. */
   #lite;
   #marksLayer = null;
   #paintTimer = null;
   #lastPaint = 0;
+  /** Covered pad (fullscreen sheet / SMP grid): no repaints, one on uncover. */
+  #paused = false;
+  #dirty = false;
 
   constructor(canvas, { columns = 12, maxRatio = 0, lite = false } = {}) {
     this.#canvas = canvas;
@@ -248,6 +279,7 @@ export class TouchPadRenderer {
     this.#columns = columns;
     this.#lite = Boolean(lite);
     this.#maxRatio = Number(maxRatio) > 0 ? Number(maxRatio) : Infinity;
+    this.#baseMaxRatio = this.#maxRatio;
     if (!this.#lite) this.#buildGlow();
     this.resize();
     this.#onResize = () => {
@@ -302,9 +334,34 @@ export class TouchPadRenderer {
   setLite(lite) {
     const next = Boolean(lite);
     if (next === this.#lite) return;
+    const previousRatio = this.#ratio();
     this.#lite = next;
+    // Lite caps the backing store at 1.5× — the marks layer bakes in both
+    // modes now, so only a real ratio change needs a rebuild.
+    this.#maxRatio = next ? Math.min(this.#baseMaxRatio, 1.5) : this.#baseMaxRatio;
     if (!next && !this.#glow) this.#buildGlow();
-    this.#buildMarksLayer();
+    if (this.#ratio() !== previousRatio) this.resize();
+    else this.#schedule();
+  }
+
+  /**
+   * A fullscreen sheet (Notes/Drums) or the SMP grid hides the pad entirely:
+   * scheduled work just marks the canvas dirty, and uncovering repaints once.
+   */
+  setPaused(paused) {
+    const next = Boolean(paused);
+    if (next === this.#paused) return;
+    this.#paused = next;
+    if (next) {
+      if (this.#frame) cancelAnimationFrame(this.#frame);
+      this.#frame = null;
+      clearTimeout(this.#paintTimer);
+      this.#paintTimer = null;
+      this.#dirty = true;
+      return;
+    }
+    if (!this.#dirty) return;
+    this.#dirty = false;
     this.#schedule();
   }
 
@@ -474,14 +531,14 @@ export class TouchPadRenderer {
   }
 
   /**
-   * Lite bakes the note dots into an offscreen canvas: a busy loop used to
-   * cost a stroke+fill per dot on every repaint, now it is one blit.
+   * The note dots bake into an offscreen canvas: a busy loop used to cost a
+   * stroke+fill per dot on every repaint, now it is one blit in both modes.
    * Rebuilt only when the marks or the size change; halos stay dynamic.
    */
   #buildMarksLayer() {
     this.#marksLayer = null;
     const { width, height } = this.#size;
-    if (!this.#lite || width < 1 || height < 1 || !this.#marks.length) return;
+    if (width < 1 || height < 1 || !this.#marks.length) return;
     const ratio = this.#ratio();
     const canvas = document.createElement('canvas');
     canvas.width = Math.floor(width * ratio);
@@ -503,6 +560,10 @@ export class TouchPadRenderer {
   }
 
   #schedule() {
+    if (this.#paused) {
+      this.#dirty = true;
+      return;
+    }
     if (this.#frame || this.#paintTimer) return;
     /** Lite caps repaints near 30 fps: during a slide + playing loop the
      * update, lit-step and marks events can otherwise burst past 60. */
@@ -576,7 +637,7 @@ export class TouchPadRenderer {
         ctx.fillStyle = 'rgba(242, 193, 75, 0.3)';
         ctx.fill();
       }
-      // In lite the base dots are baked into #marksLayer above.
+      // The base dots are baked into #marksLayer above.
       if (!this.#marksLayer) {
         ctx.beginPath();
         ctx.arc(x, y, mark.radius, 0, Math.PI * 2);

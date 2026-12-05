@@ -908,17 +908,46 @@ input[type='range'] {
   margin: 0 auto;
 }
 
-/* Holding the clear button arms the all-loops wipe. */
+/* Holding the clear button arms the all-loops wipe. The timed fill rides a
+   composited pseudo-element — the old inset box-shadow repainted each frame.
+   Element children rise above the fill; bare text reads through the alpha. */
+.is-arming,
+.is-arming--dup {
+  position: relative;
+  overflow: hidden;
+}
+
+.is-arming > *,
+.is-arming--dup > * {
+  position: relative;
+  z-index: 1;
+}
+
+.is-arming::after,
+.is-arming--dup::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  transform: scale(0);
+}
+
 .play-bar .btn--icon.is-arming,
 .btn--icon.is-arming {
   background: rgba(196, 81, 44, 0.28);
   border-color: #c4512c;
+}
+
+.is-arming::after {
+  background: rgba(196, 81, 44, 0.6);
   animation: clear-arm 0.6s linear forwards;
 }
 
 @keyframes clear-arm {
-  from { box-shadow: inset 0 0 0 0 rgba(196, 81, 44, 0.7); }
-  to { box-shadow: inset 0 0 0 26px rgba(196, 81, 44, 0.7); }
+  from { transform: scale(0); }
+  to { transform: scale(1); }
 }
 
 /* Holding a length control on a grow arms the copy: same timed fill as
@@ -926,12 +955,16 @@ input[type='range'] {
 .is-arming--dup {
   background: rgb(var(--sun-rgb) / 0.22);
   border-color: var(--sun);
+}
+
+.is-arming--dup::after {
+  background: rgb(var(--sun-rgb) / 0.6);
   animation: dup-arm 0.6s linear forwards;
 }
 
 @keyframes dup-arm {
-  from { box-shadow: inset 0 0 0 0 rgb(var(--sun-rgb) / 0.6); }
-  to { box-shadow: inset 0 0 0 30px rgb(var(--sun-rgb) / 0.6); }
+  from { transform: scale(0); }
+  to { transform: scale(1); }
 }
 
 .play-bar .chip-label {
@@ -1641,7 +1674,7 @@ input[type='range'] {
   position: sticky;
   top: 0;
   left: 0;
-  z-index: 5;
+  z-index: 105;
   background: var(--bg-panel);
   border-right: 2px solid var(--ink);
   border-bottom: 2px solid var(--ink);
@@ -1652,7 +1685,7 @@ input[type='range'] {
   grid-row: 2;
   position: sticky;
   left: 0;
-  z-index: 4;
+  z-index: 100;
   background: var(--bg-panel);
   border-right: 2px solid var(--ink);
 }
@@ -1708,7 +1741,7 @@ input[type='range'] {
   position: sticky;
   top: 0;
   /* Above every strip — a dragged or selected note slides under the ruler. */
-  z-index: 4;
+  z-index: 100;
   height: 26px;
   background: var(--bg-panel);
   border-bottom: 2px solid var(--ink);
@@ -1742,6 +1775,7 @@ input[type='range'] {
   grid-column: 2;
   grid-row: 2;
   position: relative;
+  contain: layout style;
   background: var(--bg-elevated);
   /* Strips stay inside the note field — a drag or a wrap-around tail never
      paints over the time ruler or the keys column. */
@@ -1757,7 +1791,7 @@ input[type='range'] {
 .roll__note.is-selected {
   outline: 3px solid var(--ink);
   outline-offset: 1px;
-  z-index: 3;
+  z-index: 80;
 }
 
 .roll__note.is-remote {
@@ -1768,12 +1802,12 @@ input[type='range'] {
 .roll__note.is-undo-preview {
   outline: 3px solid rgb(var(--sun-rgb) / 0.9);
   outline-offset: 1px;
-  z-index: 3;
+  z-index: 80;
 }
 
 .roll__marquee {
   position: absolute;
-  z-index: 5;
+  z-index: 95;
   border: 2px solid var(--ink);
   background: rgba(224, 161, 46, 0.28);
   pointer-events: none;
@@ -1781,7 +1815,9 @@ input[type='range'] {
 
 .roll__note {
   position: absolute;
-  z-index: 2;
+  /* JS sets --strip-z per strip: 2 for other instruments, up to ~73 for the
+     viewed one — selected/undo-preview still win via the rules above. */
+  z-index: var(--strip-z, 2);
   justify-content: flex-start;
   height: 22px;
   border: 2px solid var(--ink);
@@ -1840,7 +1876,7 @@ input[type='range'] {
   position: sticky;
   top: 0;
   right: 0;
-  z-index: 8;
+  z-index: 110;
   pointer-events: none;
 }
 
@@ -1920,7 +1956,7 @@ input[type='range'] {
   background: #c4512c;
   transform: translateX(-50%);
   pointer-events: none;
-  z-index: 4;
+  z-index: 90;
 }
 
 .roll-actions {
@@ -2189,6 +2225,7 @@ input[type='range'] {
   position: relative;
   width: 100%;
   height: 100%;
+  contain: layout style paint;
   border-radius: 20px;
   border: 1px solid var(--line);
   background:
@@ -2219,12 +2256,14 @@ input[type='range'] {
   left: 50%;
   top: 50%;
   z-index: 1;
-  width: min(52%, 240px);
+  /* Bigger disc with a multi-stop falloff — reads like the old blur(30px)
+     but animates entirely on the compositor, no per-frame blur shader. */
+  width: min(74%, 340px);
   aspect-ratio: 1;
   border-radius: 50%;
   pointer-events: none;
-  background: radial-gradient(circle, rgba(255, 220, 130, 0.55) 0%, rgb(var(--sun-rgb) / 0.3) 46%, rgb(var(--sun-rgb) / 0) 76%);
-  filter: blur(30px);
+  background:
+    radial-gradient(circle, rgba(255, 220, 130, 0.5) 0%, rgb(var(--sun-rgb) / 0.28) 34%, rgb(var(--sun-rgb) / 0.11) 58%, rgb(var(--sun-rgb) / 0) 78%);
   opacity: 0;
   transform: translate(-50%, -50%);
   animation-name: none;
@@ -2241,7 +2280,8 @@ input[type='range'] {
 /* While a take is open the pad heart burns red-pink instead of sun —
    the same beat-locked pulse, so recording reads at a glance. */
 .pad.is-recording .pad__pulse {
-  background: radial-gradient(circle, rgba(255, 105, 152, 0.6) 0%, rgba(255, 64, 118, 0.3) 46%, rgba(255, 64, 118, 0) 76%);
+  background:
+    radial-gradient(circle, rgba(255, 105, 152, 0.55) 0%, rgba(255, 64, 118, 0.26) 34%, rgba(255, 64, 118, 0.1) 58%, rgba(255, 64, 118, 0) 78%);
   animation-name: pad-beat;
   animation-duration: calc(var(--beat-seconds, 0.625s) * 4);
   animation-timing-function: linear;
