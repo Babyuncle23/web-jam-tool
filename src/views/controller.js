@@ -5,7 +5,7 @@
  */
 
 import { TouchPad, TouchPadRenderer } from '../ui/touch-pad.js';
-import { INSTRUMENT_COLORS, INSTRUMENT_IDS, INSTRUMENTS, LOOP_STEPS, NOTE_NAMES, SCALE_LABELS, SCALES, SAMPLER_INSTRUMENT, defaultOctaves, extensionFromY, instrumentHomeMidi, midiInScale, normalizeInstrument, padNoteMarks, pitchChoice, resolveGesture, storedInstrument } from '../audio/synth.js';
+import { INSTRUMENT_COLORS, INSTRUMENT_IDS, INSTRUMENTS, LOOP_STEPS, NOTE_NAMES, SCALE_LABELS, SCALES, SAMPLER_INSTRUMENT, defaultOctaves, extensionFromY, instrumentHomeMidi, midiInScale, normalizeInstrument, padNoteMarks, padScaleColumns, pitchChoice, resolveGesture, storedInstrument } from '../audio/synth.js';
 import { SAMPLE_BANK, clampSampleVolume, defaultSampleParams, sampleMode } from '../audio/sampler.js';
 import { FX_COLORS, FX_FULL_LABELS, FX_PAD_DIVISIONS, clampFx, defaultFxState, defaultLevels, instrumentFxSpecs, masterCutoffHz, masterHipassHz, REPEAT_ORDER } from '../audio/effects.js';
 import { DEFAULT_MASTER_GAIN } from '../audio/engine.js';
@@ -213,7 +213,27 @@ export async function createControllerView({ code, name } = {}) {
           : chords
             ? 'X is the chord. Y is triad, sus, 7th, 9th.'
             : 'X is one note in the host key.';
+    syncHintSeen();
+    syncScaleGrid();
     syncPadPaused();
+  }
+
+  /** The onboarding hint survives mode flips only until the first notes touch. */
+  let hintSeen = false;
+
+  function syncHintSeen() {
+    el.pad.classList.toggle('is-hint-seen', hintSeen && state.padMode === 'notes');
+  }
+
+  /** Bottom rail of note names: follows key, scale, octave and mode. */
+  function syncScaleGrid() {
+    const instrument = normalizeInstrument(state.instrument);
+    const chords = state.padMode === 'notes' && state.mode === 'chords' && instrument !== 'bass';
+    renderer.setScaleGrid({
+      columns: padScaleColumns(state.root, state.scale, state.octaves[instrument] ?? defaultOctaves()[instrument]),
+      dimmed: chords,
+      visible: state.padMode === 'notes',
+    });
   }
 
   /** Recorded loop notes of the selected instrument show as dots on the pad. */
@@ -849,6 +869,7 @@ export async function createControllerView({ code, name } = {}) {
       octaveName.textContent = `Octave · ${value}`;
       state.octaves[target] = value;
       socket.sendControlThrottled({ octave: { instrument: target, value } });
+      syncScaleGrid();
     });
     octaveRow.append(octaveName, octave);
     rows.push(octaveRow);
@@ -1436,6 +1457,9 @@ export async function createControllerView({ code, name } = {}) {
       }
     }
     updateKey();
+    // Root / scale / octaves may all have shifted above — the label rail
+    // rebuilds only when its inputs actually changed.
+    syncScaleGrid();
     if (payload?.audioError) {
       showHostError(payload.audioError);
       return;
@@ -1490,6 +1514,10 @@ export async function createControllerView({ code, name } = {}) {
         return;
       }
       if (!state.audioReady) return;
+      if (!hintSeen) {
+        hintSeen = true;
+        syncHintSeen();
+      }
       fingerInstruments.set(point.id, state.instrument);
       socket.sendTouch(touchPayload(point));
       el.pad.classList.add('is-active');

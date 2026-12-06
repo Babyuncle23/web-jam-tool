@@ -9,6 +9,14 @@ import { chipIcon } from './icons.js';
 
 export const HELP_SECTIONS = [
   {
+    title: 'Touch pad',
+    items: [
+      { icon: 'tap', keys: 'hold · slide', text: 'X is the note — each column is one step of the session key. Press and slide to move it.' },
+      { icon: 'chords', keys: 'chords', text: 'In Chords, X picks the chord root and Y picks triad, sus, 7th or 9th. Bass always plays single roots.' },
+      { icon: 'detail', keys: 'labels', text: 'The bottom row names every scale note: gold columns with an octave number are the key note, brighter ones are its fifth.' },
+    ],
+  },
+  {
     title: 'Tap or hold',
     items: [
       { icon: 'erase', keys: 'tap · hold', text: 'Tap clears your loop — a held press clears every loop.' },

@@ -270,6 +270,11 @@ export class TouchPadRenderer {
   /** Covered pad (fullscreen sheet / SMP grid): no repaints, one on uncover. */
   #paused = false;
   #dirty = false;
+  /** Scale-label rail config — pure metadata from padScaleColumns(). */
+  #scaleGrid = { columns: [], dimmed: false, visible: false };
+  /** Per-column label geometry kept from #buildGrid for the touch highlight. */
+  #labelMeta = [];
+  #labelFontSize = 11;
 
   constructor(canvas, { columns = 12, maxRatio = 0, lite = false } = {}) {
     this.#canvas = canvas;
@@ -304,6 +309,33 @@ export class TouchPadRenderer {
     const next = mode === 'chords' || mode === 'fx' ? mode : 'single';
     if (next === this.#mode) return;
     this.#mode = next;
+    this.#buildGrid();
+    this.#schedule();
+  }
+
+  /**
+   * The bottom rail of scale labels, baked into the grid layer. `columns`
+   * comes from padScaleColumns() — the renderer keeps no music theory.
+   * `dimmed` drops the whole layer to 0.65× (Chords, except bass);
+   * `visible: false` wipes it for SMP/FX.
+   */
+  setScaleGrid({ columns, dimmed, visible } = {}) {
+    const list = Array.isArray(columns) ? columns.slice(0, this.#columns) : [];
+    const next = {
+      columns: list,
+      dimmed: Boolean(dimmed),
+      visible: visible !== false && list.length > 0,
+    };
+    const prev = this.#scaleGrid;
+    if (
+      prev.visible === next.visible &&
+      prev.dimmed === next.dimmed &&
+      prev.columns.length === next.columns.length &&
+      prev.columns.every((col, i) => col.label === list[i].label && col.role === list[i].role)
+    ) {
+      return;
+    }
+    this.#scaleGrid = next;
     this.#buildGrid();
     this.#schedule();
   }
@@ -433,10 +465,19 @@ export class TouchPadRenderer {
     canvas.height = Math.floor(height * ratio);
     const ctx = canvas.getContext('2d');
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    this.#labelMeta = [];
     if (this.#mode === 'fx') {
       this.#paintFxGrid(ctx, width, height);
       this.#grid = canvas;
       return;
+    }
+    const columnWidth = width / this.#columns;
+    const labels = this.#scaleGrid.visible ? this.#scaleGrid.columns : [];
+    // Tonic columns get a soft full-height tint before the separator lines,
+    // so the 1px grid strokes stay crisp on top of it.
+    ctx.fillStyle = 'rgba(242, 193, 75, 0.08)';
+    for (let i = 0; i < labels.length; i += 1) {
+      if (labels[i]?.role === 'root') ctx.fillRect(columnWidth * i, 0, columnWidth, height);
     }
     ctx.strokeStyle = 'rgba(214, 205, 176, 0.16)';
     ctx.lineWidth = 1;
@@ -458,7 +499,40 @@ export class TouchPadRenderer {
         ctx.stroke();
       }
     }
+    this.#paintScaleLabels(ctx, width, height, columnWidth, labels);
     this.#grid = canvas;
+  }
+
+  /**
+   * The 20px label rail along the bottom edge: tonic names in bold gold with
+   * an octave number and a small underline tick, fifths in bright cream,
+   * the rest dimmer — a three-level hierarchy so the key reads at a glance.
+   * Narrow columns shrink the font so 'F#4' still fits on a 320px phone.
+   */
+  #paintScaleLabels(ctx, width, height, columnWidth, labels) {
+    if (!labels.length) return;
+    const fontSize = Math.max(9.5, Math.min(11, Math.floor(columnWidth * 0.34)));
+    this.#labelFontSize = fontSize;
+    const STYLE = {
+      root: { weight: 700, fill: 'rgba(242, 193, 75, 0.85)' },
+      fifth: { weight: 600, fill: 'rgba(242, 236, 216, 0.65)' },
+      step: { weight: 500, fill: 'rgba(242, 236, 216, 0.42)' },
+    };
+    ctx.save();
+    if (this.#scaleGrid.dimmed) ctx.globalAlpha = 0.65;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    for (let i = 0; i < labels.length; i += 1) {
+      const col = labels[i];
+      const style = STYLE[col?.role] ?? STYLE.step;
+      const x = columnWidth * (i + 0.5);
+      ctx.font = `${style.weight} ${fontSize}px system-ui, sans-serif`;
+      ctx.fillStyle = style.fill;
+      ctx.fillText(col.label, x, height - 10);
+      if (col.role === 'root') ctx.fillRect(x - 6, height - 6, 12, 2);
+      this.#labelMeta[i] = { x, label: col.label, weight: style.weight };
+    }
+    ctx.restore();
   }
 
   /**
@@ -621,6 +695,17 @@ export class TouchPadRenderer {
       const column = Math.min(this.#columns - 1, Math.max(0, Math.floor(point.x * this.#columns)));
       ctx.fillStyle = 'rgba(242, 193, 75, 0.24)';
       ctx.fillRect(column * columnWidth, 0, columnWidth, height);
+      // The held column's label re-reads in bright ink over the finger tint —
+      // one fillText per finger, same weight as the baked label: no halo.
+      const meta = this.#labelMeta[column];
+      if (meta) {
+        ctx.globalAlpha = 1;
+        ctx.font = `${meta.weight} ${this.#labelFontSize}px system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = '#fff6e4';
+        ctx.fillText(meta.label, meta.x, height - 10);
+      }
     }
 
     if (this.#marksLayer) ctx.drawImage(this.#marksLayer, 0, 0, width, height);

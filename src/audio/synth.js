@@ -220,6 +220,39 @@ export function midiInScale(midi, root, scale) {
 }
 
 /**
+ * One pad column → the scale note a finger there voices, for the label rail
+ * the pad renderer bakes into its offscreen grid. `role` is 'root' on the
+ * tonic columns, 'fifth' on the perfect fifth, 'step' elsewhere; only roots
+ * carry the octave number in `label`. `register` is the picked instrument's
+ * octave slider value, clamped like instrumentHomeMidi().
+ */
+export function padScaleColumns(root, scale, register, columns = 12) {
+  const name = NOTE_NAMES.includes(root) ? root : 'C';
+  const steps = SCALES[scale] ? scale : 'major';
+  const octave = Number.isFinite(Number(register))
+    ? Math.min(6, Math.max(1, Math.round(Number(register))))
+    : DEFAULT_OCTAVE;
+  const rootMidi = noteNameToMidi(name, octave);
+  const count = Math.max(1, Math.round(Number(columns)) || 12);
+  const labels = [];
+  for (let degree = 0; degree < count; degree += 1) {
+    const midi = scaleDegreeToMidi(rootMidi, steps, degree);
+    const interval = mod12(midi - rootMidi);
+    const role = interval === 0 ? 'root' : interval === 7 ? 'fifth' : 'step';
+    const noteName = NOTE_NAMES[mod12(midi)];
+    labels.push({
+      degree,
+      midi,
+      interval,
+      role,
+      name: noteName,
+      label: role === 'root' ? midiToName(midi) : noteName,
+    });
+  }
+  return labels;
+}
+
+/**
  * Chords mode, bottom → top: triad, sus2, sus4, seventh, ninth.
  * The split inside the sus band is how both suspensions stay reachable.
  * The pad renderer draws these same edges, so they are exported.

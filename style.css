@@ -2462,13 +2462,24 @@ input[type='range'] {
   100% { opacity: 0; transform: translate(-50%, -50%) scale(1.1); }
 }
 
+/* Centered pill parked above the 20px scale-label rail: legible until the
+   first touch, then it fades for the rest of the session (is-hint-seen). */
 .pad__hint {
   position: absolute;
-  inset: auto 10px 10px;
+  left: 50%;
+  right: auto;
+  bottom: 30px;
+  transform: translateX(-50%);
   z-index: 2;
   margin: 0;
+  width: fit-content;
+  max-width: calc(100% - 88px);
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(18, 24, 14, 0.72);
+  border: 1px solid rgba(242, 236, 216, 0.16);
   text-align: center;
-  color: var(--text-dim);
+  color: var(--ink);
   font-size: 13px;
   line-height: 1.2;
   pointer-events: none;
@@ -2476,7 +2487,8 @@ input[type='range'] {
 }
 
 .pad.is-active .pad__hint,
-.pad.is-locked .pad__hint {
+.pad.is-locked .pad__hint,
+.pad.is-hint-seen .pad__hint {
   opacity: 0;
 }
 
@@ -2544,7 +2556,8 @@ input[type='range'] {
   position: absolute;
   top: 12px;
   right: 10px;
-  bottom: 12px;
+  /* Parked above the 20px scale-label rail so 'triad' never sits on names. */
+  bottom: 30px;
   z-index: 2;
   display: flex;
   flex-direction: column;
@@ -2972,9 +2985,9 @@ input[type='range'] {
   display: none;
 }
 
-/* The hint moves up top, over the empty first pad row. */
+/* The hint moves up top, over the empty first pad row — same centered pill. */
 .pad.is-sampler .pad__hint {
-  inset: 8px 10px auto;
+  inset: 8px auto auto 50%;
 }
 
 /* Lane rows in the note roll: pad names instead of pitch labels. */

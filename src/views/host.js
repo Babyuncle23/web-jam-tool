@@ -32,6 +32,7 @@ import {
   normalizeInstrument,
   midiInScale,
   padNoteMarks,
+  padScaleColumns,
   pitchChoice,
   resolveGesture,
   storedInstrument,
@@ -390,6 +391,7 @@ export async function createHostView({ lite } = {}) {
     el.rootName.textContent = note;
     el.rootChips.querySelectorAll('.chip').forEach((chip) => chip.classList.toggle('is-picked', chip.dataset.root === note));
     paintSecValues();
+    syncScaleGrid();
     publishHarmony();
     if (!el.notesSheet.hidden) paintHostRoll();
   }
@@ -418,6 +420,24 @@ export async function createHostView({ lite } = {}) {
 
   function syncPadPaused() {
     renderer.setPaused(padCovered());
+  }
+
+  /** The onboarding hint survives mode flips only until the first notes touch. */
+  let hintSeen = false;
+
+  function syncHintSeen() {
+    el.pad.classList.toggle('is-hint-seen', hintSeen && state.padMode === 'notes');
+  }
+
+  /** Bottom rail of note names: follows key, scale, octave and mode. */
+  function syncScaleGrid() {
+    const instrument = normalizeInstrument(state.instrument);
+    const chords = state.padMode === 'notes' && state.mode === 'chords' && instrument !== 'bass';
+    renderer.setScaleGrid({
+      columns: padScaleColumns(state.root, state.scale, state.octaves[instrument] ?? defaultOctaves()[instrument]),
+      dimmed: chords,
+      visible: state.padMode === 'notes',
+    });
   }
 
   function syncModeChrome() {
@@ -464,6 +484,8 @@ export async function createHostView({ lite } = {}) {
     } else {
       el.hint.textContent = 'X is the note. Hold and slide.';
     }
+    syncHintSeen();
+    syncScaleGrid();
     syncPadPaused();
   }
 
@@ -1775,6 +1797,7 @@ export async function createHostView({ lite } = {}) {
       audio?.synth.setScale(state.scale);
       selectInRow(el.hostScreen.querySelector('#harmony-row'), 'scale', state.scale, 'is-picked');
       paintSecValues();
+      syncScaleGrid();
       publishHarmony();
       if (!el.notesSheet.hidden) paintHostRoll();
     }
@@ -2760,6 +2783,7 @@ export async function createHostView({ lite } = {}) {
       state.octaves[instrument] = value;
       audio?.synth.setInstrumentOctave(instrument, value);
       queuePatch({ octaves: { [instrument]: value } });
+      syncScaleGrid();
     });
     octaveRow.append(octaveName, octave);
     rows.push(octaveRow);
@@ -3306,6 +3330,10 @@ export async function createHostView({ lite } = {}) {
         fxPadDown(point);
         return;
       }
+      if (!hintSeen) {
+        hintSeen = true;
+        syncHintSeen();
+      }
       soundTouch({ ...point, id: `host:${point.id}`, name: 'host', instrument: state.instrument, mode: state.mode });
     },
     onMove: (point) => {
@@ -3366,6 +3394,7 @@ export async function createHostView({ lite } = {}) {
     audio?.synth.setInstrumentOctave(instrument, value);
     if (state.fxFor === instrument && !el.fxSheet.hidden) renderFxSliders();
     queuePatch({ octaves: { [instrument]: value } });
+    syncScaleGrid();
   }
 
   function applyGuestLevel(data) {
