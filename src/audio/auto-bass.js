@@ -542,19 +542,20 @@ const PRESET_BPM = { four: 120, break: 92, offbeat: 123, drill: 142, dnb: 174, j
 
 /** Continuous bass behaviour each reference style pulls toward. */
 const PRESET_PARAMS = {
-  four: { kickLock: 1, offbeatPump: 0.6, sustainCap: 0.7, staccato: 0.2, slideProb: 0.1, snareDodge: 0.4, ghostProb: 0.15 },
-  break: { kickLock: 0.9, offbeatPump: 0.3, sustainCap: 0.55, staccato: 0.35, slideProb: 0.2, snareDodge: 0.5, ghostProb: 0.3 },
-  offbeat: { kickLock: 0.8, offbeatPump: 0.9, sustainCap: 0.6, staccato: 0.3, slideProb: 0.15, snareDodge: 0.5, ghostProb: 0.2 },
-  drill: { kickLock: 0.85, offbeatPump: 0.4, sustainCap: 0.5, staccato: 0.45, slideProb: 0.55, snareDodge: 0.6, ghostProb: 0.35 },
-  dnb: { kickLock: 0.7, offbeatPump: 0.3, sustainCap: 0.8, staccato: 0.15, slideProb: 0.35, snareDodge: 0.3, ghostProb: 0.45 },
-  jersey: { kickLock: 0.9, offbeatPump: 0.5, sustainCap: 0.5, staccato: 0.5, slideProb: 0.25, snareDodge: 0.4, ghostProb: 0.4 },
-  trap: { kickLock: 0.8, offbeatPump: 0.35, sustainCap: 0.6, staccato: 0.4, slideProb: 0.5, snareDodge: 0.55, ghostProb: 0.3 },
-  clear: { kickLock: 0, offbeatPump: 0.2, sustainCap: 0.85, staccato: 0.1, slideProb: 0.05, snareDodge: 0, ghostProb: 0.05 },
+  four: { kickLock: 1, offbeatPump: 0.6, sustainCap: 0.7, staccato: 0.2, slideProb: 0.1, snareDodge: 0.4, ghostProb: 0.15, heavy808: 0 },
+  break: { kickLock: 0.9, offbeatPump: 0.3, sustainCap: 0.55, staccato: 0.35, slideProb: 0.2, snareDodge: 0.5, ghostProb: 0.3, heavy808: 0 },
+  offbeat: { kickLock: 0.8, offbeatPump: 0.9, sustainCap: 0.6, staccato: 0.3, slideProb: 0.15, snareDodge: 0.5, ghostProb: 0.2, heavy808: 0 },
+  drill: { kickLock: 0.85, offbeatPump: 0.06, sustainCap: 0.88, staccato: 0.08, slideProb: 0.65, snareDodge: 0.96, ghostProb: 0.05, heavy808: 1 },
+  dnb: { kickLock: 0.7, offbeatPump: 0.3, sustainCap: 0.8, staccato: 0.15, slideProb: 0.35, snareDodge: 0.3, ghostProb: 0.45, heavy808: 0 },
+  jersey: { kickLock: 0.9, offbeatPump: 0.5, sustainCap: 0.5, staccato: 0.5, slideProb: 0.25, snareDodge: 0.4, ghostProb: 0.4, heavy808: 0 },
+  trap: { kickLock: 0.9, offbeatPump: 0.04, sustainCap: 0.94, staccato: 0.04, slideProb: 0.45, snareDodge: 0.98, ghostProb: 0.04, heavy808: 1 },
+  clear: { kickLock: 0, offbeatPump: 0.2, sustainCap: 0.85, staccato: 0.1, slideProb: 0.05, snareDodge: 0, ghostProb: 0.05, heavy808: 0 },
 };
 
 const TRESILLO = new Set([0, 3, 6, 8, 11, 14]); // 3+3+2 per 16 steps
 const JERSEY_KICK = new Set([0, 4, 8, 11]);
 const OFFBEATS = new Set([2, 6, 10, 14]);
+const ACCENT_808 = new Set([6, 10, 14, 22, 26, 30]); // syncopated 808 spots per 32-step cycle
 const BACKBEAT = new Set([4, 12]);
 const QUARTERS = new Set([0, 4, 8, 12]);
 const GRID_TRACKS = ['kick', 'snare', 'hat', 'clap', 'openhat', 'tom', 'cowbell', 'rimshot'];
@@ -652,7 +653,7 @@ export function analyzeRhythmProfile(drums = null) {
   });
   const params = {};
   for (const key of Object.keys(PRESET_PARAMS.break)) {
-    params[key] = centroids.reduce((acc, c, i) => acc + c.params[key] * weights[i], 0) / (sum || 1);
+    params[key] = centroids.reduce((acc, c, i) => acc + (c.params[key] ?? 0) * weights[i], 0) / (sum || 1);
   }
   let best = 0;
   for (let i = 1; i < centroids.length; i += 1) if (weights[i] > weights[best]) best = i;
@@ -693,6 +694,8 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
 
   const profile = drums ? analyzeRhythmProfile(drums) : null;
   const variant = drums ? VARIANT_DECK[Math.abs(Math.round(rollIndex)) % VARIANT_DECK.length] : 'classic';
+  const heavy = profile?.params?.heavy808 ?? 0;
+  const heavyOn = heavy >= 0.5;
 
   /** One 16-slot groove for the whole loop — repetition is the safe part (legacy path). */
   const slots = new Array(steps).fill(null);
@@ -723,60 +726,162 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
     const tripAt = (s) => GRID_TRACKS.some((t) => cell(t, s)?.on && cell(t, s)?.division === 3);
     const free = (s) => s > 0 && s < steps && !slots[s];
 
+    // Chord changes drive the rhythm: span boundaries are planted before any
+    // variant runs so a passing figure can never sit on — or erase — a turn.
+    const spanStarts = new Set([0]);
+    for (const span of spans || []) {
+      if (span.from > 0 && span.from < steps) spanStarts.add(span.from);
+    }
+    for (const s of spanStarts) slots[s] = 'root';
+
     for (let s = 0; s < steps; s += 1) {
-      if (s % 2 === 1) continue; // odd 16ths are approach-only — planted below.
+      if (s % 2 === 1 || slots[s]) continue; // odd 16ths are approach-only — planted below.
       if (on('kick', s) && rng() < p.kickLock) slots[s] = 'root';
-      else if (on('openhat', s) && rng() < p.offbeatPump) slots[s] = 'fifth';
-      else if (tripAt(s) && rng() < Math.max(0.4, p.ghostProb)) slots[s] = 'chord';
-      else if (snareAt(s) && rng() < 0.5 * (1 - p.snareDodge)) slots[s] = 'chord';
+      else if (on('openhat', s) && rng() < p.offbeatPump * (1 - heavy)) slots[s] = 'fifth';
+      else if (!heavyOn && tripAt(s) && rng() < Math.max(0.4, p.ghostProb)) slots[s] = 'chord';
+      else if (!heavyOn && snareAt(s) && rng() < 0.5 * (1 - p.snareDodge)) slots[s] = 'chord';
     }
-    if (variant === 'bounce') {
-      for (let s = 2; s < steps; s += 4) if (free(s) && rng() < 0.6) slots[s] = 'fifth';
+    if (variant === 'root' && heavyOn) {
+      // 808 tail: one optional octave/fifth turn at the phrase end, off the snare.
+      for (const s of [steps - 2, steps - 4]) {
+        if (!free(s) || snareAt(s)) continue;
+        if (rng() < p.slideProb) slots[s] = rng() < 0.5 ? 'octave' : 'fifth';
+        break;
+      }
+    } else if (variant === 'bounce') {
+      if (heavyOn) {
+        // 1–2 syncopated octave/fifth accents on the 808 spots, off the snare.
+        const cand = [];
+        for (let s = 0; s < steps; s += 1) {
+          if (ACCENT_808.has(s % 32) && free(s) && !snareAt(s)) cand.push(s);
+        }
+        let want = Math.min(cand.length, 1 + (rng() < 0.5 ? 1 : 0));
+        while (want > 0 && cand.length) {
+          const s = cand.splice(Math.floor(rng() * cand.length), 1)[0];
+          slots[s] = rng() < 0.5 ? 'octave' : 'fifth';
+          want -= 1;
+        }
+      } else {
+        for (let s = 2; s < steps; s += 4) if (free(s) && rng() < 0.6) slots[s] = 'fifth';
+      }
     } else if (variant === 'walk') {
-      for (const span of spans || []) {
-        const a = span.from - 1;
-        if (a > 0 && a % 2 === 1 && free(a)) slots[a] = 'approach';
+      // Calm 8th-note pickups into chord changes, budgeted — no 16th runs.
+      if (heavyOn) {
+        // Air first: the 808 walk thins mid-bar attacks before pickups land.
+        for (let s = 2; s < steps; s += 2) {
+          if (slots[s] && s % BAR !== 0 && !spanStarts.has(s) && rng() < 0.35) slots[s] = null;
+        }
       }
-      for (let s = 1; s < steps; s += 2) if (free(s) && slots[s + 1] && rng() < 0.3) slots[s] = 'approach';
+      let walkBudget = Math.max(2, bars + 1);
+      if ((spans || []).length <= 1) {
+        // Static harmony: one calm fifth near the bar end, dodging the snare.
+        for (const s of [14, 12]) {
+          if (free(s) && (!heavyOn || !snareAt(s))) { slots[s] = 'fifth'; break; }
+        }
+      } else {
+        for (const span of spans || []) {
+          if (walkBudget <= 0) break;
+          if (!(span.from > 0 && span.from < steps)) continue;
+          const a = span.from - 2;
+          if (a % 2 === 0 && free(a)) { slots[a] = 'walk_pass'; walkBudget -= 1; continue; }
+          const b = span.from - 1;
+          if (b % 2 === 1 && free(b) && !slots[b - 1] && slots[b - 2] !== 'approach' && slots[b + 1]) {
+            slots[b] = 'approach';
+            walkBudget -= 1;
+          }
+        }
+      }
     } else if (variant === 'sync') {
-      for (let s = 2; s < steps; s += 2) {
-        if (slots[s] && free(s - 1) && rng() < 0.55) slots[s - 1] = 'approach';
+      // Middle thinning runs first — boundaries and bar lines are never
+      // erased — so the approaches planted below lead into surviving hits.
+      const thinFrom = heavyOn ? 2 : 4;
+      const thinStep = heavyOn ? 2 : 8;
+      for (let s = thinFrom; s < steps; s += thinStep) {
+        if (slots[s] && s % BAR !== 0 && !spanStarts.has(s) && rng() < 0.4) slots[s] = null;
       }
-      for (let s = 4; s < steps; s += 8) if (slots[s] && s % BAR !== 0 && rng() < 0.4) slots[s] = null;
+      if (!heavyOn) {
+        for (let s = 2; s < steps; s += 2) {
+          if (slots[s] && free(s - 1) && slots[s - 3] !== 'approach' && rng() < 0.55) slots[s - 1] = 'approach';
+        }
+      }
+      if (heavyOn) {
+        // Up to two closing turns per bar end: an accent on barEnd-2, else a
+        // lone approach on barEnd-1 when the bar line is an anchor.
+        let turns = 0;
+        for (let barEnd = BAR; barEnd <= steps && turns < Math.min(2, bars); barEnd += BAR) {
+          if (rng() >= p.slideProb) continue;
+          const a = barEnd - 2;
+          const b = barEnd - 1;
+          if (free(a) && !snareAt(a)) { slots[a] = rng() < 0.5 ? 'octave' : 'fifth'; turns += 1; }
+          else if (free(b) && !slots[b - 1] && slots[b - 2] !== 'approach' && slots[(b + 1) % steps]) {
+            slots[b] = 'approach';
+            turns += 1;
+          }
+        }
+      }
     } else if (variant === 'deep') {
-      for (let s = 0; s < steps; s += 1) if (slots[s] && s % BAR !== 0 && rng() < 0.45) slots[s] = null;
+      const drop = heavyOn ? 0.65 : 0.45;
+      const dropped = [];
+      for (let s = 0; s < steps; s += 1) {
+        if (slots[s] && s % BAR !== 0 && !spanStarts.has(s) && rng() < drop) {
+          dropped.push(s);
+          slots[s] = null;
+        }
+      }
+      if (heavyOn) {
+        // Deep keeps 3–5 massive sustains — never thin the mask to silence.
+        let left = slots.reduce((n, role) => n + (role ? 1 : 0), 0);
+        while (left < 3 && dropped.length) {
+          const s = dropped.splice(Math.floor(rng() * dropped.length), 1)[0];
+          slots[s] = 'root';
+          left += 1;
+        }
+      }
     }
-    // Ghost approaches ride between grid hits at the profile's ghost rate.
-    for (let s = 1; s < steps; s += 2) {
-      if (free(s) && slots[(s + 1) % steps] && rng() < p.ghostProb) slots[s] = 'approach';
+    // Ghost approaches ride between grid hits at the profile's ghost rate —
+    // capped on heavy kits and switched off entirely in walk.
+    if (variant !== 'walk') {
+      let ghostBudget = heavyOn ? Math.max(1, Math.ceil(bars / 2)) : Infinity;
+      for (let s = 1; s < steps && ghostBudget > 0; s += 2) {
+        if (!free(s) || !slots[(s + 1) % steps] || slots[s - 2] === 'approach') continue;
+        if (heavyOn && slots[s - 1]) continue;
+        if (rng() < p.ghostProb) { slots[s] = 'approach'; ghostBudget -= 1; }
+      }
     }
+    // Whatever the variants did, the harmony turns keep their root hits.
+    for (const s of spanStarts) slots[s] = 'root';
     if (!slots.some(Boolean)) slots[0] = 'root';
   }
 
-  // Chord changes drive the rhythm: every span boundary that lands past
-  // the first step gets a root hit exactly where the harmony moves — the
-  // bass marks the turn, and approaches before it already lead there.
-  for (const span of spans || []) {
-    if (span.from > 0 && span.from < steps) slots[span.from] = 'root';
+  // Same boundary contract on the drum-free path: every span boundary that
+  // lands past the first step gets a root hit exactly where the harmony moves.
+  if (!drums) {
+    for (const span of spans || []) {
+      if (span.from > 0 && span.from < steps) slots[span.from] = 'root';
+    }
+    if (!slots[0]) slots[0] = 'root';
   }
-  if (!slots[0]) slots[0] = 'root';
 
+  /* ---- two-pass voicing: anchors first, approaches into them ---- */
   let lastMidi = null;
   const home = () => clamp(Math.round(bassHome() || 24), 24, 48);
+  const homeVal = home();
   // Pitch floor: never under the bass octave — C2 keeps degree >= 0 so the
   // pad's left-edge column stays free for played marks.
   const low = Math.max(24, home());
   const high = Math.min(home() + 14, 60);
+  // Register memory pulls toward home: octave accents can't drag the line up.
+  let anchorReg = homeVal;
+  const anchorNow = () => Math.round(0.65 * anchorReg + 0.35 * homeVal);
   const voiced = (pc) => {
-    const h = home();
-    const anchor = lastMidi ?? h;
+    const anchor = anchorNow();
     let best = null;
     for (let m = low; m <= high; m += 1) {
       if (mod12(m) !== pc) continue;
       const dist = Math.abs(m - anchor);
       if (!best || dist < best.dist) best = { midi: m, dist };
     }
-    return best?.midi ?? h;
+    return best?.midi ?? homeVal;
   };
   const pcForRole = (role, chord) => {
     switch (role) {
@@ -784,60 +889,122 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
         return chord.rootPc;
       case 'fifth': {
         const fifth = mod12(chord.rootPc + 7);
-        return midiInScale(60 + fifth, root, scale) || chord.tones.has(fifth) ? fifth : chord.rootPc;
+        return midiInScale(60 + fifth, root, scale) ? fifth : chord.rootPc;
       }
       case 'octave':
         return lastMidi != null ? mod12(lastMidi) : chord.rootPc;
       default: {
+        // Chord tones stay inside the session scale — no pentatonic leaks.
         const bag = [];
-        for (const pc of chord.tones) bag.push(...Array(pc === chord.rootPc ? 2 : 1).fill(pc));
-        return bag[Math.floor(rng() * bag.length)] ?? chord.rootPc;
+        for (const pc of chord.tones) {
+          if (!midiInScale(60 + pc, root, scale)) continue;
+          bag.push(...Array(pc === chord.rootPc ? 2 : 1).fill(pc));
+        }
+        return bag.length ? bag[Math.floor(rng() * bag.length)] : chord.rootPc;
       }
     }
   };
-  const approachMidi = (at) => {
-    let dist = 1;
-    while (dist <= steps && !slots[(at + dist) % steps]) dist += 1;
-    const nextAt = (at + dist) % steps;
-    const target = voiced(pcForRole(slots[nextAt] ?? 'root', chordAt(nextAt)));
-    // Approach from the side the line is coming from — never chromatic. If
-    // the register edge eats the step (target already at the floor), come
-    // at the note from the other side; both sides eaten means no approach.
-    let dir = lastMidi != null && lastMidi > target ? 1 : -1;
-    for (let side = 0; side < 2; side += 1) {
-      let midi = target + dir;
-      for (let i = 0; i < 6 && !midiInScale(midi, root, scale); i += 1) midi += dir;
-      midi = clamp(midi, low, high);
-      if (midi !== target) return midi;
-      dir = -dir;
+  // Deterministic pickup into the next span's root: a diatonic step 1–2
+  // semitones off the projected root position, on the side the line arrives
+  // from; the sounding chord's in-scale fifth is the fallback shape.
+  const walkPassMidi = (at) => {
+    const nextSpan = (spans || []).find((span) => span.from === at + 2);
+    if (!nextSpan) return null;
+    const nextRoot = voiced(nextSpan.chord.rootPc);
+    const prevMidi = lastMidi;
+    const sides = prevMidi != null && prevMidi > nextRoot ? [1, -1] : [-1, 1];
+    for (const side of sides) {
+      for (const d of [1, 2]) {
+        const m = nextRoot + side * d;
+        if (m < low || m > high || m === prevMidi || m === nextRoot) continue;
+        if (!midiInScale(m, root, scale)) continue;
+        if (prevMidi != null && Math.abs(m - prevMidi) > 5) continue;
+        return m;
+      }
+    }
+    const fifth = mod12(chordAt(at).rootPc + 7);
+    if (midiInScale(60 + fifth, root, scale)) {
+      const fm = voiced(fifth);
+      if (fm !== prevMidi && fm !== nextRoot && (prevMidi == null || Math.abs(fm - prevMidi) <= 7)) return fm;
     }
     return null;
   };
 
-  // Duration caps breathe with the style — sustained for DnB/chill, tight
-  // and staccato for drill/jersey — while never crossing the next attack.
-  const capScale = profile ? (0.45 + 0.75 * (profile.params.sustainCap ?? 0.7)) * (1 - 0.5 * (profile.params.staccato ?? 0)) : 1;
-
-  const events = [];
+  // Pass A: every even anchor slot in order. 'octave' accents read lastMidi
+  // but never push anchorReg up — the register keeps gravitating to home.
+  const resolvedMidi = new Array(steps).fill(null);
   for (let at = 0; at < steps; at += 1) {
-    let role = slots[at];
-    if (!role) continue;
-    if (at % 2 === 1) role = 'approach'; // every odd-16th is an approach — the only legal kind.
+    const role = slots[at];
+    if (!role || at % 2 === 1) continue;
     const chord = chordAt(at);
-    let midi;
-    if (role === 'approach') {
-      midi = approachMidi(at);
-      if (midi == null) continue;
-    }
-    else if (role === 'octave' && lastMidi != null) {
-      const shifted = lastMidi + (lastMidi <= home() + 2 ? 12 : -12);
-      midi = shifted >= low && shifted <= high ? shifted : voiced(pcForRole(role, chord));
+    let midi = null;
+    if (role === 'walk_pass') {
+      midi = walkPassMidi(at);
+    } else if (role === 'octave') {
+      if (lastMidi != null) {
+        const shifted = lastMidi + (lastMidi <= homeVal + 2 ? 12 : -12);
+        if (shifted >= low && shifted <= high) midi = shifted;
+      }
+      if (midi == null) {
+        const fifth = mod12(chord.rootPc + 7);
+        const fm = midiInScale(60 + fifth, root, scale) ? voiced(fifth) : voiced(chord.rootPc);
+        midi = fm !== lastMidi ? fm : voiced(chord.rootPc);
+      }
     } else {
       midi = voiced(pcForRole(role, chord));
     }
+    if (midi == null) continue;
+    resolvedMidi[at] = midi;
+    lastMidi = midi;
+    if (role !== 'octave') anchorReg = midi;
+  }
+
+  // Pass B: odd-16th approaches aim at the FINAL midi of the next resolved
+  // anchor — one resolution per note, so no target can drift mid-flight.
+  const anchorSteps = [];
+  for (let s = 0; s < steps; s += 1) {
+    if (resolvedMidi[s] != null) anchorSteps.push(s);
+  }
+  for (let at = 1; at < steps; at += 2) {
+    if (slots[at] !== 'approach') continue;
+    let prevAt = null;
+    let nextAt = null;
+    for (const s of anchorSteps) {
+      if (s < at) prevAt = s;
+      else { nextAt = s; break; }
+    }
+    if (nextAt == null) nextAt = anchorSteps[0]; // loops back into beat 1
+    const prevMidi = prevAt != null ? resolvedMidi[prevAt] : resolvedMidi[anchorSteps.at(-1)];
+    const target = resolvedMidi[nextAt];
+    // Aim from the side the line is coming from — never chromatic.
+    const sides = prevMidi > target ? [1, -1] : [-1, 1];
+    let midi = null;
+    for (const side of sides) {
+      for (const d of [1, 2]) {
+        const m = target + side * d;
+        if (m < low || m > high || m === prevMidi || m === target) continue;
+        if (!midiInScale(m, root, scale)) continue;
+        midi = m;
+        break;
+      }
+      if (midi != null) break;
+    }
+    if (midi != null) resolvedMidi[at] = midi;
+  }
+
+  // Duration caps breathe with the style and stretch with heavy808 — long
+  // fat sustains on trap/drill — while never crossing the next attack.
+  const capScale = profile ? (0.45 + 0.75 * (profile.params.sustainCap ?? 0.7)) * (1 - 0.5 * (profile.params.staccato ?? 0)) : 1;
+  const qBase = 6 + 4 * heavy;
+  const offBase = 3 + 5 * heavy;
+
+  const events = [];
+  for (let at = 0; at < steps; at += 1) {
+    const midi = resolvedMidi[at];
+    if (midi == null) continue;
     let dist = 1;
-    while (dist <= steps && !slots[(at + dist) % steps]) dist += 1;
-    const cap = at % 2 === 1 ? 1 : Math.max(1, Math.round((at % 4 === 0 ? 6 : 3) * capScale));
+    while (dist <= steps && resolvedMidi[(at + dist) % steps] == null) dist += 1;
+    const cap = at % 2 === 1 ? 1 : Math.max(1, Math.round((at % 4 === 0 ? qBase : offBase) * capScale));
     const duration = Math.max(1, Math.min(dist, cap));
     events.push({
       step: at,
@@ -845,7 +1012,6 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
       duration,
       y: at % 4 === 0 ? 0.9 : 0.55,
     });
-    lastMidi = midi;
   }
   // Degrees resolve against the player's real bass octave — the raw one,
   // not the register clamp — so a moved octave slider can't shift the line.

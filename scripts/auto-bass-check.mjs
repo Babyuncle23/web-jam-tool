@@ -531,4 +531,220 @@ const lineWithDrums = (drums, rollIndex = 0, seed = 7, spans = null) =>
   assert.ok(per < 5, `generateBassLine too slow: ${per.toFixed(2)} ms/call`);
 }
 
+/* ---------- V4: heavy 808, calm walk, two-pass voicing ---------- */
+
+const V4_SEEDS = Array.from({ length: 20 }, (_, i) => i + 1);
+const midiOfV4 = (e, scale = 'major') => scaleDegreeToMidi(noteNameToMidi('C', 2), scale, e.degree);
+const snareStepsOf = (grid) => new Set([...Array(32).keys()].filter((s) => grid.snare?.[s]?.on || grid.clap?.[s]?.on));
+const kickStepsOf = (grid) => new Set([...Array(32).keys()].filter((s) => grid.kick?.[s]?.on));
+const mean = (arr) => arr.reduce((a, b) => a + b, 0) / arr.length;
+const maxRunOf = (line) => {
+  const set = new Set(line.map((e) => e.step));
+  let run = 0;
+  let best = 0;
+  for (let s = 0; s < 64; s += 1) {
+    run = set.has(s) ? run + 1 : 0;
+    best = Math.max(best, run);
+  }
+  return best;
+};
+const lineV4 = (drums, v, seed, spans, scale = 'major') =>
+  generateBassLine({ bars: 2, spans, bassHome: () => 36, root: 'C', scale, rng: mulberry32(seed), drums, rollIndex: v });
+
+// C → F → G → C on half-bar spans (chordal windows land at 0, 8, 16, 24).
+const spansV4Prog = loopChordSpans(
+  [{ notes: [60, 65, 67, 60].flatMap((m, i) => chordLayer(m, 'pad', i * 8, i * 8 + 7, `v4p${i}`)), steps: 32 }],
+  { steps: 32, root: 'C', scale: 'major' },
+);
+assert.deepEqual(spansV4Prog.map((s) => s.from), [0, 8, 16, 24], `prog spans: ${JSON.stringify(spansV4Prog.map((s) => [s.from, s.chord.name]))}`);
+
+// Static Cm — a single chord holds the whole loop.
+const spansV4Cm = loopChordSpans(
+  [{ notes: [60, 63, 67].map((midi, i) => note({ voiceId: `v4m${i}`, instrument: 'pad', mode: 'chords', midi, step: 0, endStep: 32, group: 'v4cm' })), steps: 32 }],
+  { steps: 32, root: 'C', scale: 'minor' },
+);
+assert.equal(spansV4Cm.length, 1, 'static Cm must be one span');
+
+// Trap & drill: sparse, sustained 808 lines and a snare the bass never fights.
+{
+  for (const kitId of ['trap', 'drill']) {
+    const preset = DRUM_PRESETS[kitId];
+    const grid = drumGridOf(preset.pattern, preset.span);
+    const drums = { grid, steps: 32, bpm: kitId === 'drill' ? 142 : 140 };
+    const snareSteps = snareStepsOf(grid);
+    const kickSteps = kickStepsOf(grid);
+    const vName = ['root', 'bounce', 'walk', 'sync', 'deep'];
+    for (let v = 0; v < 5; v += 1) {
+      const dursStatic = [];
+      const dursProg = [];
+      for (const seed of V4_SEEDS) {
+        const lineS = lineV4(drums, v, seed, spansV4Cm, 'minor');
+        assert.ok(lineS.length >= 1 && lineS.length <= 10, `${kitId} ${vName[v]} s${seed} static: ${lineS.length} notes`);
+        dursStatic.push(mean(lineS.map((e) => e.duration)));
+        for (const e of lineS) assert.ok(!snareSteps.has(e.step % 32), `${kitId} ${vName[v]} s${seed} static: snare hit at ${e.step}`);
+        const lineP = lineV4(drums, v, seed, spansV4Prog);
+        assert.ok(lineP.length >= 1 && lineP.length <= 12, `${kitId} ${vName[v]} s${seed} prog: ${lineP.length} notes`);
+        dursProg.push(mean(lineP.map((e) => e.duration)));
+        for (const e of lineP) {
+          assert.ok(!snareSteps.has(e.step % 32) || [0, 8, 16, 24].includes(e.step), `${kitId} ${vName[v]} s${seed} prog: snare hit at ${e.step}`);
+        }
+      }
+      const needStatic = v === 0 || v === 4 ? 5.0 : 4.5;
+      const needProg = v === 0 || v === 4 ? 4.0 : 3.5;
+      assert.ok(mean(dursStatic) >= needStatic, `${kitId} ${vName[v]}: static mean dur ${mean(dursStatic).toFixed(2)} < ${needStatic}`);
+      assert.ok(mean(dursProg) >= needProg, `${kitId} ${vName[v]}: prog mean dur ${mean(dursProg).toFixed(2)} < ${needProg}`);
+    }
+    // r0 roots ride the kick: >=75% of the line sits on kick positions.
+    let onKick = 0;
+    let total = 0;
+    for (const seed of V4_SEEDS) {
+      const line = lineV4(drums, 0, seed, spansV4Cm, 'minor');
+      onKick += line.filter((e) => kickSteps.has(e.step % 32)).length;
+      total += line.length;
+    }
+    assert.ok(onKick / total >= 0.75, `${kitId} root: kick share ${(onKick / total).toFixed(2)} < 0.75`);
+  }
+}
+
+// Walk stays calm on every kit: no 16th runs, <=3 odd notes per 2 bars, on
+// slow half-bar changes and on fast 4-step spans alike.
+{
+  const spansV4Fast = loopChordSpans(
+    [{ notes: [60, 65, 67, 60, 60, 65, 67, 60].flatMap((m, i) => chordLayer(m, 'pad', i * 4, i * 4 + 3, `v4f${i}`)), steps: 32 }],
+    { steps: 32, root: 'C', scale: 'major' },
+  );
+  for (const preset of Object.values(DRUM_PRESETS)) {
+    const grid = drumGridOf(preset.pattern, preset.span);
+    const drums = { grid, steps: 32, bpm: 120 };
+    for (const spans of [spansV4Prog, spansV4Fast]) {
+      for (const seed of V4_SEEDS.slice(0, 10)) {
+        const line = lineV4(drums, 2, seed, spans);
+        const odd = line.filter((e) => e.step % 2 === 1).length;
+        assert.ok(odd <= 3, `${preset.id} walk s${seed}: ${odd} odd-16 notes`);
+        assert.ok(maxRunOf(line) <= 3, `${preset.id} walk s${seed}: run ${maxRunOf(line)}`);
+      }
+    }
+  }
+}
+
+// Every odd-16th approach leads into the next anchor's FINAL midi: a scale
+// step beside it, never a same-height fake, never a leap.
+{
+  for (const preset of Object.values(DRUM_PRESETS)) {
+    const grid = drumGridOf(preset.pattern, preset.span);
+    const drums = { grid, steps: 32, bpm: 120 };
+    for (let v = 0; v < 5; v += 1) {
+      for (const seed of V4_SEEDS.slice(0, 10)) {
+        const line = lineV4(drums, v, seed, spansV4Prog);
+        const midis = line.map((e) => midiOfV4(e));
+        for (let i = 0; i < line.length; i += 1) {
+          if (line[i].step % 2 !== 1) continue;
+          const nextMidi = midis[(i + 1) % midis.length];
+          const gap = Math.abs(nextMidi - midis[i]);
+          assert.ok(gap >= 1 && gap <= 2, `${preset.id} v${v} s${seed}: approach at ${line[i].step} leaps ${gap}`);
+          assert.ok(midis[i] !== midis[i - 1], `${preset.id} v${v} s${seed}: fake approach at ${line[i].step}`);
+          assert.ok(midiInScale(midis[i], 'C', 'major'), `${preset.id} v${v} s${seed}: approach ${midis[i]} out of scale`);
+        }
+      }
+    }
+  }
+}
+
+// walk_pass: an 8th pickup lands two steps before the change, a diatonic
+// step beside the incoming root. Kits where step 14 is structurally free.
+{
+  const spansCF = loopChordSpans(
+    [{ notes: [
+      ...[60, 64, 67].map((midi, i) => note({ voiceId: `cfa${i}`, instrument: 'pad', mode: 'chords', midi, step: 0, endStep: 15, group: 'cfa' })),
+      ...[65, 69, 72].map((midi, i) => note({ voiceId: `cfb${i}`, instrument: 'pad', mode: 'chords', midi, step: 16, endStep: 31, group: 'cfb' })),
+    ], steps: 32 }],
+    { steps: 32, root: 'C', scale: 'major' },
+  );
+  assert.deepEqual(spansCF.map((s) => s.from), [0, 16]);
+  for (const kitId of ['four', 'break', 'jersey', 'trap', 'drill', 'dnb']) {
+    const preset = DRUM_PRESETS[kitId];
+    const grid = drumGridOf(preset.pattern, preset.span);
+    const drums = { grid, steps: 32, bpm: 120 };
+    for (const seed of V4_SEEDS.slice(0, 10)) {
+      const line = lineV4(drums, 2, seed, spansCF);
+      const wp = line.find((e) => e.step === 14);
+      const bd = line.find((e) => e.step === 16);
+      assert.ok(wp, `${kitId} s${seed}: no walk_pass at 14`);
+      assert.ok(bd, `${kitId} s${seed}: no boundary root at 16`);
+      const gap = Math.abs(midiOfV4(wp) - midiOfV4(bd));
+      assert.ok(gap >= 1 && gap <= 2, `${kitId} s${seed}: walk_pass ${midiOfV4(wp)} vs root ${midiOfV4(bd)}`);
+    }
+  }
+}
+
+// Pentatonic purity: chord tones that sit outside the scale never reach the
+// line — on Em no fifth-B may leak (it used to land as a quantised C).
+{
+  const dirtySpans = [
+    { from: 0, to: 16, chord: { rootPc: 0, tones: new Set([0, 4, 5, 7]), name: 'Cadd4', pcs: new Map() } },
+    { from: 16, to: 32, chord: { rootPc: 4, tones: new Set([4, 7, 11]), name: 'Em', pcs: new Map() } },
+  ];
+  for (const preset of Object.values(DRUM_PRESETS)) {
+    const grid = drumGridOf(preset.pattern, preset.span);
+    const drums = { grid, steps: 32, bpm: 120 };
+    for (let v = 0; v < 5; v += 1) {
+      for (const seed of V4_SEEDS.slice(0, 10)) {
+        const line = lineV4(drums, v, seed, dirtySpans, 'pentatonic');
+        for (const e of line) {
+          const m = scaleDegreeToMidi(noteNameToMidi('C', 2), 'pentatonic', e.degree);
+          assert.ok(midiInScale(m, 'C', 'pentatonic'), `${preset.id} v${v} s${seed}: out-of-scale ${m}`);
+          if (e.step >= 16) assert.notEqual(pc(m), 0, `${preset.id} v${v} s${seed}: leaked tone resolves as C on Em`);
+        }
+      }
+    }
+  }
+}
+
+// Register gravity: no octave creep — the tonic span lands home.
+{
+  let landed = 0;
+  let tries = 0;
+  let hiShare = 0;
+  let total = 0;
+  let maxSeen = 0;
+  for (const preset of Object.values(DRUM_PRESETS)) {
+    const grid = drumGridOf(preset.pattern, preset.span);
+    const drums = { grid, steps: 32, bpm: 120 };
+    for (const v of [0, 2]) {
+      for (const seed of V4_SEEDS) {
+        const line = lineV4(drums, v, seed, spansV4Prog);
+        const at24 = line.find((e) => e.step === 24);
+        assert.ok(at24, `${preset.id} v${v} s${seed}: missing step-24 anchor`);
+        tries += 1;
+        if (midiOfV4(at24) === 36) landed += 1;
+        for (const e of line) {
+          const m = midiOfV4(e);
+          maxSeen = Math.max(maxSeen, m);
+          total += 1;
+          if (m >= 46) hiShare += 1;
+        }
+      }
+    }
+  }
+  assert.ok(maxSeen <= 50, `register breached home+14: ${maxSeen}`);
+  assert.ok(landed / tries >= 0.9, `tonic span lands C2 in ${landed}/${tries} < 90%`);
+  assert.ok(hiShare / total < 0.25, `high-register share ${(100 * hiShare / total).toFixed(0)}% >= 25%`);
+}
+
+// heavy808 stays a continuous RBF parameter for custom beats, and the deck
+// still gives >=3 distinct masks on heavy kits too.
+{
+  const hybrid = analyzeRhythmProfile({
+    grid: drumGridOf({ kick: [0, 10, 16, 26, 30], snare: [4, 12], hat: [0, 2, 4, 6, 8, 10, 12, 14], openhat: [20] }, 16),
+    steps: 32, bpm: 110,
+  });
+  assert.ok(hybrid.params.heavy808 > 0 && hybrid.params.heavy808 < 1, `heavy808 not continuous: ${hybrid.params.heavy808}`);
+  for (const kitId of ['trap', 'drill', 'break']) {
+    const preset = DRUM_PRESETS[kitId];
+    const drums = { grid: drumGridOf(preset.pattern, preset.span), steps: 32, bpm: 120 };
+    const masks = [0, 1, 2, 3, 4].map((i) => lineWithDrums(drums, i).map((e) => e.step).join(','));
+    assert.ok(new Set(masks).size >= 3, `${kitId}: deck too similar: ${JSON.stringify(masks)}`);
+  }
+}
+
 console.log('auto-bass-check: all good');
