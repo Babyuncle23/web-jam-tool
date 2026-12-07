@@ -142,6 +142,41 @@ function sanitizeSampleParams(input) {
   return out;
 }
 
+/**
+ * One drum row → canonical cells. Two encodings land here: compact docs
+ * carry sparse ±(step+1) indices (negative = triplet) while loose snapshots
+ * carry a dense per-cell array ('1'/'3' chars, bare numbers, {on,division}
+ * objects). A sparse array fed to the dense reader corrupts to
+ * "first-N-cells-on" — the numeric shape decides which reader runs.
+ */
+function readDrumRow(row, drumSteps, target) {
+  // Dense numeric cells are 0/1/3 only; any |index|>3 must be a sparse hit
+  // list — that is also how every shipped .doggo.json encodes drums.
+  const sparse = row.length > 0
+    && row.every((cell) => typeof cell === 'number')
+    && row.some((cell) => Math.abs(Math.round(cell)) > 3);
+  if (sparse) {
+    for (const raw of row) {
+      const cell = Math.round(Number(raw));
+      if (!Number.isFinite(cell) || cell === 0) continue;
+      const index = Math.abs(cell) - 1;
+      if (index >= drumSteps) continue;
+      target[index] = { on: true, division: cell < 0 ? 3 : 1 };
+    }
+    return;
+  }
+  for (let i = 0; i < Math.min(row.length, drumSteps); i += 1) {
+    const cell = row[i];
+    if (typeof cell === 'string') {
+      if (cell === '1' || cell === '3') target[i] = { on: true, division: cell === '3' ? 3 : 1 };
+    } else if (typeof cell === 'number') {
+      if (cell) target[i] = { on: true, division: cell === 3 ? 3 : 1 };
+    } else if (cell?.on) {
+      target[i] = { on: true, division: Number(cell.division) === 3 ? 3 : 1 };
+    }
+  }
+}
+
 function sanitizeDrums(input, drumSteps) {
   const rows = {};
   for (const track of TRACKS) rows[track.id] = Array.from({ length: drumSteps }, () => ({ on: false, division: 1 }));
@@ -149,17 +184,7 @@ function sanitizeDrums(input, drumSteps) {
   for (const track of TRACKS) {
     const row = input[track.id];
     if (!Array.isArray(row)) continue;
-    const target = rows[track.id];
-    for (let i = 0; i < Math.min(row.length, drumSteps); i += 1) {
-      const cell = row[i];
-      if (typeof cell === 'string') {
-        if (cell === '1' || cell === '3') target[i] = { on: true, division: cell === '3' ? 3 : 1 };
-      } else if (typeof cell === 'number') {
-        if (cell) target[i] = { on: true, division: cell === 3 ? 3 : 1 };
-      } else if (cell?.on) {
-        target[i] = { on: true, division: Number(cell.division) === 3 ? 3 : 1 };
-      }
-    }
+    readDrumRow(row, drumSteps, rows[track.id]);
   }
   return rows;
 }
@@ -439,13 +464,7 @@ function expandDrums(input, drumSteps) {
   for (const track of TRACKS) {
     const cells = input[track.id];
     if (!Array.isArray(cells)) continue;
-    for (const raw of cells) {
-      const cell = Math.round(Number(raw));
-      if (!Number.isFinite(cell) || cell === 0) continue;
-      const index = Math.abs(cell) - 1;
-      if (index < 0 || index >= drumSteps) continue;
-      rows[track.id][index] = { on: true, division: cell < 0 ? 3 : 1 };
-    }
+    readDrumRow(cells, drumSteps, rows[track.id]);
   }
   return rows;
 }

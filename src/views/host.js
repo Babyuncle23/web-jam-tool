@@ -3465,6 +3465,10 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
           partial.drums.setStep(track.id, i, slot.on, slot.division);
         }
       }
+      // A jam hydrated before "Start sound" carries its own kit tuning —
+      // applyHydratedPlayers syncs it for mid-session loads; the boot path
+      // needs the same write or the saved pitch silently resets to 0.
+      partial.drums.setPitch(state.drumPitch);
 
       /** Lite still loads the full kit — only the drum FX chain is leaner. */
       const samples = partial.drums.loadSamples();
