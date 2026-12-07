@@ -72,6 +72,64 @@ export function bindHoldTap(el, { ms = 600, onTap, onHold, arm = 'is-arming' } =
   return disarm;
 }
 
+/**
+ * Repeat-on-hold for the tempo steppers. A quick tap fires onTap once; a press
+ * held past `armMs` starts onStep(size) pulses every `repeatMs`, stepping up
+ * to size 5 once the hold passes `accelMs` (sizes, not values — the caller
+ * snaps to multiples of 5). Release — or a lost pointer, cancel or window
+ * blur — stops the series and calls onEnd so the last previewed value
+ * commits. The trailing synthesized click is eaten like bindHoldTap's.
+ */
+export function bindHoldRepeat(el, { armMs = 350, repeatMs = 110, accelMs = 1200, onTap, onStep, onEnd } = {}) {
+  let armTimer = 0;
+  let repeatTimer = 0;
+  let holdStart = 0;
+  let held = false;  // a repeat series is running
+  let fired = false; // a series ran — eat the click it tails
+  const off = () => el.disabled || el.getAttribute('aria-disabled') === 'true';
+  const clearTimers = () => {
+    if (armTimer) clearTimeout(armTimer);
+    armTimer = 0;
+    if (repeatTimer) clearInterval(repeatTimer);
+    repeatTimer = 0;
+  };
+  const step = () => {
+    onStep?.(performance.now() - holdStart >= accelMs ? 5 : 1);
+  };
+  const blurEnd = () => end();
+  const end = () => {
+    clearTimers();
+    window.removeEventListener('blur', blurEnd);
+    if (!held) return;
+    held = false;
+    fired = true;
+    onEnd?.();
+  };
+  el.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || armTimer || repeatTimer || off()) return;
+    holdStart = performance.now();
+    armTimer = setTimeout(() => {
+      armTimer = 0;
+      held = true;
+      step();
+      repeatTimer = setInterval(step, repeatMs);
+      window.addEventListener('blur', blurEnd);
+    }, armMs);
+  });
+  for (const type of ['pointerup', 'pointerleave', 'pointercancel', 'lostpointercapture']) {
+    el.addEventListener(type, end);
+  }
+  el.addEventListener('click', (event) => {
+    if (fired) {
+      fired = false;
+      event.stopPropagation();
+      return;
+    }
+    if (!off()) onTap?.(event);
+  });
+  return end;
+}
+
 function softenButtons(root) {
   for (const button of [...root.querySelectorAll('button')]) {
     const div = document.createElement('div');

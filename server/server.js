@@ -7,6 +7,8 @@ import compression from 'compression';
 import express from 'express';
 import { Server } from 'socket.io';
 
+import { CONTINUOUS_CONTROL_KEYS, tailSlot } from '../src/network/control-slot.js';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT || 43117);
@@ -75,35 +77,9 @@ function room(code) {
   return `jam:${code}`;
 }
 
-/** controller:control payload keys that are safe to send volatile — continuous
-   drag values where the newest write makes any dropped one irrelevant. */
-const CONTINUOUS_CONTROL_KEYS = new Set([
-  'masterFx',
-  'effect',
-  'level',
-  'octave',
-  'drumPitch',
-  'sampleTune',
-]);
-
 /** Newest packet per slot that hit a busy transport — on 'drain' the newest
    goes out reliably, so the last frame of a gesture is never left stale. */
 const volatileTails = new Map();
-
-/** Slot granularity for tail coalescing: sender + payload field shape, so two
-   guests and two different sliders keep independent tails. */
-function tailSlot(payload) {
-  const parts = [];
-  for (const [field, value] of Object.entries(payload)) {
-    if (field === 'peerId' || field === 'name' || field === 'serverTime' || field === 'clientTime') continue;
-    const inner =
-      value && typeof value === 'object'
-        ? `${value.instrument ?? Object.keys(value).sort().join(',')}${value.id ? `:${value.id}` : ''}`
-        : '';
-    parts.push(inner ? `${field}(${inner})` : field);
-  }
-  return parts.sort().join('|');
-}
 
 /**
  * Volatile relay with a reliable tail. A live packet goes out while the
@@ -205,7 +181,12 @@ io.on('connection', (socket) => {
       name: socket.data.name,
     };
     if (volatile) emitVolatile(session.hostId, 'controller:control', outgoing, socket.id);
-    else io.to(session.hostId).emit('controller:control', outgoing);
+    else {
+      // A reliable control supersedes a still-queued volatile tail in the same
+      // slot — drop it now or the stale preview could land after its commit.
+      volatileTails.delete(`${session.hostId}:controller:control:${socket.id}:${tailSlot(payload)}`);
+      io.to(session.hostId).emit('controller:control', outgoing);
+    }
   });
 
   socket.on('host:pulse', (payload) => {

@@ -189,12 +189,10 @@
             >
               2 bars
             </button>
-            <div class="tool-row tempo-panel__bpm" id="bpm-presets" data-group="bpm">
-              <span class="tool-row__label">BPM</span>
-              <button class="chip" type="button" data-bpm="80">80</button>
-              <button class="chip" type="button" data-bpm="96">96</button>
-              <button class="chip is-picked" type="button" data-bpm="120">120</button>
-              <button class="chip" type="button" data-bpm="140">140</button>
+            <div class="tool-row tempo-panel__bpm tempo-pill" id="bpm-presets" data-group="bpm">
+              <button class="tempo-pill__step" type="button" data-bpm-step="-1" aria-label="Slower: tap for −1 BPM, hold to scroll">−</button>
+              <button class="tempo-pill__value" type="button" data-tempo-open aria-live="polite">120 BPM</button>
+              <button class="tempo-pill__step" type="button" data-bpm-step="1" aria-label="Faster: tap for +1 BPM, hold to scroll">+</button>
             </div>
           </div>
 
@@ -319,12 +317,10 @@
             <button id="host-drums-close" class="btn btn--primary" type="button">Done</button>
           </div>
           <div class="tool-row" id="drum-presets"></div>
-          <div class="tool-row" data-group="bpm">
-            <span class="tool-row__label">BPM</span>
-            <button class="chip" type="button" data-bpm="80">80</button>
-            <button class="chip" type="button" data-bpm="96">96</button>
-            <button class="chip is-picked" type="button" data-bpm="120">120</button>
-            <button class="chip" type="button" data-bpm="140">140</button>
+          <div class="tool-row tempo-pill" data-group="bpm">
+            <button class="tempo-pill__step" type="button" data-bpm-step="-1" aria-label="Slower: tap for −1 BPM, hold to scroll">−</button>
+            <button class="tempo-pill__value" type="button" data-tempo-open aria-live="polite">120 BPM</button>
+            <button class="tempo-pill__step" type="button" data-bpm-step="1" aria-label="Faster: tap for +1 BPM, hold to scroll">+</button>
           </div>
           <label class="adv-check" for="host-drum-adv-check">
             <input id="host-drum-adv-check" type="checkbox" />
@@ -432,6 +428,33 @@
           <h2 id="host-fx-title">Effect detail</h2>
           <div id="host-fx-sliders" class="fx-sliders"></div>
           <button id="host-fx-close" class="btn btn--primary btn--xl" type="button">Done</button>
+        </div>
+      </div>
+
+      <div id="host-tempo-sheet" class="fx-sheet" hidden>
+        <div class="fx-sheet__card tempo-sheet">
+          <div class="stage-head">
+            <h2>Tempo</h2>
+            <button id="host-tempo-close" class="btn btn--primary" type="button">Done</button>
+          </div>
+          <div class="tempo-sheet__readout">
+            <button id="host-tempo-halve" class="btn btn--ghost tempo-sheet__scale" type="button" aria-label="Half time — ÷2">÷2</button>
+            <p class="tempo-sheet__value" id="host-tempo-value" aria-live="polite">120 BPM</p>
+            <button id="host-tempo-double" class="btn btn--ghost tempo-sheet__scale" type="button" aria-label="Double time — ×2">×2</button>
+          </div>
+          <label class="fx-slider tempo-sheet__slider">
+            <span>Drag or tap the rail</span>
+            <input id="host-tempo-range" type="range" min="40" max="200" step="1" value="120" />
+          </label>
+          <button id="host-tempo-tap" class="btn btn--ghost tempo-sheet__tap" type="button">Tap tempo</button>
+          <div class="tempo-sheet__presets" role="group" aria-label="Tempo presets">
+            <button class="chip" type="button" data-tempo="80">80</button>
+            <button class="chip" type="button" data-tempo="96">96</button>
+            <button class="chip" type="button" data-tempo="110">110</button>
+            <button class="chip" type="button" data-tempo="128">128</button>
+            <button class="chip" type="button" data-tempo="140">140</button>
+            <button class="chip" type="button" data-tempo="174">174</button>
+          </div>
         </div>
       </div>
 
@@ -613,12 +636,10 @@
             <button id="controller-drums-close" class="btn btn--primary" type="button">Done</button>
           </div>
           <div class="tool-row" id="controller-drum-presets"></div>
-          <div class="tool-row" data-group="bpm">
-            <span class="tool-row__label">BPM</span>
-            <button class="chip" type="button" data-bpm="80">80</button>
-            <button class="chip" type="button" data-bpm="96">96</button>
-            <button class="chip" type="button" data-bpm="120">120</button>
-            <button class="chip" type="button" data-bpm="140">140</button>
+          <div class="tool-row tempo-pill" data-group="bpm">
+            <button class="tempo-pill__step" type="button" data-bpm-step="-1" aria-label="Slower: tap for −1 BPM, hold to scroll">−</button>
+            <button class="tempo-pill__value" type="button" data-tempo-open aria-live="polite">96 BPM</button>
+            <button class="tempo-pill__step" type="button" data-bpm-step="1" aria-label="Faster: tap for +1 BPM, hold to scroll">+</button>
           </div>
           <label class="adv-check" for="controller-drum-adv-check">
             <input id="controller-drum-adv-check" type="checkbox" />
@@ -667,6 +688,33 @@
           <h2 id="controller-fx-title">Effect detail</h2>
           <div id="controller-fx-sliders" class="fx-sliders"></div>
           <button id="controller-fx-close" class="btn btn--primary btn--xl" type="button">Done</button>
+        </div>
+      </div>
+
+      <div id="controller-tempo-sheet" class="fx-sheet" hidden>
+        <div class="fx-sheet__card tempo-sheet">
+          <div class="stage-head">
+            <h2>Tempo</h2>
+            <button id="controller-tempo-close" class="btn btn--primary" type="button">Done</button>
+          </div>
+          <div class="tempo-sheet__readout">
+            <button id="controller-tempo-halve" class="btn btn--ghost tempo-sheet__scale" type="button" aria-label="Half time — ÷2">÷2</button>
+            <p class="tempo-sheet__value" id="controller-tempo-value" aria-live="polite">96 BPM</p>
+            <button id="controller-tempo-double" class="btn btn--ghost tempo-sheet__scale" type="button" aria-label="Double time — ×2">×2</button>
+          </div>
+          <label class="fx-slider tempo-sheet__slider">
+            <span>Drag or tap the rail</span>
+            <input id="controller-tempo-range" type="range" min="40" max="200" step="1" value="96" />
+          </label>
+          <button id="controller-tempo-tap" class="btn btn--ghost tempo-sheet__tap" type="button">Tap tempo</button>
+          <div class="tempo-sheet__presets" role="group" aria-label="Tempo presets">
+            <button class="chip" type="button" data-tempo="80">80</button>
+            <button class="chip" type="button" data-tempo="96">96</button>
+            <button class="chip" type="button" data-tempo="110">110</button>
+            <button class="chip" type="button" data-tempo="128">128</button>
+            <button class="chip" type="button" data-tempo="140">140</button>
+            <button class="chip" type="button" data-tempo="174">174</button>
+          </div>
         </div>
       </div>
 

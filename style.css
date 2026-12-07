@@ -1398,8 +1398,56 @@ input[type='range'] {
   flex-wrap: nowrap;
 }
 
-.tempo-panel__bpm .chip {
+/* Tempo pill: one capsule row — −/+ steppers flank the readout, which opens
+   the Tempo Sheet. Never wraps; the three targets keep ≥44px each. */
+.tempo-pill {
+  gap: 0;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  border: 3px solid var(--ink);
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-elevated);
+}
+
+.tempo-pill__step,
+.tempo-pill__value {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-weight: 800;
+  line-height: 1.1;
+  text-align: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tempo-pill__step {
+  flex: 0 0 46px;
   min-height: 48px;
+  font-size: 22px;
+}
+
+.tempo-pill__value {
+  flex: 1 1 auto;
+  min-height: 48px;
+  padding: 0 6px;
+  font-size: 16px;
+  border-left: 2px solid rgb(var(--ink-rgb) / 0.28);
+  border-right: 2px solid rgb(var(--ink-rgb) / 0.28);
+  white-space: nowrap;
+}
+
+.tempo-pill__step:active,
+.tempo-pill__value:active {
+  background: rgb(var(--ink-rgb) / 0.14);
 }
 
 .effect-row {
@@ -2892,6 +2940,12 @@ input[type='range'] {
   .sample-edit-btn .chip-label {
     display: none;
   }
+
+  /* The pinned hint lane grows once for every state — the hint may wrap to
+     two lines at 320px, and it must never shift the pads when it fades. */
+  .sampler-grid {
+    padding-top: 48px;
+  }
 }
 
 @keyframes pad-erase {
@@ -3086,9 +3140,21 @@ input[type='range'] {
   display: none;
 }
 
-/* The hint moves up top, over the empty first pad row — same centered pill. */
+/* The hint parks over the sampler grid's pinned top lane — lifted above the
+   pads (z 4) so it stays legible, and the grid's fixed padding keeps the
+   first row clear whether or not the pill is showing (no layout shift). */
 .pad.is-sampler .pad__hint {
-  inset: 8px auto auto 50%;
+  inset: 6px auto auto 50%;
+  z-index: 4;
+  max-width: calc(100% - 16px);
+  font-size: 12px;
+}
+
+/* FX pad: the 1/4…1/32 lane labels are painted into the canvas ~54–70px from
+   the bottom edge, so the hint rides higher than in notes mode. */
+.pad.is-fx .pad__hint {
+  bottom: 82px;
+  max-width: calc(100% - 16px);
 }
 
 /* Lane rows in the note roll: pad names instead of pitch labels. */
@@ -3558,6 +3624,57 @@ input[type='range'] {
   font-size: 22px;
 }
 
+/* Tempo Sheet: big readout flanked by half/double-time, a fat rail, the
+   TAP TEMPO pad and a 3×2 preset grid. Reuses .fx-slider for the rail. */
+.tempo-sheet__readout {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tempo-sheet__scale {
+  flex: 0 0 48px;
+  min-width: 48px;
+  min-height: 44px;
+  padding: 0;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.tempo-sheet__value {
+  flex: 1 1 auto;
+  margin: 0;
+  text-align: center;
+  font-size: 40px;
+  font-weight: 800;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.tempo-sheet__tap {
+  min-height: 60px;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.tempo-sheet__tap.is-tap {
+  background: var(--sun);
+  color: var(--on-accent);
+  border-color: var(--ink);
+}
+
+.tempo-sheet__presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tempo-sheet__presets .chip {
+  min-height: 48px;
+}
+
 /* Invite sheet: the header QR is too small to scan on a phone, so the
    full-size code lives here on a white card with a wide quiet zone. */
 #host-share-sheet.fx-sheet {
@@ -3949,7 +4066,7 @@ input[type='range'] {
   }
 
   /* The tempo strip stacks in the narrow column: loop length on its own
-     row, then the BPM chips wrapped under it. */
+     row, then the tempo pill under it. */
   .host-app .tempo-panel {
     flex-wrap: wrap;
   }
@@ -3964,9 +4081,12 @@ input[type='range'] {
     flex-wrap: nowrap;
   }
 
-  .host-app .tempo-panel__bpm .chip {
-    flex: 1 1 0;
-    min-width: 0;
+  .host-app .tempo-panel__bpm .tempo-pill__step {
+    flex-basis: 44px;
+    min-height: 44px;
+  }
+
+  .host-app .tempo-panel__bpm .tempo-pill__value {
     min-height: 44px;
   }
 

@@ -258,10 +258,24 @@ export class AudioEngine {
   setBpm(bpm) {
     this.#bpm = Math.min(200, Math.max(40, Number(bpm) || DEFAULT_BPM));
     if (this.#started) {
-      this.#tone.getTransport().bpm.value = this.#bpm;
+      const bpmParam = this.#tone.getTransport().bpm;
+      // A preview ramp may still be in flight — clear it or it overwrites the commit.
+      bpmParam.cancelScheduledValues?.(this.#tone.now());
+      bpmParam.value = this.#bpm;
       this.#masterFx?.setBpm(this.#bpm);
     }
     return this.#bpm;
+  }
+
+  /**
+   * Live tempo preview: ramps the transport toward `bpm` without touching the
+   * committed #bpm or masterFx — a held stutter must not re-grab its slice on
+   * every slider tick. rampTo self-cancels the previous ramp on the next call.
+   */
+  previewBpm(bpm) {
+    const next = Math.min(200, Math.max(40, Number(bpm) || this.#bpm || DEFAULT_BPM));
+    if (this.#started) this.#tone.getTransport().bpm.rampTo(next, 0.05);
+    return next;
   }
 
   /** Live retune of the scheduler window — the dynamic-lite toggle and the

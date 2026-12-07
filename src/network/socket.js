@@ -6,6 +6,8 @@
  * backend, so it talks to the Socket.io server hosted on Render.
  */
 
+import { controlSlotKey } from './control-slot.js';
+
 /**
  * Cloud Socket.io origin (Render). Keep it in sync with the Render service
  * name: https://<service>.onrender.com
@@ -37,26 +39,6 @@ const CONTROL_THROTTLE_MS = 25;
 const REQUEST_BUDGET_MS = 75000;
 /** One emit+ack round-trip. Retried until the request budget runs out. */
 const ACK_TIMEOUT_MS = 8000;
-
-/**
- * Coalesce key for a control patch: the field names plus the nested target
- * (instrument / effect id / the masterFx field set), so two different
- * sliders never overwrite each other's pending value.
- */
-function controlSlotKey(control) {
-  const keys = [];
-  for (const [field, value] of Object.entries(control)) {
-    if (!value || typeof value !== 'object') {
-      keys.push(field);
-      continue;
-    }
-    const target = value.instrument
-      ? `${value.instrument}/${value.id ?? ''}`
-      : Object.keys(value).sort().join(',');
-    keys.push(`${field}:${target}`);
-  }
-  return keys.join('|');
-}
 
 function isPatchObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);

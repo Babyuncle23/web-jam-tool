@@ -61,7 +61,7 @@ function formatBadge(params, tempoLocked) {
 
 export function createSampleGrid(
   container,
-  { editMode, onHit, onRelease, onSolo, onTune, onErase, onSelect, onDone, hasHits, params, panelHost } = {},
+  { editMode, onHit, onRelease, onSolo, onTune, onErase, onSelect, onDone, onInteract, hasHits, params, panelHost } = {},
 ) {
   container.classList.add('sampler');
   const grid = document.createElement('div');
@@ -240,6 +240,7 @@ export function createSampleGrid(
 
   function writeParam(key, value) {
     if (!selectedId) return;
+    onInteract?.();
     onTune?.(selectedId, { ...paramsOf(selectedId), [key]: value }, 'move');
     pendingEnd = true;
     updateBadge(selectedId);
@@ -295,10 +296,12 @@ export function createSampleGrid(
   window.addEventListener('touchcancel', clearActiveSlider);
 
   prevBtn.addEventListener('click', () => {
+    onInteract?.();
     const index = Math.max(0, ORDER.indexOf(selectedId));
     selectSample(ORDER[(index - 1 + ORDER.length) % ORDER.length]);
   });
   nextBtn.addEventListener('click', () => {
+    onInteract?.();
     const index = Math.max(0, ORDER.indexOf(selectedId));
     selectSample(ORDER[(index + 1) % ORDER.length]);
   });
@@ -319,6 +322,7 @@ export function createSampleGrid(
     } catch {
       // The window listeners below still close the voice.
     }
+    onInteract?.();
     onSelect?.(selectedId);
   });
   const endNameGate = (event) => {
@@ -331,6 +335,7 @@ export function createSampleGrid(
   window.addEventListener('pointercancel', endNameGate);
   nameBtn.addEventListener('click', () => {
     if (!selectedId) return;
+    onInteract?.();
     if (sampleMode(selectedId) !== 'gate') {
       onSelect?.(selectedId);
       return;
@@ -347,6 +352,7 @@ export function createSampleGrid(
   });
   resetBtn.addEventListener('click', () => {
     if (!selectedId) return;
+    onInteract?.();
     // Locked pads keep their bpm-fitted stretch — "neutral" for them is the
     // synced value the host already reports. 'set' = silent commit.
     const current = paramsOf(selectedId);
@@ -434,6 +440,7 @@ export function createSampleGrid(
         event.stopPropagation();
         if (!editing() || !hitsOf(cell.sample)) return;
         if (held.size) return;
+        onInteract?.();
         pad.classList.add('is-erase');
         setTimeout(() => pad.classList.remove('is-erase'), 220);
         onErase?.(cell.sample);
@@ -469,6 +476,7 @@ export function createSampleGrid(
       if (event.button !== 0) return;
       event.preventDefault();
       event.stopPropagation();
+      onInteract?.();
       const sampleId = pad.dataset.sample;
       if (pad.dataset.action === SOLO_ACTION) {
         held.set(event.pointerId, { kind: 'solo', pad });
@@ -517,6 +525,7 @@ export function createSampleGrid(
     pad.addEventListener('click', (event) => {
       if (event.detail !== 0) return;
       if (pad.dataset.action === SOLO_ACTION || !pad.dataset.sample) return;
+      onInteract?.();
       if (editing()) selectSample(pad.dataset.sample, { audition: true });
       else onHit?.(pad.dataset.sample);
     });

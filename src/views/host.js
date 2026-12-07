@@ -69,7 +69,8 @@ import { paintIconButton, chipIcon, setIconLabel } from '../ui/icons.js';
 import { renderNoteRoll, rollSelection, scrollRollToMidi, selectRollNotes, setRollPlayhead, setRollSelectMode, setRollUndoPreview, ROLL_KEY_PX, ROLL_RPAD_PX } from '../ui/note-roll.js';
 import { createSampleGrid } from '../ui/sample-grid.js';
 import { createDrumGrid } from '../ui/drum-grid.js';
-import { pressable, setControlEnabled, bindHoldTap } from '../ui/quiet-touch.js';
+import { pressable, setControlEnabled, bindHoldTap, bindHoldRepeat } from '../ui/quiet-touch.js';
+import { createTapTempo } from '../ui/tap-tempo.js';
 import { openClearPopover } from '../ui/clear-popover.js';
 import { markPageEdges, markScrollEdges } from '../ui/scroll-edges.js';
 import { JamSocket, EVENTS, isLocalHostname } from '../network/socket.js';
@@ -221,6 +222,14 @@ export async function createHostView({ lite } = {}) {
     modeRow: document.getElementById('mode-row'),
     sampler: document.getElementById('host-sampler'),
     sampleEdit: document.getElementById('host-sample-edit'),
+    tempoSheet: document.getElementById('host-tempo-sheet'),
+    tempoValue: document.getElementById('host-tempo-value'),
+    tempoRange: document.getElementById('host-tempo-range'),
+    tempoHalve: document.getElementById('host-tempo-halve'),
+    tempoDouble: document.getElementById('host-tempo-double'),
+    tempoTap: document.getElementById('host-tempo-tap'),
+    tempoPresets: document.getElementById('host-tempo-sheet')?.querySelector('.tempo-sheet__presets'),
+    tempoClose: document.getElementById('host-tempo-close'),
   };
 
   const state = {
@@ -425,11 +434,22 @@ export async function createHostView({ lite } = {}) {
     renderer.setPaused(padCovered());
   }
 
-  /** The onboarding hint survives mode flips only until the first notes touch. */
-  let hintSeen = false;
+  /** The onboarding hint fades on the first real touch of each mode —
+   *  notes/chords share one key; SMP play, SMP Edit and FX track apart. */
+  const hintSeen = new Set();
+
+  function hintKey() {
+    if (state.padMode === 'sampler') return state.samplerEdit ? 'samplerEdit' : 'sampler';
+    return state.padMode === 'fx' ? 'fx' : 'notes';
+  }
 
   function syncHintSeen() {
-    el.pad.classList.toggle('is-hint-seen', hintSeen && state.padMode === 'notes');
+    el.pad.classList.toggle('is-hint-seen', hintSeen.has(hintKey()));
+  }
+
+  function markHintSeen() {
+    hintSeen.add(hintKey());
+    syncHintSeen();
   }
 
   /** Bottom rail of note names: follows key, scale, octave and mode. */
@@ -468,6 +488,7 @@ export async function createHostView({ lite } = {}) {
     // dead-looking tap doesn't read as a broken record button.
     el.loop?.classList.toggle('is-off', Boolean(state.samplerEdit));
     el.pad.classList.toggle('is-sampler', samplerMode);
+    el.pad.classList.toggle('is-fx', fxMode);
     if (el.modeRow) el.modeRow.hidden = bass || samplerMode;
     selectInRow(el.modeRow, 'mode', bass ? 'single' : state.mode, 'is-on');
     el.padMode?.querySelectorAll('[data-padmode]').forEach((chip) => {
@@ -507,6 +528,14 @@ export async function createHostView({ lite } = {}) {
   const ownFuture = new Map();
   let litStep = -1;
   let lastBeatSeconds = 0;
+  /** Live tempo preview while scrubbing — the committed state.bpm moves only
+   *  on commit, so publishHarmony can never leak a preview value. */
+  let previewBpmValue = null;
+  let previewRampAt = 0;
+  let previewRampTimer = 0;
+  let previewPulseAt = 0;
+  /** The sheet's range owns its position while a finger is on it. */
+  let tempoRangeDrag = null;
 
   function pushCapped(stack, entry, cap = 40) {
     stack.push(entry);
@@ -888,7 +917,7 @@ export async function createHostView({ lite } = {}) {
   }
 
   function beatSeconds() {
-    const bpm = Math.min(200, Math.max(40, Number(state.bpm) || 96));
+    const bpm = Math.min(200, Math.max(40, Number(displayBpm()) || 96));
     return 60 / bpm;
   }
 
@@ -958,7 +987,7 @@ export async function createHostView({ lite } = {}) {
     if (!state.peers.size) return;
     const at = transportAbsoluteStep();
     if (at < 0) return;
-    socket.pulse(at, { reliable, running: Boolean(audio?.engine.transportRunning), bpm: state.bpm });
+    socket.pulse(at, { reliable, running: Boolean(audio?.engine.transportRunning), bpm: displayBpm() });
   }
 
   function paintNotePlayhead(drumStep) {
@@ -969,7 +998,7 @@ export async function createHostView({ lite } = {}) {
     // interpolate the 16ths in between. Reliable boundary ticks go through
     // pulseNow so a dropped volatile frame can't hold a stale step.
     if (state.peers.size && absolute >= 0 && absolute % 4 === 0) {
-      socket.pulse(absolute, { running: audio.engine.transportRunning, bpm: state.bpm });
+      socket.pulse(absolute, { running: audio.engine.transportRunning, bpm: displayBpm() });
     }
   }
 
@@ -1526,6 +1555,7 @@ export async function createHostView({ lite } = {}) {
   }
 
   function fxPadDown(point) {
+    markHintSeen();
     fxFingers.set(point.id, { x: point.x, y: point.y });
     paintTouch(`host:${point.id}`, { x: point.x, y: point.y });
     driveFxPad();
@@ -1730,6 +1760,9 @@ export async function createHostView({ lite } = {}) {
 
   const samplerUi = createSampleGrid(el.sampler, {
     editMode: () => state.samplerEdit,
+    // First real sampler interaction fades that mode's hint — the mode key
+    // resolves play vs edit from state.samplerEdit at that instant.
+    onInteract: () => markHintSeen(),
     params: (id) => state.sampleParams[id],
     onHit: (id) => fireSample('host', id),
     onRelease: (id) => {
@@ -2023,22 +2056,188 @@ export async function createHostView({ lite } = {}) {
   placeLandscapeChrome();
   landscapeMq.addEventListener('change', placeLandscapeChrome);
 
-  function setSharedBpm(bpm) {
-    state.bpm = Number(bpm);
-    audio?.engine.setBpm(state.bpm);
+  /** The tempo on screen — the live preview while scrubbing, else the commit. */
+  function displayBpm() {
+    return previewBpmValue ?? state.bpm;
+  }
+
+  const clampBpm = (value) => Math.min(200, Math.max(40, Number(value) || 0));
+
+  function paintTempoChrome() {
+    const bpm = displayBpm();
+    const text = `${bpm} BPM`;
+    el.hostScreen.querySelectorAll('[data-group="bpm"] .tempo-pill__value').forEach((node) => {
+      if (node.textContent !== text) node.textContent = text;
+    });
+    if (!el.tempoSheet || el.tempoSheet.hidden) return;
+    if (el.tempoValue) el.tempoValue.textContent = text;
+    if (el.tempoRange && tempoRangeDrag !== el.tempoRange && document.activeElement !== el.tempoRange) {
+      el.tempoRange.value = String(bpm);
+    }
+    // Musical half/double-time only: ÷2 goes quiet below 80, ×2 above 100 —
+    // no lopsided clamped jumps like 120 × 2 → 200.
+    setControlEnabled(el.tempoHalve, Math.round(bpm / 2) >= 40);
+    setControlEnabled(el.tempoDouble, Math.round(bpm * 2) <= 200);
+    el.tempoPresets?.querySelectorAll('[data-tempo]').forEach((chip) => {
+      chip.classList.toggle('is-picked', Number(chip.dataset.tempo) === bpm);
+    });
+  }
+
+  /**
+   * Two-phase tempo. While a pill hold or the sheet slider scrubs, the
+   * transport ramps toward the preview (≤14 Hz), the digits follow every
+   * tick and guests ride a light volatile pulse (≤10 Hz) — state.bpm, the
+   * harmony snapshot, masterFx and the sampler's stretch tables only move
+   * when the gesture commits.
+   */
+  function previewSharedBpm(bpm) {
+    const next = clampBpm(bpm);
+    if (!next) return;
+    previewBpmValue = next;
+    paintTempoChrome();
+    const now = performance.now();
+    const dueIn = now - previewRampAt >= 70 ? 0 : 70 - (now - previewRampAt);
+    if (!dueIn) {
+      previewRampAt = now;
+      audio?.engine.previewBpm(next);
+    } else if (!previewRampTimer) {
+      previewRampTimer = setTimeout(() => {
+        previewRampTimer = 0;
+        previewRampAt = performance.now();
+        audio?.engine.previewBpm(previewBpmValue);
+      }, dueIn);
+    }
+    // The beat CSS follows the preview too — syncPadPulse dedupes writes.
+    syncPadPulse(Boolean(audio?.engine.transportRunning), transportAbsoluteStep());
+    if (now - previewPulseAt >= 100) {
+      previewPulseAt = now;
+      pulseNow(false);
+    }
+  }
+
+  function commitSharedBpm(bpm) {
+    const next = Math.round(clampBpm(bpm));
+    if (!next) return;
+    previewBpmValue = null;
+    clearTimeout(previewRampTimer);
+    previewRampTimer = 0;
+    if (next === state.bpm) {
+      // Landed back on the committed tempo — pull the in-flight preview ramp
+      // home instead of re-running masterFx (a held stutter re-grabs there).
+      // Still publish: a guest's commit waits on the state echo to settle.
+      audio?.engine.previewBpm(next);
+      paintTempoChrome();
+      publishHarmony();
+      return;
+    }
+    state.bpm = next;
+    audio?.engine.setBpm(next);
     syncSamplerBpm();
-    el.hostScreen.querySelectorAll('[data-group="bpm"]').forEach((row) => selectInRow(row, 'bpm', String(state.bpm)));
+    paintTempoChrome();
     syncPadPulse(Boolean(audio?.engine.transportRunning), transportAbsoluteStep(), { retune: true });
     publishHarmony();
     pulseNow(true);
   }
 
   el.hostScreen.querySelectorAll('[data-group="bpm"]').forEach((row) => {
-    row.addEventListener('click', (event) => {
-      const chip = event.target.closest('[data-bpm]');
-      if (chip) setSharedBpm(chip.dataset.bpm);
+    row.querySelectorAll('[data-bpm-step]').forEach((button) => {
+      const dir = Number(button.dataset.bpmStep) >= 0 ? 1 : -1;
+      bindHoldRepeat(button, {
+        onTap: () => commitSharedBpm(displayBpm() + dir),
+        onStep: (size) => {
+          // Accelerated holds snap to the next multiple of 5 on the way.
+          const now = displayBpm();
+          const next =
+            size > 1 ? (dir > 0 ? Math.floor(now / 5) * 5 + 5 : Math.ceil(now / 5) * 5 - 5) : now + dir;
+          previewSharedBpm(next);
+        },
+        onEnd: () => commitSharedBpm(displayBpm()),
+      });
     });
   });
+  el.hostScreen.querySelectorAll('[data-tempo-open]').forEach((button) => {
+    button.addEventListener('click', () => openTempoSheet());
+  });
+
+  const tapTempo = createTapTempo({
+    // Two taps are only a guess — show it, but keep the engine untouched.
+    onPreview: (bpm) => {
+      previewBpmValue = bpm;
+      paintTempoChrome();
+    },
+    onApply: (bpm) => previewSharedBpm(bpm),
+    onCommit: (bpm) => commitSharedBpm(bpm),
+    onCancel: () => {
+      previewBpmValue = null;
+      audio?.engine.previewBpm(state.bpm);
+      paintTempoChrome();
+    },
+  });
+
+  function openTempoSheet() {
+    if (!el.tempoSheet) return;
+    paintTempoChrome();
+    el.tempoSheet.hidden = false;
+  }
+
+  function closeTempoSheet() {
+    if (!el.tempoSheet || el.tempoSheet.hidden) return;
+    el.tempoSheet.hidden = true;
+    tapTempo.flush();
+    // A slider scrub previews into the engine but only commits on release —
+    // leaving the sheet mid-gesture still commits it.
+    if (previewBpmValue != null) commitSharedBpm(previewBpmValue);
+  }
+
+  function onTempoEscape(event) {
+    if (event.key === 'Escape' && el.tempoSheet && !el.tempoSheet.hidden) closeTempoSheet();
+  }
+  document.addEventListener('keydown', onTempoEscape);
+
+  if (el.tempoSheet) {
+    el.tempoSheet.addEventListener('click', (event) => {
+      if (event.target === el.tempoSheet) closeTempoSheet();
+    });
+    el.tempoClose?.addEventListener('click', closeTempoSheet);
+    el.tempoRange?.addEventListener('pointerdown', () => {
+      tempoRangeDrag = el.tempoRange;
+    });
+    el.tempoRange?.addEventListener('touchstart', () => {
+      tempoRangeDrag = el.tempoRange;
+    }, { passive: true });
+    el.tempoRange?.addEventListener('input', () => previewSharedBpm(Number(el.tempoRange.value)));
+    const commitRange = () => {
+      tempoRangeDrag = null;
+      commitSharedBpm(Number(el.tempoRange.value));
+    };
+    for (const type of ['pointerup', 'pointercancel', 'touchend', 'touchcancel', 'change']) {
+      el.tempoRange?.addEventListener(type, commitRange);
+    }
+    el.tempoHalve?.addEventListener('click', () => commitSharedBpm(Math.round(displayBpm() / 2)));
+    el.tempoDouble?.addEventListener('click', () => commitSharedBpm(Math.round(displayBpm() * 2)));
+    el.tempoPresets?.addEventListener('click', (event) => {
+      const chip = event.target.closest('[data-tempo]');
+      if (chip) commitSharedBpm(Number(chip.dataset.tempo));
+    });
+    // TAP TEMPO samples on pointerdown; the click path stays for the keyboard
+    // (Enter/Space synthesizes a click with no fresh pointerdown behind it).
+    let lastTapDown = 0;
+    const tapPulse = () => {
+      el.tempoTap?.classList.add('is-tap');
+      setTimeout(() => el.tempoTap?.classList.remove('is-tap'), 120);
+    };
+    el.tempoTap?.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      lastTapDown = performance.now();
+      tapTempo.tap(lastTapDown);
+      tapPulse();
+    });
+    el.tempoTap?.addEventListener('click', () => {
+      if (performance.now() - lastTapDown < 400) return;
+      tapTempo.tap();
+      tapPulse();
+    });
+  }
 
   function ensureTransport() {
     if (!audio || audio.engine.transportRunning) return;
@@ -3494,10 +3693,7 @@ export async function createHostView({ lite } = {}) {
         fxPadDown(point);
         return;
       }
-      if (!hintSeen) {
-        hintSeen = true;
-        syncHintSeen();
-      }
+      markHintSeen();
       soundTouch({ ...point, id: `host:${point.id}`, name: 'host', instrument: state.instrument, mode: state.mode });
     },
     onMove: (point) => {
@@ -3651,7 +3847,8 @@ export async function createHostView({ lite } = {}) {
       setSharedLength(Number(data.drumLength), { duplicate: data.duplicate === true, editor: data.peerId || 'host' });
     }
     if (Number.isFinite(Number(data.drumPitch))) setDrumPitch(Number(data.drumPitch));
-    if (Number.isFinite(Number(data.bpm))) setSharedBpm(Number(data.bpm));
+    if (Number.isFinite(Number(data.bpmPreview))) previewSharedBpm(Number(data.bpmPreview));
+    if (Number.isFinite(Number(data.bpm))) commitSharedBpm(Number(data.bpm));
     // Sampler pads — hits record into the peer's loop, previews never do.
     if (data.sampleHit) fireSample(data.peerId, String(data.sampleHit));
     if (data.samplePreview) fireSample(data.peerId, String(data.samplePreview), { record: false });
@@ -4228,6 +4425,17 @@ export async function createHostView({ lite } = {}) {
     get masterFx() {
       return { ...state.masterFx };
     },
+    get bpm() {
+      return state.bpm;
+    },
+    /** Test hook: the live preview tempo while a pill hold or sheet drag is
+     * in flight — null once the gesture commits. */
+    get tempoPreview() {
+      return previewBpmValue;
+    },
+    get socket() {
+      return socket;
+    },
     get drumSteps() {
       return state.drumSteps;
     },
@@ -4269,8 +4477,10 @@ export async function createHostView({ lite } = {}) {
     destroy() {
       landscapeMq.removeEventListener('change', placeLandscapeChrome);
       document.removeEventListener('visibilitychange', onVisibility);
+      document.removeEventListener('keydown', onTempoEscape);
       clearInterval(autoLiteTimer);
       clearTimeout(parkTimer);
+      clearTimeout(previewRampTimer);
       clearTimeout(drumPushTimer);
       clearTimeout(loopPushTimer);
       clearTimeout(patchTimer);
