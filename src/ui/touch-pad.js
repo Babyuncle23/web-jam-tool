@@ -254,6 +254,9 @@ export class TouchPadRenderer {
   #mode = 'single';
   #frame = null;
   #glow = null;
+  /** Cue mode repaints the finger warmth cyan — private practice reads
+   *  differently at a glance. Rebuilt on toggle, zero per-frame cost. */
+  #cue = false;
   #grid = null;
   #size = { width: 0, height: 0 };
   #resizeTimer = null;
@@ -376,6 +379,16 @@ export class TouchPadRenderer {
     else this.#schedule();
   }
 
+  /** Swap the warm glow for the cyan cue palette. Lite mode skips the sprite
+   *  (it draws flat dots) — only its fills recolor. */
+  setCueMode(cue) {
+    const next = Boolean(cue);
+    if (next === this.#cue) return;
+    this.#cue = next;
+    if (!this.#lite) this.#buildGlow();
+    this.#schedule();
+  }
+
   /**
    * A fullscreen sheet (Notes/Drums) or the SMP grid hides the pad entirely:
    * scheduled work just marks the canvas dirty, and uncovering repaints once.
@@ -441,12 +454,13 @@ export class TouchPadRenderer {
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d');
+    const cue = this.#cue;
     const gradient = ctx.createRadialGradient(GLOW_RADIUS, GLOW_RADIUS, 2, GLOW_RADIUS, GLOW_RADIUS, GLOW_RADIUS);
-    gradient.addColorStop(0, 'rgba(242, 193, 75, 0.95)');
-    gradient.addColorStop(1, 'rgba(242, 193, 75, 0)');
+    gradient.addColorStop(0, cue ? 'rgba(18, 181, 203, 0.95)' : 'rgba(242, 193, 75, 0.95)');
+    gradient.addColorStop(1, cue ? 'rgba(18, 181, 203, 0)' : 'rgba(242, 193, 75, 0)');
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, size, size);
-    ctx.fillStyle = '#fff6e4';
+    ctx.fillStyle = cue ? '#9ef0fb' : '#fff6e4';
     ctx.strokeStyle = '#1c140c';
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -693,7 +707,7 @@ export class TouchPadRenderer {
         ctx.fillRect(0, top, width, bottom - top);
       }
       const column = Math.min(this.#columns - 1, Math.max(0, Math.floor(point.x * this.#columns)));
-      ctx.fillStyle = 'rgba(242, 193, 75, 0.24)';
+      ctx.fillStyle = this.#cue ? 'rgba(18, 181, 203, 0.22)' : 'rgba(242, 193, 75, 0.24)';
       ctx.fillRect(column * columnWidth, 0, columnWidth, height);
       // The held column's label re-reads in bright ink over the finger tint —
       // one fillText per finger, same weight as the baked label: no halo.
@@ -719,7 +733,7 @@ export class TouchPadRenderer {
       if (sounding) {
         ctx.beginPath();
         ctx.arc(x, y, mark.radius + 9, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(242, 193, 75, 0.3)';
+        ctx.fillStyle = this.#cue ? 'rgba(18, 181, 203, 0.3)' : 'rgba(242, 193, 75, 0.3)';
         ctx.fill();
       }
       // The base dots are baked into #marksLayer above.
@@ -737,7 +751,7 @@ export class TouchPadRenderer {
         ctx.setLineDash([4, 4]);
         ctx.arc(x, y, mark.radius + 7, 0, Math.PI * 2);
         ctx.lineWidth = 2;
-        ctx.strokeStyle = 'rgba(242, 193, 75, 0.9)';
+        ctx.strokeStyle = this.#cue ? 'rgba(18, 181, 203, 0.9)' : 'rgba(242, 193, 75, 0.9)';
         ctx.stroke();
         ctx.setLineDash([]);
       }
@@ -750,11 +764,11 @@ export class TouchPadRenderer {
         // Flat dot + small halo: far less fill-rate than the gradient sprite.
         ctx.beginPath();
         ctx.arc(x, y, 15, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(242, 193, 75, 0.4)';
+        ctx.fillStyle = this.#cue ? 'rgba(18, 181, 203, 0.4)' : 'rgba(242, 193, 75, 0.4)';
         ctx.fill();
         ctx.beginPath();
         ctx.arc(x, y, 8, 0, Math.PI * 2);
-        ctx.fillStyle = '#fff6e4';
+        ctx.fillStyle = this.#cue ? '#9ef0fb' : '#fff6e4';
         ctx.fill();
         ctx.lineWidth = 3;
         ctx.strokeStyle = '#1c140c';

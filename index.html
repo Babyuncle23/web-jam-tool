@@ -510,6 +510,10 @@
         <button class="btn btn--icon" type="button" data-action="back" title="Hold to leave the session — or tap twice" aria-label="Leave the session (hold or tap twice)">←</button>
         <span class="pill" id="controller-status" data-state="offline">not connected</span>
         <span class="pill" id="controller-key">C · Major</span>
+        <div id="cue-segment" class="cue-segment" role="group" aria-label="Live room or private practice">
+          <button class="cue-segment__btn is-on" type="button" data-cue="live" aria-label="Live — the room hears you" aria-pressed="true"><span aria-hidden="true">🔊</span><span class="cue-segment__label">Live</span></button>
+          <button class="cue-segment__btn" type="button" data-cue="cue" aria-label="Cue — private practice in headphones" aria-pressed="false"><span aria-hidden="true">🎧</span><span class="cue-segment__label">Cue</span></button>
+        </div>
         <button id="controller-transport" class="btn btn--icon" type="button" disabled aria-label="Play / stop" aria-pressed="false"></button>
         <button class="btn btn--icon" type="button" data-action="help" title="Gestures and help" aria-label="Gestures and help">?</button>
       </header>
@@ -524,6 +528,14 @@
         <button id="controller-loop-undo" class="btn btn--ghost btn--icon" type="button" aria-label="Undo your last change" disabled></button>
         <button id="controller-loop-redo" class="btn btn--ghost btn--icon" type="button" aria-label="Redo" disabled></button>
         <button id="controller-loop-clear" class="btn btn--ghost btn--icon" type="button" aria-label="Clear notes…" title="Clear notes…" aria-haspopup="menu" aria-expanded="false" disabled></button>
+      </div>
+
+      <div id="controller-cue-bar" class="cue-bar" hidden>
+        <span class="cue-bar__dot" aria-hidden="true">🎧</span>
+        <span class="cue-bar__text">Private practice — only you hear this</span>
+        <button id="controller-cue-loop" class="chip cue-bar__toggle" type="button" aria-pressed="false">Hear loop</button>
+        <button id="controller-cue-exit" class="btn btn--primary" type="button">Go Live</button>
+        <div id="controller-cue-toast" class="cue-toast" role="status" hidden></div>
       </div>
 
       <main class="pad-wrap">
@@ -737,6 +749,17 @@
             <button class="chip" type="button" data-tempo="128">128</button>
             <button class="chip" type="button" data-tempo="140">140</button>
             <button class="chip" type="button" data-tempo="174">174</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="controller-cue-confirm" class="fx-sheet" hidden>
+        <div class="fx-sheet__card cue-card">
+          <h2>🎧 Private practice</h2>
+          <p class="seq-hint">Sound comes out in your headphones — the room can’t hear your pad or the loop. Rec, the sampler and FX stay in Live.</p>
+          <div class="cue-card__row">
+            <button id="controller-cue-start" class="btn btn--primary btn--xl" type="button">Start practice</button>
+            <button id="controller-cue-cancel" class="btn btn--ghost btn--xl" type="button">Cancel</button>
           </div>
         </div>
       </div>

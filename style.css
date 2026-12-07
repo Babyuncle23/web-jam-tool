@@ -4056,6 +4056,144 @@ input[type='range'] {
   max-width: 42vw;
 }
 
+/* ---------- Cue / private practice ---------- */
+
+.cue-segment {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-panel);
+}
+
+.cue-segment__btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 44px;
+  min-width: 60px;
+  padding: 0 10px;
+  font-weight: 800;
+  font-size: 13px;
+  color: var(--text-dim);
+  background: transparent;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cue-segment__btn + .cue-segment__btn {
+  border-left: 2px solid var(--line);
+}
+
+.cue-segment__btn.is-on {
+  background: var(--cue, #12b5cb);
+  color: #05303a;
+}
+
+/* When JS parks the segment inside the pad-mode row (landscape), it becomes
+   a single 🎧 toggle — the Live half and both labels drop out. */
+.pad-mode__chips > .cue-segment {
+  flex: 0 0 auto;
+}
+
+.pad-mode__chips > .cue-segment .cue-segment__btn[data-cue='live'] {
+  display: none;
+}
+
+.pad-mode__chips > .cue-segment .cue-segment__btn {
+  min-width: 44px;
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+  font-size: 19px;
+}
+
+.pad-mode__chips > .cue-segment .cue-segment__label {
+  display: none;
+}
+
+/* Thin status strip between the play-bar and the pad while in Cue. */
+.cue-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  background: rgba(18, 181, 203, 0.12);
+  border-bottom: 1px solid rgba(18, 181, 203, 0.45);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.cue-bar[hidden] {
+  display: none;
+}
+
+.cue-bar__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--cue, #12b5cb);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cue-bar__toggle.is-on {
+  background: var(--cue, #12b5cb);
+  color: #05303a;
+}
+
+.cue-bar .btn--primary {
+  min-height: 40px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+/* Blocked-but-tappable controls explain themselves via the toast. */
+.cue-toast {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 12px;
+  z-index: 8;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(6, 24, 28, 0.9);
+  border: 1px solid rgba(18, 181, 203, 0.5);
+  color: #9ef0fb;
+  font-size: 12px;
+  font-weight: 700;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.cue-toast[hidden] {
+  display: none;
+}
+
+.is-blocked {
+  opacity: 0.45;
+  border-style: dashed;
+  cursor: not-allowed;
+}
+
+.pad.is-cue {
+  border-color: rgba(18, 181, 203, 0.8);
+  border-style: dashed;
+  box-shadow: inset 0 0 0 1px rgba(18, 181, 203, 0.35);
+}
+
+.cue-card__row {
+  display: flex;
+  gap: 8px;
+}
+
+.cue-card__row .btn {
+  flex: 1 1 0;
+}
+
 .controller-foot .chips--roots {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -4231,7 +4369,7 @@ input[type='range'] {
   .screen--controller:not([hidden]) {
     display: grid;
     grid-template-columns: minmax(0, 7fr) minmax(240px, 3fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
     height: 100dvh;
     min-height: 0;
     overflow: hidden;
@@ -4246,9 +4384,16 @@ input[type='range'] {
     grid-row: 1;
   }
 
-  .pad-wrap {
+  /* The cue bar owns row 2 — hidden it collapses to 0px, shown it adds a
+     slim strip between the play-bar and the pad. */
+  #controller-cue-bar {
     grid-column: 1;
     grid-row: 2;
+  }
+
+  .pad-wrap {
+    grid-column: 1;
+    grid-row: 3;
     height: auto;
     min-height: 0;
     max-height: none;

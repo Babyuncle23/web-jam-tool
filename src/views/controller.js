@@ -5,8 +5,9 @@
  */
 
 import { TouchPad, TouchPadRenderer } from '../ui/touch-pad.js';
-import { INSTRUMENT_COLORS, INSTRUMENT_IDS, INSTRUMENTS, LOOP_STEPS, NOTE_NAMES, SCALE_LABELS, SCALES, SAMPLER_INSTRUMENT, defaultOctaves, extensionFromY, instrumentHomeMidi, midiInScale, normalizeInstrument, padNoteMarks, padScaleColumns, pitchChoice, resolveGesture, storedInstrument } from '../audio/synth.js';
+import { INSTRUMENT_COLORS, INSTRUMENT_IDS, INSTRUMENTS, LOOP_STEPS, NOTE_NAMES, SCALE_LABELS, SCALES, SAMPLER_INSTRUMENT, defaultOctaves, extensionFromY, instrumentHomeMidi, midiInScale, midiToFrequency, normalizeInstrument, padNoteMarks, padScaleColumns, pitchChoice, resolveGesture, storedInstrument } from '../audio/synth.js';
 import { SAMPLE_BANK, clampSampleVolume, defaultSampleParams, sampleMode } from '../audio/sampler.js';
+import { createCueClock, createCueSynth, noteSpanSteps } from '../audio/cue-synth.js';
 import { FX_COLORS, FX_FULL_LABELS, FX_PAD_DIVISIONS, clampFx, defaultFxState, defaultLevels, instrumentFxSpecs, masterCutoffHz, masterHipassHz, REPEAT_ORDER } from '../audio/effects.js';
 import { DEFAULT_MASTER_GAIN } from '../audio/engine.js';
 import { TRACKS, DRUM_PRESETS, STEPS as DRUM_STEPS, tileCells, repeatTargets, repeatSpanSteps } from '../audio/drums.js';
@@ -95,6 +96,14 @@ export async function createControllerView({ code, name } = {}) {
     tempoTap: document.getElementById('controller-tempo-tap'),
     tempoPresets: document.getElementById('controller-tempo-sheet')?.querySelector('.tempo-sheet__presets'),
     tempoClose: document.getElementById('controller-tempo-close'),
+    cueSeg: document.getElementById('cue-segment'),
+    cueBar: document.getElementById('controller-cue-bar'),
+    cueLoop: document.getElementById('controller-cue-loop'),
+    cueExit: document.getElementById('controller-cue-exit'),
+    cueConfirm: document.getElementById('controller-cue-confirm'),
+    cueStart: document.getElementById('controller-cue-start'),
+    cueCancel: document.getElementById('controller-cue-cancel'),
+    cueToast: document.getElementById('controller-cue-toast'),
   };
 
   const state = {
@@ -137,6 +146,8 @@ export async function createControllerView({ code, name } = {}) {
     drums: { steps: DRUM_STEPS, preset: 'break', repeat: 1, grid: null, pitch: 0 },
     /** True while the host runs the Lite rig — its FX chips are the trimmed set. */
     lite: false,
+    /** Private practice: pad + loop voice locally, nothing loud on the wire. */
+    cue: { on: false, hearLoop: false },
   };
   state.drums.grid = Object.fromEntries(
     TRACKS.map(({ id }) => [id, Array.from({ length: state.drums.steps }, () => ({ on: false, division: 1 }))]),
@@ -232,6 +243,7 @@ export async function createControllerView({ code, name } = {}) {
     syncScaleGrid();
     syncPadPaused();
     syncNudgeCapsule();
+    syncCueChrome();
   }
 
   /** The onboarding hint fades on the first real touch of each mode —
@@ -310,6 +322,7 @@ export async function createControllerView({ code, name } = {}) {
     el.splash.hidden = true;
     el.splash.dataset.phase = 'ready';
     syncNudgeCapsule();
+    syncCueChrome();
   }
 
   function showHostError(message) {
@@ -495,7 +508,22 @@ export async function createControllerView({ code, name } = {}) {
       inScale: (midi) => midiInScale(midi, state.root, state.scale),
       onAudition: ({ down, midi, pointerId, lane }) => {
         if (lane) {
+          // No sample buffers locally — a soft tick marks the hit's timing.
+          if (state.cue.on) {
+            if (down) cueSynth?.click();
+            return;
+          }
           if (down) socket.sendControl({ samplePreview: lane });
+          return;
+        }
+        if (state.cue.on) {
+          const id = `cuePrev:${pointerId ?? 0}`;
+          if (down) {
+            cueSynth?.ensureRunning();
+            cueSynth?.attack({ id, frequencies: [midiToFrequency(midi)], instrument: normalizeInstrument(rollInstrument()), source: 'live' });
+          } else {
+            cueSynth?.release(id);
+          }
           return;
         }
         socket.sendControl({ preview: { down, midi, pointerId, instrument: state.instrument } });
@@ -1188,6 +1216,8 @@ export async function createControllerView({ code, name } = {}) {
 
   socket.on(EVENTS.pulse, ({ step, running, bpm, reliable }) => {
     if (!(step >= 0)) return;
+    lastPulse = { step, at: performance.now() };
+    hearSync();
     // pulse.bpm times the local extrapolation — snapshots still own state.bpm.
     // It also carries live preview tempos: the digits follow without a commit.
     guestTickBpm = Math.min(200, Math.max(40, Number.isFinite(Number(bpm)) ? Number(bpm) : Number(state.bpm) || 96));
@@ -1255,6 +1285,7 @@ export async function createControllerView({ code, name } = {}) {
       input.addEventListener('pointerup', release);
       input.addEventListener('pointercancel', release);
       input.addEventListener('input', () => {
+        if (state.cue.on) return;
         const value = Number(input.value) / 100;
         state.masterFx[key] = value;
         name.textContent = guestMasterLabel(key);
@@ -1412,13 +1443,13 @@ export async function createControllerView({ code, name } = {}) {
     onInteract: () => markHintSeen(),
     params: (id) => state.sampleParams[id],
     onHit: (id) => {
-      if (state.audioReady) socket.sendControl({ sampleHit: id });
+      if (state.audioReady && !state.cue.on) socket.sendControl({ sampleHit: id });
     },
     onRelease: (id) => {
-      if (state.audioReady) socket.sendControl({ sampleRelease: id });
+      if (state.audioReady && !state.cue.on) socket.sendControl({ sampleRelease: id });
     },
     onSolo: (held) => {
-      if (state.audioReady) socket.sendControl({ sampleSolo: held });
+      if (state.audioReady && !state.cue.on) socket.sendControl({ sampleSolo: held });
     },
     onTune: (id, next, phase) => {
       const params = state.sampleParams[id];
@@ -1427,18 +1458,18 @@ export async function createControllerView({ code, name } = {}) {
         params.stretch = next.stretch;
         params.volume = next.volume;
       }
-      if (phase === 'start' || !state.audioReady) return;
+      if (phase === 'start' || !state.audioReady || state.cue.on) return;
       const tune = { sample: id, pitch: next.pitch, stretch: next.stretch, volume: next.volume };
       // 'set' commits skip the host-side audition.
       if (phase === 'end' || phase === 'set') socket.sendControl({ sampleTuneDone: { ...tune, quiet: phase === 'set' } });
       else socket.sendControlThrottled({ sampleTune: tune });
     },
     onErase: (id) => {
-      if (state.audioReady) socket.sendControl({ sampleClear: id });
+      if (state.audioReady && !state.cue.on) socket.sendControl({ sampleClear: id });
     },
     // Picking a sample in the panel plays it on the host — never recorded.
     onSelect: (id) => {
-      if (state.audioReady) socket.sendControl({ samplePreview: id });
+      if (state.audioReady && !state.cue.on) socket.sendControl({ samplePreview: id });
     },
     // Done keeps the committed params and leaves the edit layer.
     onDone: () => {
@@ -1451,6 +1482,10 @@ export async function createControllerView({ code, name } = {}) {
   });
 
   el.master?.addEventListener('click', () => {
+    if (state.cue.on) {
+      cueToast('Master effects stay in Live');
+      return;
+    }
     renderGuestMaster();
     el.masterSheet.hidden = false;
   });
@@ -1701,7 +1736,8 @@ export async function createControllerView({ code, name } = {}) {
       if (!state.audioReady) return;
       markHintSeen();
       fingerInstruments.set(point.id, state.instrument);
-      socket.sendTouch(touchPayload(point));
+      if (state.cue.on) cueStart(point);
+      else socket.sendTouch(touchPayload(point));
       el.pad.classList.add('is-active');
       renderer.update(point.id, point);
       setLabel(caption(point));
@@ -1717,7 +1753,8 @@ export async function createControllerView({ code, name } = {}) {
       renderer.update(point.id, point);
       setLabel(caption(point));
       paintZone(point.y);
-      socket.sendTouch(touchPayload(point));
+      if (state.cue.on) cueMove(point);
+      else socket.sendTouch(touchPayload(point));
     },
     onEnd: (point) => {
       if (state.padMode === 'sampler') return;
@@ -1731,19 +1768,222 @@ export async function createControllerView({ code, name } = {}) {
         setLabel('—');
         paintZone(null);
       }
-      if (!state.audioReady) {
-        fingerInstruments.delete(point.id);
-        return;
+      if (state.cue.on) {
+        cueEnd(point);
+      } else if (state.audioReady) {
+        socket.sendTouch(touchPayload(point));
       }
-      socket.sendTouch(touchPayload(point));
       fingerInstruments.delete(point.id);
     },
   });
+
+  /* ---------- Cue: private practice — local sound, nothing loud on the wire ---------- */
+
+  let cueSynth = null;
+  /** First Cue entry asks for headphones; the rest are one-tap toggles. */
+  let cueConfirmed = false;
+  let cueToastTimer = 0;
+  /** pointerId → { instrument, key } — pitch pinned at touch-down like live. */
+  const cueFingers = new Map();
+  const hearClock = createCueClock();
+  let hearTimer = 0;
+  /** The last wire pulse + its wall-clock arrival — the hear-loop anchor. */
+  let lastPulse = { step: null, at: 0 };
+
+  function cueToast(text) {
+    if (!el.cueToast) return;
+    el.cueToast.textContent = text;
+    el.cueToast.hidden = false;
+    clearTimeout(cueToastTimer);
+    cueToastTimer = setTimeout(() => {
+      el.cueToast.hidden = true;
+    }, 1800);
+  }
+
+  function cueResolve(point) {
+    const instrument = normalizeInstrument(fingerInstruments.get(point.id) ?? state.instrument);
+    return {
+      instrument,
+      g: resolveGesture({
+        x: point.x,
+        y: point.y,
+        mode: instrument === 'bass' ? 'single' : state.mode,
+        root: state.root,
+        scale: state.scale,
+        instrument,
+        octave: state.octaves[instrument] ?? defaultOctaves()[instrument],
+        direction: point.direction,
+      }),
+    };
+  }
+
+  function cueStart(point) {
+    if (!cueSynth) return;
+    cueSynth.ensureRunning();
+    const { instrument, g } = cueResolve(point);
+    cueFingers.set(point.id, { instrument, key: g.soundingMidis.join(',') });
+    cueSynth.attack({ id: `cue:${point.id}`, frequencies: g.frequencies, instrument, source: 'live' });
+  }
+
+  function cueMove(point) {
+    const held = cueFingers.get(point.id);
+    if (!held) return;
+    const { g } = cueResolve(point);
+    const key = g.soundingMidis.join(',');
+    if (key === held.key) return;
+    cueSynth?.release(`cue:${point.id}`);
+    held.key = key;
+    cueSynth?.attack({ id: `cue:${point.id}`, frequencies: g.frequencies, instrument: held.instrument, source: 'live' });
+  }
+
+  function cueEnd(point) {
+    cueSynth?.release(`cue:${point.id}`);
+    cueFingers.delete(point.id);
+  }
+
+  function enterCue() {
+    if (state.cue.on) return;
+    // Order matters: everything below still releases over the LIVE channel —
+    // the room hears each note-off (and the recorder closes the take) before
+    // cue.on flips the wire off.
+    if (state.recording) setRecording(false);
+    setPadMode('notes');
+    pad.releaseHeld();
+    fxFingers.clear();
+    samplerUi.releaseAll();
+    state.cue.on = true;
+    cueSynth = cueSynth ?? createCueSynth();
+    cueSynth.ensureRunning();
+    if (state.cue.hearLoop) startHearLoop();
+    syncCueChrome();
+  }
+
+  function exitCue() {
+    if (!state.cue.on) return;
+    // cue.on is still true here → these finger-ups land in cueSynth, not on
+    // the wire — then everything local silences and the flag flips.
+    pad.releaseHeld();
+    cueSynth?.silence();
+    stopHearLoop();
+    state.cue.on = false;
+    syncCueChrome();
+  }
+
+  function requestCueEnter() {
+    if (state.cue.on) return;
+    if (!cueConfirmed) {
+      el.cueConfirm.hidden = false;
+      return;
+    }
+    enterCue();
+  }
+
+  function hearStepDur() {
+    const bpm = guestTickBpm || state.bpm || 96;
+    return 15 / Math.min(200, Math.max(40, bpm));
+  }
+
+  function startHearLoop() {
+    stopHearLoop();
+    const ctx = cueSynth?.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (lastPulse.step != null) {
+      // The pulse's wall-clock arrival, converted back onto the audio clock.
+      hearClock.anchor(now - Math.max(0, (performance.now() - lastPulse.at) / 1000), lastPulse.step, hearStepDur());
+    } else {
+      hearClock.anchor(now, Math.max(0, guestStep ?? 0), hearStepDur());
+    }
+    hearTimer = setInterval(hearTick, 50);
+    hearTick();
+  }
+
+  function stopHearLoop() {
+    clearInterval(hearTimer);
+    hearTimer = 0;
+    cueSynth?.silence({ source: 'loop' });
+  }
+
+  /** Every wire pulse re-locks the phase — soft slew under ~0.12 s. */
+  function hearSync() {
+    if (!state.cue.on || !state.cue.hearLoop || !cueSynth?.ctx || lastPulse.step == null) return;
+    const ctxAt = cueSynth.ctx.currentTime - Math.max(0, (performance.now() - lastPulse.at) / 1000);
+    hearClock.sync(ctxAt, lastPulse.step, hearStepDur());
+  }
+
+  function hearTick() {
+    if (!state.cue.on || !state.cue.hearLoop || !cueSynth?.ready) return;
+    const ctx = cueSynth.ctx;
+    const horizon = ctx.currentTime + 0.15;
+    const steps = Math.max(1, state.noteSteps);
+    for (const { step, when } of hearClock.due(ctx.currentTime, horizon)) {
+      fireHearStep(((Math.round(step) % steps) + steps) % steps, when);
+    }
+  }
+
+  function fireHearStep(local, when) {
+    const steps = Math.max(1, state.noteSteps);
+    for (const note of state.marks) {
+      if (Math.round(Number(note.step)) !== local) continue;
+      if (note.instrument === SAMPLER_INSTRUMENT || note.sample) {
+        cueSynth.click(when, { accent: local % 16 === 0 });
+        continue;
+      }
+      const inst = normalizeInstrument(note.instrument);
+      const g = resolveGesture({
+        x: note.x ?? 0.5,
+        y: note.y ?? 0.5,
+        mode: note.mode || 'single',
+        root: state.root,
+        scale: state.scale,
+        instrument: inst,
+        octave: state.octaves[inst] ?? defaultOctaves()[inst],
+        degree: note.degree,
+        midi: note.midi,
+      });
+      cueSynth.attack({
+        id: `loop:${note.voiceId}`,
+        frequencies: g.frequencies,
+        instrument: inst,
+        source: 'loop',
+        when,
+        dur: noteSpanSteps(note, steps) * hearClock.stepDur,
+        gainMul: 0.45,
+      });
+    }
+  }
+
+  function syncCueChrome() {
+    const on = state.cue.on;
+    el.pad.classList.toggle('is-cue', on);
+    renderer.setCueMode(on);
+    if (el.cueBar) el.cueBar.hidden = !on;
+    const liveBtn = el.cueSeg?.querySelector('[data-cue="live"]');
+    const cueBtn = el.cueSeg?.querySelector('[data-cue="cue"]');
+    liveBtn?.classList.toggle('is-on', !on);
+    cueBtn?.classList.toggle('is-on', on);
+    liveBtn?.setAttribute('aria-pressed', on ? 'false' : 'true');
+    cueBtn?.setAttribute('aria-pressed', on ? 'true' : 'false');
+    // Rec / SMP / FX / masterFX keep taking hits — the tap answers with a
+    // toast instead of silently doing nothing.
+    el.loop?.classList.toggle('is-blocked', on);
+    el.master?.classList.toggle('is-blocked', on);
+    padSamplerChip?.classList.toggle('is-blocked', on);
+    padFxChip?.classList.toggle('is-blocked', on);
+    if (el.cueLoop) {
+      el.cueLoop.classList.toggle('is-on', state.cue.hearLoop);
+      el.cueLoop.setAttribute('aria-pressed', state.cue.hearLoop ? 'true' : 'false');
+    }
+  }
 
   function onChipClick(event) {
     const chip = event.target.closest('.chip');
     if (!chip) return;
     if (chip.dataset.padmode) {
+      if (state.cue.on && chip.dataset.padmode !== 'notes') {
+        cueToast('Sampler and FX stay in Live');
+        return;
+      }
       setPadMode(chip.dataset.padmode);
       return;
     }
@@ -1878,7 +2118,38 @@ export async function createControllerView({ code, name } = {}) {
 
   el.loop.addEventListener('click', () => {
     if (!state.audioReady) return;
+    if (state.cue.on) {
+      cueToast('Switch to Live to record');
+      return;
+    }
     setRecording(!state.recording);
+  });
+
+  // The segment lives in the header bar in portrait and rides the pad-mode
+  // row in landscape — same handler either way; the 🎧 half toggles.
+  el.cueSeg?.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-cue]');
+    if (!btn) return;
+    if (btn.dataset.cue === 'live' || state.cue.on) {
+      exitCue();
+      return;
+    }
+    requestCueEnter();
+  });
+  el.cueStart?.addEventListener('click', () => {
+    cueConfirmed = true;
+    el.cueConfirm.hidden = true;
+    enterCue();
+  });
+  el.cueCancel?.addEventListener('click', () => {
+    el.cueConfirm.hidden = true;
+  });
+  el.cueExit?.addEventListener('click', exitCue);
+  el.cueLoop?.addEventListener('click', () => {
+    state.cue.hearLoop = !state.cue.hearLoop;
+    if (state.cue.hearLoop && state.cue.on) startHearLoop();
+    else stopHearLoop();
+    syncCueChrome();
   });
 
   function paintGuestClear() {
@@ -2197,7 +2468,8 @@ export async function createControllerView({ code, name } = {}) {
   const landscapeMq = matchMedia('(orientation: landscape) and (max-height: 560px) and (pointer: coarse)');
   const backButton = el.screen.querySelector('.controller-bar [data-action="back"]');
   const helpButton = el.screen.querySelector('.controller-bar [data-action="help"]');
-  const chromeHomes = [el.transport, backButton, helpButton]
+  const padModeChips = el.padMode?.querySelector('.pad-mode__chips');
+  const chromeHomes = [el.transport, backButton, helpButton, el.cueSeg]
     .filter(Boolean)
     .map((node) => ({ node, parent: node.parentNode, next: node.nextSibling }));
 
@@ -2208,6 +2480,9 @@ export async function createControllerView({ code, name } = {}) {
       if (backButton) el.playBar.insertBefore(backButton, el.playBar.firstChild);
       // '?' rides along — the controller bar is gone, help must stay reachable.
       if (helpButton) el.playBar.insertBefore(helpButton, backButton?.nextSibling ?? el.playBar.firstChild);
+      // The play-bar overflows on short screens — the cue toggle parks with
+      // the pad-mode chips instead, shrinking to a bare 🎧 button there.
+      if (el.cueSeg && padModeChips) padModeChips.appendChild(el.cueSeg);
     } else {
       for (const { node, parent, next } of chromeHomes) parent.insertBefore(node, next);
     }
@@ -2242,6 +2517,15 @@ export async function createControllerView({ code, name } = {}) {
     get harmony() {
       return { root: state.root, scale: state.scale };
     },
+    /** Test hook: Cue state + the local synth's diagnostics. */
+    get cue() {
+      return {
+        on: state.cue.on,
+        hearLoop: state.cue.hearLoop,
+        ctxState: cueSynth?.state ?? 'none',
+        attacks: cueSynth?.attackCount ?? 0,
+      };
+    },
     destroy() {
       landscapeMq.removeEventListener('change', placeLandscapeChrome);
       document.removeEventListener('keydown', onTempoEscape);
@@ -2253,6 +2537,9 @@ export async function createControllerView({ code, name } = {}) {
       renderer.destroy();
       clearTimeout(guestNotesTimer);
       clearTimeout(guestTickTimer);
+      clearInterval(hearTimer);
+      clearTimeout(cueToastTimer);
+      cueSynth?.dispose();
       el.screen.removeEventListener('click', onChipClick);
       document.removeEventListener('gesturestart', preventGesture);
       socket.disconnect();

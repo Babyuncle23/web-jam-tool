@@ -52,6 +52,14 @@ export const HELP_SECTIONS = [
     ],
   },
   {
+    title: 'Cue — private practice',
+    items: [
+      { icon: 'tap', keys: '🎧 cue', text: 'Cue rehearses silently: the pad plays a small synth into your headphones and the room hears nothing. Rec, the sampler and FX stay in Live.' },
+      { icon: 'loop', keys: 'hear loop', text: 'The cue bar’s Hear loop plays the shared loop quietly under your fingers, so you can practice over it.' },
+      { icon: 'next', keys: 'go live', text: 'Go Live puts you back in the room — nothing you played in Cue was recorded or heard by anyone.' },
+    ],
+  },
+  {
     title: 'Saving jams',
     items: [
       { icon: 'done', keys: 'auto', text: 'The jam autosaves on this device a moment after every edit — the start screen’s “Continue last jam” picks up where you left off.' },
