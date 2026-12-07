@@ -97,7 +97,7 @@ const markup = await host.evaluate(() => {
 ok(markup.tag === 'LABEL' && markup.forAttr === 'jam-file-input', 'load button is <label for>');
 ok(markup.role === null, 'label has NO role=button');
 ok(!markup.hidden && markup.display !== 'none', 'file input not hidden/display:none');
-ok(markup.accept === '.json,application/json', 'accept=".json,application/json"');
+ok(markup.accept === null, 'no accept attr (picker accepts any file, validated on load)');
 
 // real session file via the page's codec
 const dir = mkdtempSync(join(tmpdir(), 'jam-'));
@@ -127,7 +127,7 @@ try {
 await chooser.accept([filePath]);
 await sleep(700);
 let t = await host.evaluate(() => ({ text: document.getElementById('host-toast').textContent, hidden: document.getElementById('host-toast').hidden }));
-ok(!t.hidden && t.text.includes('loaded'), `jam loaded → toast "${t.text}"`);
+ok(!t.hidden && /loaded/i.test(t.text), `jam loaded → toast "${t.text}"`);
 
 // pick the SAME file again (value reset)
 try {
@@ -141,7 +141,7 @@ try {
   await chooser.accept([filePath]);
   await sleep(700);
   t = await host.evaluate(() => ({ text: document.getElementById('host-toast').textContent, hidden: document.getElementById('host-toast').hidden }));
-  ok(!t.hidden && t.text.includes('loaded'), 'same file reloads');
+  ok(!t.hidden && /loaded/i.test(t.text), 'same file reloads');
 } catch { ok(false, 'second tap re-opens chooser'); }
 
 // drag-drop regression
@@ -153,7 +153,7 @@ const dropped = await host.evaluate(async (text) => {
   await new Promise((r) => setTimeout(r, 600));
   return document.getElementById('host-toast').textContent;
 }, fileText);
-ok(dropped.includes('loaded'), `drag-drop still loads → "${dropped}"`);
+ok(/loaded/i.test(dropped), `drag-drop still loads → "${dropped}"`);
 await host.evaluate(() => { document.getElementById('host-export-sheet').hidden = true; });
 
 /* ---------- B. slop matrix + suppressClick ---------- */

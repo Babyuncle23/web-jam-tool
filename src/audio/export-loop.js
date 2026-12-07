@@ -387,14 +387,62 @@ export async function encodeAudioOffThread(
 }
 
 /**
+ * POST a .doggo.json payload to /api/download through a hidden
+ * iframe-targeted form — the server answers Content-Disposition: attachment,
+ * which mobile browsers treat as a native download without leaving the page
+ * (the socket stays up). A quick same-origin preflight keeps a sleeping or
+ * unreachable server (Render free wake-up, dead LAN host) from silently
+ * swallowing the tap.
+ */
+async function postJamDownload(bytes, filename) {
+  try {
+    const probe = await fetch('/api/lan', { signal: AbortSignal.timeout(2500) });
+    if (!probe.ok) return false;
+  } catch {
+    return false;
+  }
+  try {
+    let frame = document.querySelector('iframe[name="dl-frame"]');
+    if (!frame) {
+      frame = document.createElement('iframe');
+      frame.name = 'dl-frame';
+      frame.hidden = true;
+      document.body.append(frame);
+    }
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = '/api/download';
+    form.target = 'dl-frame';
+    form.hidden = true;
+    for (const [key, value] of [
+      ['name', filename],
+      ['payload', new TextDecoder().decode(bytes)],
+    ]) {
+      const input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = key;
+      input.value = value;
+      form.append(input);
+    }
+    document.body.append(form);
+    form.submit();
+    setTimeout(() => form.remove(), 5000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Save on desktop, share sheet on phones. The <a download> click is a
  * no-op on most mobile browsers, so when the platform can send files
  * (navigator.share level 2 — secure contexts only) the file goes out
  * through the system sheet instead: "Save to Files" on iOS, the share
- * targets on Android. HTTP LAN sessions and desktop browsers fall back
- * to the anchor download.
+ * targets on Android. On insecure LAN sessions .doggo.json callers pass
+ * `postDownload` so a server form-POST drives the native download; anything
+ * else (or a dead server) falls back to a blob preview, then the anchor.
  */
-export async function exportFile(bytes, filename, mime) {
+export async function exportFile(bytes, filename, mime, { postDownload = false } = {}) {
   const file = typeof File === 'function' ? new File([bytes], filename, { type: mime }) : null;
   // Share only on phones/tablets — desktop Chrome also answers canShare,
   // and a share pane there would replace the instant download users have.
@@ -414,6 +462,7 @@ export async function exportFile(bytes, filename, mime) {
         return 'retry';
       }
     }
+    if (postDownload && (await postJamDownload(bytes, filename))) return 'posted';
     // No file sharing (plain http on a LAN): open the blob so the file can
     // be saved from the preview — better than the ignored anchor click.
     const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
@@ -437,6 +486,8 @@ export function saveBlob(bytes, filename, mime) {
   document.body.append(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  // Slow mobile download managers can outlive a short delay — keep the blob
+  // alive a full minute so the picker never hits a revoked URL.
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
   return blob;
 }

@@ -12,7 +12,7 @@ import { loadScript } from './network/load-script.js';
 import { socketServerUrl } from './network/socket.js';
 import { LITE } from './audio/effects.js';
 import { decodeJamUrl, decodeSession, jamTitle } from './state/session-codec.js';
-import { readAutosave, listJams, readJam, persistStorage } from './state/jam-storage.js';
+import { readAutosave, listJams, readJam, deleteJam, persistStorage } from './state/jam-storage.js';
 
 /** Tone.js is ~1.5 MB of UMD and only the host evaluates it — fetch on demand, not for guest phones. */
 const TONE_SRC = 'https://cdn.jsdelivr.net/npm/tone@15.0.4/build/Tone.js';
@@ -125,14 +125,16 @@ async function enterHost(lite = false, { hydrate = null, autoStart = false } = {
     // longer owns, or it would leave a live room behind a hidden screen.
     if (token !== entryToken || document.body.dataset.view !== 'host') {
       view.destroy?.();
-      return;
+      return false;
     }
     activeView = view;
+    return true;
   } catch (error) {
     // A stale failure must not reset a screen owned by a newer attempt —
     // otherwise one slow host open can kick the user back after a retry won.
-    if (token !== entryToken) return;
+    if (token !== entryToken) return false;
     hostOpenFailed(error);
+    return false;
   } finally {
     if (token === entryToken) setHostLoading(false);
   }
@@ -161,7 +163,8 @@ function backToRolePicker() {
   activeView?.destroy?.();
   activeView = null;
   showScreen('role');
-  history.replaceState(null, '', location.pathname);
+  // Keep ?lite=/?role=/?code= — a bare pathname reset silently drops them.
+  history.replaceState(null, '', location.pathname + location.search);
   renderRoleCards();
 }
 
@@ -185,13 +188,25 @@ function shortDate(ts) {
   });
 }
 
-function openHydrated(snapshot) {
+async function openHydrated(snapshot, { shared = false } = {}) {
   persistStorage();
-  enterHost(liteCheck?.checked, { hydrate: snapshot, autoStart: true });
+  const ok = await enterHost(liteCheck?.checked, { hydrate: snapshot, autoStart: true });
+  // A failed entry must not strand a shared jam — put the card back so the
+  // user can retry when the server is awake.
+  if (!ok && shared) {
+    sharedSnapshot = snapshot;
+    paintSharedCard();
+  }
 }
 
 function clearJamHash() {
-  if (/^#?jam=/.test(location.hash)) history.replaceState(null, '', location.pathname);
+  if (/^#?jam=/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search);
+}
+
+/** Broken/truncated #jam= link on the picker — visible, never silent. */
+function showBrokenLink() {
+  joinError.textContent = 'That jam link is broken or truncated.';
+  joinError.hidden = false;
 }
 
 function roleCardButton(className, label, onClick) {
@@ -223,7 +238,7 @@ function paintSharedCard() {
       clearJamHash();
       sharedSnapshot = null;
       paintSharedCard();
-      openHydrated(snapshot);
+      openHydrated(snapshot, { shared: true });
     }),
     roleCardButton('btn btn--ghost', 'Dismiss', () => {
       clearJamHash();
@@ -275,17 +290,33 @@ async function paintJamsCard() {
   const list = document.createElement('div');
   list.className = 'role-jam__list';
   for (const jam of [...jams].reverse()) {
-    list.append(
+    // A holder wraps each entry so a corrupt slot can swap itself for an
+    // error row with a working Delete — a silent dead end is a jam the
+    // user can never remove.
+    const holder = document.createElement('div');
+    holder.className = 'role-jam__item';
+    holder.append(
       roleCardButton('btn btn--ghost', `${jam.name} — ${shortDate(jam.savedAt)}`, async () => {
         const record = await readJam(jam.id).catch(() => null);
-        if (!record) return;
         try {
+          if (!record) throw new Error('jam missing');
           openHydrated(decodeSession(record.json));
         } catch {
-          // Corrupt slot — leave it in the library for manual cleanup.
+          const note = document.createElement('p');
+          note.className = 'role-jam__note';
+          note.textContent = `“${jam.name}” is corrupt — it cannot be loaded.`;
+          holder.classList.add('is-corrupt');
+          holder.replaceChildren(
+            note,
+            roleCardButton('btn btn--ghost', 'Delete', async () => {
+              await deleteJam(jam.id).catch(() => {});
+              paintJamsCard();
+            }),
+          );
         }
       }),
     );
+    list.append(holder);
   }
   roleJams.append(title, list);
   roleJams.hidden = false;
@@ -420,16 +451,23 @@ if (liteCheck) {
 }
 
 /* A `#jam=v1.` hash decodes asynchronously: on the picker it becomes the
-   "Open shared jam?" card; under ?role=host it hydrates the entry. */
+   "Open shared jam?" card; under ?role=host it hydrates the entry.
+   Page-load entries NEVER auto-start audio — tone.start() hangs without
+   a user gesture, so the splash offers a tappable "Start sound" with the
+   loaded jam's title on it. Card taps keep autoStart (real activation). */
 const jamHash = /^#?jam=v1\./.test(location.hash) ? location.hash : null;
 
 if (params.get('role') === 'host') {
   if (jamHash) {
     decodeJamUrl(jamHash)
-      .then((snapshot) => enterHost(liteCheck?.checked, { hydrate: snapshot, autoStart: true }))
-      .catch(() => {
+      .then((snapshot) => {
+        if (!snapshot) throw new Error('broken jam link');
+        enterHost(liteCheck?.checked, { hydrate: snapshot, autoStart: false });
+      })
+      .catch(async () => {
         clearJamHash();
-        enterHost(liteCheck?.checked);
+        const ok = await enterHost(liteCheck?.checked);
+        if (ok) activeView?.notify('That jam link is broken or truncated — starting a fresh jam.');
       });
   } else {
     enterHost(liteCheck?.checked);
@@ -438,14 +476,44 @@ if (params.get('role') === 'host') {
   if (jamHash) {
     decodeJamUrl(jamHash)
       .then((snapshot) => {
-        if (!snapshot) return;
+        if (!snapshot) throw new Error('broken jam link');
         sharedSnapshot = snapshot;
         paintSharedCard();
       })
-      .catch(() => clearJamHash());
+      .catch(() => {
+        clearJamHash();
+        showBrokenLink();
+      });
   }
   renderRoleCards();
 }
+
+/* A #jam= link pasted into an already-open tab must do something: on the
+   picker it paints the shared card; on a running host it hydrates in place.
+   Malformed links announce themselves — never a silent no-op. */
+window.addEventListener('hashchange', () => {
+  if (!/^#?jam=v1\./.test(location.hash)) return;
+  const onHost = document.body.dataset.view === 'host';
+  decodeJamUrl(location.hash)
+    .then((snapshot) => {
+      if (!snapshot) throw new Error('broken jam link');
+      if (onHost) {
+        activeView?.hydrateSession(snapshot);
+        clearJamHash();
+      } else {
+        sharedSnapshot = snapshot;
+        paintSharedCard();
+      }
+    })
+    .catch(() => {
+      if (onHost) {
+        activeView?.notify('That jam link is broken or truncated.');
+        clearJamHash();
+      } else {
+        showBrokenLink();
+      }
+    });
+});
 
 if (params.get('role') === 'controller' && params.get('code')) {
   document.getElementById('join-code').value = params.get('code').toUpperCase();

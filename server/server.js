@@ -8,6 +8,7 @@ import express from 'express';
 import { Server } from 'socket.io';
 
 import { CONTINUOUS_CONTROL_KEYS, tailSlot } from '../src/network/control-slot.js';
+import { decodeSession, encodeSession } from '../src/state/session-codec.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -31,6 +32,38 @@ const app = express();
 app.use(compression());
 app.get('/api/lan', (_req, res) => {
   res.json({ host: lanIPv4(), port: PORT });
+});
+/* Stateless .doggo.json download: the client posts {name, payload}; the
+   payload is validated through the session codec and re-emitted canonically
+   so the body always carries a proper v1 doc. Nothing is written to disk —
+   the response is an attachment so mobile browsers download instead of
+   previewing. Works on insecure LAN pages where navigator.share/clipboard
+   do not exist. */
+const JAM_DOWNLOAD_MAX = 512 * 1024;
+app.post('/api/download', express.urlencoded({ extended: false, limit: '600kb' }), (req, res) => {
+  const payload = typeof req.body?.payload === 'string' ? req.body.payload : '';
+  if (!payload || payload.length > JAM_DOWNLOAD_MAX) return res.status(413).send('jam payload too large');
+  let canonical;
+  try {
+    canonical = encodeSession(decodeSession(payload));
+  } catch {
+    return res.status(400).send('not a DoggoJam session');
+  }
+  let name =
+    String(req.body?.name || 'jam')
+      .normalize('NFKD')
+      .replace(/[^\w. -]+/g, '')
+      .trim()
+      .slice(0, 80) || 'jam';
+  if (!name.endsWith('.doggo.json')) name += '.doggo.json';
+  res
+    .set({
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': `attachment; filename="${name}"`,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+    })
+    .send(JSON.stringify(canonical));
 });
 // Static whitelist: only what the page needs — node_modules, scripts and the
 // markdown docs stay off the wire.

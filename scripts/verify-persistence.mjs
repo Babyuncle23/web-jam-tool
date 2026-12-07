@@ -10,13 +10,18 @@
 import { readdirSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import puppeteer from 'puppeteer-core';
-import { encodeSession, decodeSession } from '../src/state/session-codec.js';
+import { encodeSession, decodeSession, encodeJamUrl } from '../src/state/session-codec.js';
 
 const BASE_URL = 'http://127.0.0.1:43117';
 const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const SHOTS = new URL('./shots/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const DOWNLOADS = join(SHOTS, 'jam-downloads');
 mkdirSync(DOWNLOADS, { recursive: true });
+// Clear leftovers from previous runs — the download checks pick by name.
+import { rmSync } from 'node:fs';
+for (const name of readdirSync(DOWNLOADS)) {
+  if (name.endsWith('.doggo.json') || name.endsWith('.crdownload')) rmSync(join(DOWNLOADS, name));
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const results = [];
@@ -55,6 +60,7 @@ const wipeStores = `(() => new Promise((resolve) => {
   const del = indexedDB.deleteDatabase('doggojam');
   del.onsuccess = del.onerror = del.onblocked = () => {
     localStorage.removeItem('doggojam:autosave');
+    localStorage.removeItem('doggojam:jams');
     resolve();
   };
 }))()`;
@@ -315,6 +321,357 @@ const browser = await puppeteer.launch({
   });
   check('844×390: sheet opens + scrolls to Done', scrolled, true);
   await phone.close();
+}
+
+/* ---------- 7. ?role=host#jam= deep link: splash idle, hydrated, no hang ---------- */
+{
+  // Seed an autosave the link load must NOT clobber (decision 3A).
+  const seed = await browser.newPage();
+  await seed.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+  await seed.evaluate(wipeStores);
+  await seed.evaluate(async () => {
+    const { writeAutosave } = await import('/src/state/jam-storage.js');
+    const { encodeSession } = await import('/src/state/session-codec.js');
+    await writeAutosave(
+      JSON.stringify(
+        encodeSession({ bpm: 77, root: 'D', scale: 'minor', noteSteps: 16, drumSteps: 16, players: [] }),
+      ),
+    );
+  });
+  await seed.close();
+
+  const snap = {
+    bpm: 99, root: 'A', scale: 'pentatonic', noteSteps: 16, drumSteps: 16,
+    drums: { kick: [{ on: true }] },
+    players: [{ playerId: 'host', events: [
+      { voiceId: 'v', step: 0, type: 'on', x: 0.4, y: 0.5, mode: 'single', instrument: 'synth', direction: 'up', degree: 2 },
+      { voiceId: 'v', step: 4, type: 'up', x: 0.4, y: 0.5, mode: 'single', instrument: 'synth', direction: 'down', degree: 2 },
+    ] }],
+  };
+  const payload = await encodeJamUrl(snap);
+
+  const deep = await browser.newPage();
+  await deep.setViewport({ width: 1280, height: 800 });
+  deep.on('pageerror', (error) => console.log(`  [pageerror] ${error.message}`));
+  await deep.goto(`${BASE_URL}/?role=host#jam=${payload}`, { waitUntil: 'networkidle2' });
+  // __jam lands at the end of createHostView — hydrate has already run.
+  await deep.waitForFunction(() => Boolean(window.__jam), { timeout: 30000 });
+  check('deep link: splash phase idle (not loading)', await deep.evaluate(() => document.getElementById('audio-splash').dataset.phase), 'idle');
+  check('deep link: Start button visible (no hang)', await deep.evaluate(() => !document.getElementById('splash-start').hidden), true);
+  check('deep link: splash names the loaded jam', await deep.evaluate(() => /Loaded “/.test(document.getElementById('splash-detail').textContent)), true);
+  check('deep link: DOM hydrated pre-audio', await deep.evaluate(() => window.__jam?.bpm === 99 && document.getElementById('root-name')?.textContent === 'A'), true);
+  check('deep link: no audio until the tap', await deep.evaluate(() => Boolean(window.__jam?.audio)), false);
+  // The 1.2 s debounce window comes and goes — no write may happen.
+  await sleep(1600);
+  const seedAfter = await deep.evaluate(readAutosave);
+  check('3A: link load leaves autosave alone', decodeSession(seedAfter.json).bpm === 77, true);
+  await deep.evaluate(() => document.getElementById('splash-start').click());
+  await deep.waitForFunction(() => Boolean(window.__jam?.audio), { timeout: 30000 });
+  check('deep link: scale after tap', await deep.evaluate(() => window.__jam.harmony.scale), 'pentatonic');
+  check('deep link: notes landed', await deep.evaluate(loopTotal) >= 1, true);
+  // Draining the parked hydrate is still not an edit.
+  await sleep(1600);
+  check('3A: post-audio autosave still intact', decodeSession((await deep.evaluate(readAutosave)).json).bpm === 77, true);
+  check('3A: still no edit flagged', await deep.evaluate(() => window.__jam.userEdited), false);
+  // A real edit flips it — and the debounced autosave now writes.
+  await deep.evaluate(() => document.querySelector('#harmony-row [data-scale="major"]')?.click());
+  check('3A: real edit flags dirty', await deep.evaluate(() => window.__jam.userEdited), true);
+  await sleep(1600);
+  check('3A: autosave lands after edit', decodeSession((await deep.evaluate(readAutosave)).json).scale === 'major', true);
+  // Background session dial: the room opens without blocking boot.
+  await deep.waitForFunction(() => (window.__jam?.code || '').length >= 4, { timeout: 30000 });
+  check('deep link: session opened in background', await deep.evaluate(() => document.getElementById('host-socket-status').dataset.state), 'online');
+  await deep.close();
+}
+
+/* ---------- 8. autoplay stall → 3 s watchdog returns a tappable Start ---------- */
+{
+  const stall = await browser.newPage();
+  await stall.setViewport({ width: 1280, height: 800 });
+  stall.on('pageerror', (error) => console.log(`  [pageerror] ${error.message}`));
+  await stall.evaluateOnNewDocument(() => {
+    globalThis.__stallAudio = true;
+    const proto = AudioContext.prototype;
+    const orig = proto.resume;
+    proto.resume = function patchedResume() {
+      return globalThis.__stallAudio ? new Promise(() => {}) : orig.call(this);
+    };
+  });
+  const payload = await encodeJamUrl({ bpm: 90, root: 'C', scale: 'major', players: [] });
+  await stall.goto(`${BASE_URL}/#jam=${payload}`, { waitUntil: 'networkidle2' });
+  await stall.waitForSelector('#role-shared:not([hidden])', { timeout: 15000 });
+  // The card's Open is a real gesture path (autoStart) — with resume()
+  // stalled the watchdog must hand the splash back instead of hanging.
+  await stall.evaluate(() => document.querySelector('#role-shared .btn--primary').click());
+  await sleep(4500); // > 3 s watchdog
+  check('stall: splash back to idle', await stall.evaluate(() => document.getElementById('audio-splash').dataset.phase), 'idle');
+  check('stall: Start re-enabled', await stall.evaluate(() => !document.getElementById('splash-start').hidden && !document.getElementById('splash-start').disabled), true);
+  await stall.evaluate(() => { globalThis.__stallAudio = false; });
+  await stall.evaluate(() => document.getElementById('splash-start').click());
+  await stall.waitForFunction(() => Boolean(window.__jam?.audio), { timeout: 30000 });
+  check('stall: retry after gesture starts audio', await stall.evaluate(() => window.__jam.bpm), 90);
+  await stall.close();
+}
+
+/* ---------- 9. malformed links + hashchange ---------- */
+{
+  const role = await browser.newPage();
+  role.on('pageerror', (error) => console.log(`  [pageerror] ${error.message}`));
+  await role.goto(`${BASE_URL}/#jam=v1.bogus`, { waitUntil: 'networkidle2' });
+  await sleep(600);
+  check('bad link: join-error shown', await role.evaluate(() => {
+    const e = document.getElementById('join-error');
+    return !e.hidden && /broken or truncated/.test(e.textContent);
+  }), true);
+  check('bad link: hash cleared', await role.evaluate(() => location.hash), '');
+  // Regex-miss payload (messenger-mangled + char) → same honest error.
+  await role.goto(`${BASE_URL}/#jam=v1.bad+chars`, { waitUntil: 'networkidle2' });
+  await sleep(600);
+  check('mangled link: join-error shown', await role.evaluate(() => {
+    const e = document.getElementById('join-error');
+    return !e.hidden && /broken or truncated/.test(e.textContent);
+  }), true);
+  // Pasting a link into the open tab paints the card — no reload needed.
+  const payload = await encodeJamUrl({ bpm: 88, root: 'E', scale: 'dorian', players: [] });
+  await role.evaluate((p) => { location.hash = `#jam=${p}`; }, payload);
+  await role.waitForSelector('#role-shared:not([hidden])', { timeout: 10000 });
+  check('hashchange: card appears', /Dorian|88 BPM/.test(await role.evaluate(() => document.getElementById('role-shared').textContent)), true);
+  // ?role=host + bad link → host still opens, toast explains.
+  await role.close();
+  const badDeep = await browser.newPage();
+  badDeep.on('pageerror', (error) => console.log(`  [pageerror] ${error.message}`));
+  await badDeep.goto(`${BASE_URL}/?role=host#jam=v1.zzz`, { waitUntil: 'networkidle2' });
+  await badDeep.waitForSelector('#host-screen:not([hidden])', { timeout: 20000 });
+  await badDeep.waitForFunction(() => /broken or truncated/.test(document.getElementById('host-toast')?.textContent || ''), { timeout: 15000 });
+  check('bad deep link: toast on host', true, true);
+  // A good link pasted over the running host hydrates in place.
+  const livePayload = await encodeJamUrl({ bpm: 140, root: 'G', scale: 'major', players: [] });
+  await badDeep.evaluate((p) => { location.hash = `#jam=${p}`; }, livePayload);
+  await badDeep.waitForFunction(() => window.__jam?.bpm === 140, { timeout: 10000 });
+  check('hashchange on host: hydrated', true, true);
+  check('hashchange on host: hash cleared', await badDeep.evaluate(() => location.hash), '');
+  await badDeep.close();
+}
+
+/* ---------- 10. share panel: insecure context, CompressionStream, paste ---------- */
+{
+  const page = await bootHostPage(browser);
+  // Insecure LAN simulation: no share/clipboard APIs at all.
+  await page.evaluate(() => {
+    Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true });
+    Object.defineProperty(navigator, 'share', { value: undefined, configurable: true });
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+  });
+  await page.evaluate(() => document.getElementById('btn-export').click());
+  await page.waitForSelector('#host-export-sheet:not([hidden])');
+  await page.waitForSelector('#share-panel:not([hidden])', { timeout: 10000 });
+  check('share panel: URL prefilled', await page.evaluate(() => document.getElementById('share-link-url').value.includes('#jam=v1.')), true);
+  check('share panel: field is selectable', await page.evaluate(() => getComputedStyle(document.getElementById('share-link-url')).userSelect === 'text'), true);
+  await page.evaluate(() => document.getElementById('share-link-copy').click());
+  await sleep(400);
+  check('insecure copy: status (not error) reports', await page.evaluate(() => {
+    const s = document.getElementById('export-status');
+    const e = document.getElementById('export-error');
+    return !s.hidden && /copied|Copy the link/.test(s.textContent) && (e.hidden || !e.textContent);
+  }), true);
+  // QR toggle — small links keep the button.
+  await page.evaluate(() => document.getElementById('share-link-qr').click());
+  await page.waitForFunction(() => !document.getElementById('share-link-qrbox').hidden, { timeout: 5000 });
+  await page.waitForFunction(
+    () => document.querySelector('#share-link-qrbox img, #share-link-qrbox canvas') || /unavailable/.test(document.getElementById('share-link-qrbox').textContent),
+    { timeout: 25000 },
+  );
+  check('share panel: QR renders or reports', true, true);
+
+  // Paste jam — both the URL form and raw JSON hydrate.
+  const pasteUrl = `${BASE_URL}/#jam=${await encodeJamUrl({ bpm: 66, root: 'F', scale: 'minor', players: [] })}`;
+  await page.evaluate((u) => {
+    document.getElementById('jam-paste').value = u;
+    document.getElementById('jam-paste-load').click();
+  }, pasteUrl);
+  await page.waitForFunction(() => window.__jam?.bpm === 66, { timeout: 10000 });
+  check('paste jam: URL form', true, true);
+  const rawJson = JSON.stringify(encodeSession({ bpm: 55, root: 'B', scale: 'major', players: [] }));
+  await page.evaluate((j) => {
+    document.getElementById('jam-paste').value = j;
+    document.getElementById('jam-paste-load').click();
+  }, rawJson);
+  await page.waitForFunction(() => window.__jam?.bpm === 55, { timeout: 10000 });
+  check('paste jam: JSON form', true, true);
+  check('paste jam: input cleared', await page.evaluate(() => document.getElementById('jam-paste').value), '');
+
+  // Oversized file rejected BEFORE reading.
+  const bigPath = join(DOWNLOADS, 'big.doggo.json');
+  writeFileSync(bigPath, 'x'.repeat(600 * 1024));
+  const fileInput = await page.$('#jam-file-input');
+  await fileInput.uploadFile(bigPath);
+  await sleep(500);
+  check('oversized file: rejected pre-read', await page.evaluate(() => /too large/.test(document.getElementById('export-error').textContent)), true);
+  check('oversized file: jam untouched', await page.evaluate(() => window.__jam.bpm), 55);
+  await page.close();
+
+  // No CompressionStream: explicit fallback, zero unhandled rejections.
+  const noCS = await browser.newPage();
+  noCS.on('pageerror', (error) => console.log(`  [pageerror] ${error.message}`));
+  const rejections = [];
+  await noCS.evaluateOnNewDocument(() => {
+    window.CompressionStream = undefined;
+    window.__rej = [];
+    window.addEventListener('unhandledrejection', (e) => window.__rej.push(String(e.reason)));
+  });
+  await noCS.goto(`${BASE_URL}/?role=host`, { waitUntil: 'networkidle2' });
+  await noCS.waitForSelector('#splash-start');
+  await noCS.evaluate(() => document.getElementById('splash-start').click());
+  await noCS.waitForFunction(() => Boolean(window.__jam?.audio), { timeout: 30000 });
+  await noCS.evaluate(() => document.getElementById('btn-export').click());
+  await noCS.waitForSelector('#host-export-sheet:not([hidden])');
+  await sleep(800);
+  check('no CompressionStream: share panel hidden', await noCS.evaluate(() => document.getElementById('share-panel').hidden), true);
+  check('no CompressionStream: fallback status', await noCS.evaluate(() => /newer browser|\.doggo\.json/.test(document.getElementById('export-status').textContent)), true);
+  check('no CompressionStream: no unhandled rejections', await noCS.evaluate(() => window.__rej.length), 0);
+  await noCS.close();
+}
+
+/* ---------- 11. POST /api/download ---------- */
+{
+  const payloadJson = JSON.stringify(encodeSession({ bpm: 88, root: 'E', scale: 'major', players: [] }));
+  const res = await fetch(`${BASE_URL}/api/download`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ name: 'tést 🎵', payload: payloadJson }),
+  });
+  check('download: status', res.status, 200);
+  check('download: octet-stream', (res.headers.get('content-type') || '').includes('application/octet-stream'), true);
+  check('download: nosniff', res.headers.get('x-content-type-options'), 'nosniff');
+  check('download: attachment filename', /\.doggo\.json"/.test(res.headers.get('content-disposition') || ''), true);
+  const body = await res.text();
+  check('download: body round-trips decodeSession', decodeSession(body).bpm, 88);
+  check('download: canonical re-encode (v1 doc)', JSON.parse(body).v === 1, true);
+
+  const big = await fetch(`${BASE_URL}/api/download`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ name: 'x', payload: 'x'.repeat(520 * 1024) }),
+  });
+  check('download: >512KB rejected', big.status, 413);
+  const bad = await fetch(`${BASE_URL}/api/download`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ name: 'x', payload: 'not a jam' }),
+  });
+  check('download: bad JSON rejected', bad.status, 400);
+
+  // Browser path: mobile emulation — no file-share → form POST inside the
+  // hidden iframe must land a real download without killing the socket.
+  const mobile = await browser.newPage();
+  mobile.on('pageerror', (error) => console.log(`  [pageerror] ${error.message}`));
+  await mobile.emulate({
+    viewport: { width: 390, height: 844, isMobile: true, hasTouch: true },
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+  });
+  await mobile.goto(`${BASE_URL}/?role=host`, { waitUntil: 'networkidle2' });
+  await mobile.waitForSelector('#splash-start');
+  await mobile.evaluate(() => document.getElementById('splash-start').click());
+  await mobile.waitForFunction(() => Boolean(window.__jam?.audio), { timeout: 30000 });
+  // Desktop Chrome emulating a phone still answers canShare() — stub the
+  // share APIs out so the .doggo.json save takes the server POST branch.
+  await mobile.evaluate(() => {
+    Object.defineProperty(navigator, 'canShare', { value: undefined, configurable: true });
+    Object.defineProperty(navigator, 'share', { value: undefined, configurable: true });
+  });
+  const mcdp = await mobile.createCDPSession();
+  await mcdp.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: DOWNLOADS });
+  const before = new Set(readdirSync(DOWNLOADS));
+  await mobile.evaluate(() => document.getElementById('btn-export').click());
+  await mobile.waitForSelector('#host-export-sheet:not([hidden])');
+  await mobile.evaluate(() => document.getElementById('jam-save-file').click());
+  let posted = null;
+  for (let i = 0; i < 60 && !posted; i += 1) {
+    await sleep(250);
+    posted = readdirSync(DOWNLOADS).find((n) => n.endsWith('.doggo.json') && !before.has(n) && !n.endsWith('.crdownload'));
+  }
+  check('mobile POST: .doggo.json downloaded', Boolean(posted), true);
+  if (posted) check('mobile POST: file decodes', JSON.parse(readFileSync(join(DOWNLOADS, posted), 'utf8')).v === 1 && Boolean(decodeSession(readFileSync(join(DOWNLOADS, posted), 'utf8'))), true);
+  check('mobile POST: socket survived', await mobile.evaluate(() => window.__jam.socket.connected), true);
+  check('mobile POST: status line', await mobile.evaluate(() => /Download started|opened|copied/i.test(document.getElementById('export-status').textContent)), true);
+  await mobile.close();
+}
+
+/* ---------- 12. jam-storage: deleteDatabase recovery + honest failure ---------- */
+{
+  const page = await bootHostPage(browser);
+  await page.evaluate(async () => {
+    const { saveJam } = await import('/src/state/jam-storage.js');
+    await saveJam('pre-kill', '{}');
+  });
+  // deleteDatabase while our handle is open must not hang (onversionchange
+  // frees it) — then ops reopen or mirror to localStorage.
+  const deleted = await page.evaluate(() => Promise.race([
+    new Promise((resolve) => {
+      const d = indexedDB.deleteDatabase('doggojam');
+      d.onsuccess = d.onerror = d.onblocked = () => resolve('done');
+    }),
+    new Promise((resolve) => setTimeout(() => resolve('stuck'), 8000)),
+  ]));
+  check('storage: deleteDatabase never blocks', deleted, 'done');
+  const after = await page.evaluate(async () => {
+    const { saveJam, readJam } = await import('/src/state/jam-storage.js');
+    const r = await saveJam('post-kill', '{"x":1}');
+    const back = r.ok ? await readJam(r.jam.id) : null;
+    return { ok: r.ok, json: back?.json ?? null };
+  });
+  check('storage: save recovers after kill', after.ok, true);
+  check('storage: jam readable', after.json, '{"x":1}');
+  // Both stores broken → the result must be honest, never a fake ok:true.
+  // deleteDatabase first so the cached dbPromise is dropped, then stub both
+  // backends — the write must surface ok:false instead of pretending.
+  const doomed = await page.evaluate(async () => {
+    const { saveJam } = await import('/src/state/jam-storage.js');
+    const origOpen = indexedDB.open;
+    const origSet = Storage.prototype.setItem;
+    indexedDB.open = () => {
+      const req = {};
+      setTimeout(() => req.onerror?.(), 0);
+      return req;
+    };
+    Storage.prototype.setItem = () => {
+      throw new DOMException('quota', 'QuotaExceededError');
+    };
+    try {
+      await new Promise((res) => {
+        const d = indexedDB.deleteDatabase('doggojam');
+        d.onsuccess = d.onerror = d.onblocked = res;
+      });
+      return await saveJam('doomed', '{}');
+    } finally {
+      indexedDB.open = origOpen;
+      Storage.prototype.setItem = origSet;
+    }
+  });
+  check('storage: total failure reports ok:false', doomed.ok === false && doomed.reason === 'error', true);
+  await page.close();
+}
+
+/* ---------- 13. share controls: ≥44px + no horizontal overflow ---------- */
+{
+  for (const [w, h] of [[320, 568], [390, 844]]) {
+    const p = await bootHostPage(browser, { viewport: { width: w, height: h } });
+    await p.evaluate(() => document.getElementById('btn-export').click());
+    await p.waitForSelector('#host-export-sheet:not([hidden])');
+    await sleep(500);
+    check(`${w}×${h}: no horizontal overflow`, await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+    const short = await p.evaluate(() => {
+      const nodes = [
+        ...document.querySelectorAll('#share-panel .btn, #jam-paste-load, #jam-copy-json, #share-link-url, #jam-paste'),
+      ];
+      return nodes
+        .filter((n) => n.offsetParent !== null)
+        .filter((n) => n.getBoundingClientRect().height < 44)
+        .map((n) => n.id || n.className);
+    });
+    check(`${w}×${h}: share controls ≥44px`, short, []);
+    await p.close();
+  }
 }
 
 await browser.close();

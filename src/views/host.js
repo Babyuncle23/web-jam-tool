@@ -75,7 +75,7 @@ import { openClearPopover } from '../ui/clear-popover.js';
 import { markPageEdges, markScrollEdges } from '../ui/scroll-edges.js';
 import { JamSocket, EVENTS, isLocalHostname } from '../network/socket.js';
 import { loadScript } from '../network/load-script.js';
-import { encodeSession, decodeSession, sanitizeSnapshot, encodeJamUrl, jamTitle, CodecError } from '../state/session-codec.js';
+import { encodeSession, decodeSession, sanitizeSnapshot, encodeJamUrl, decodeJamUrl, jamTitle, CodecError } from '../state/session-codec.js';
 import {
   readAutosave,
   writeAutosave,
@@ -219,6 +219,15 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     jamFileInput: document.getElementById('jam-file-input'),
     jamReplace: document.getElementById('jam-replace'),
     jamLibrary: document.getElementById('jam-library'),
+    sharePanel: document.getElementById('share-panel'),
+    shareUrl: document.getElementById('share-link-url'),
+    shareCopy: document.getElementById('share-link-copy'),
+    shareQrBtn: document.getElementById('share-link-qr'),
+    shareQrBox: document.getElementById('share-link-qrbox'),
+    jamPaste: document.getElementById('jam-paste'),
+    jamPasteLoad: document.getElementById('jam-paste-load'),
+    jamCopyJson: document.getElementById('jam-copy-json'),
+    exportStatus: document.getElementById('export-status'),
     exportRepeats: document.getElementById('export-repeats'),
     exportMidi: document.getElementById('export-midi'),
     exportWav: document.getElementById('export-wav'),
@@ -572,8 +581,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     return [...playerIds].map((id) => ({ playerId: id, events: audio?.loops.get(id)?.exportEvents() ?? null }));
   }
 
-  function pushEdit(editorId, targets) {
-    markDirty();
+  function pushEdit(editorId, targets, { dirty = true } = {}) {
+    if (dirty) markDirty();
     const entry = { targets, editorId };
     let own = ownPast.get(editorId);
     if (!own) {
@@ -3328,7 +3337,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     el.splashContinue.hidden = phase !== 'warn';
     if (phase === 'idle') {
       el.splashTitle.textContent = 'Sound is off';
-      el.splashDetail.textContent = 'Tap to warm up Tone.js and the drum samples. The pad stays quiet until the engine is ready.';
+      el.splashDetail.textContent = loadedTitle
+        ? `Loaded “${loadedTitle}” — tap Start sound to play it.`
+        : 'Tap to warm up Tone.js and the drum samples. The pad stays quiet until the engine is ready.';
     }
     if (phase === 'loading') {
       el.splashTitle.textContent = 'Warming up';
@@ -3383,7 +3394,29 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
 
   async function startAudio() {
     if (audio) return null;
-    const engine = await new AudioEngine({ bpm: state.bpm, lite }).start();
+    // engine.start() resumes the AudioContext — when the gesture's
+    // transient activation has expired (iOS), resume() pends forever and
+    // the splash would sit on "Warming up" with no way out. Race the start
+    // against a 3 s watchdog so the attempt is abandoned and the Start
+    // button comes back instead.
+    const engine = new AudioEngine({ bpm: state.bpm, lite });
+    const starting = engine.start();
+    const raced = await Promise.race([
+      starting.then(
+        () => 'ok',
+        (error) => error,
+      ),
+      new Promise((resolve) => setTimeout(() => resolve('stalled'), 3000)),
+    ]);
+    if (raced !== 'ok') {
+      // The pending start may still resolve on a later gesture — dispose
+      // this engine then; a retry builds a fresh graph on a new one.
+      starting.then(() => engine.dispose()).catch(() => {});
+      if (raced !== 'stalled') throw raced;
+      const stall = new Error('audio start timed out — tap Start sound to try again');
+      stall.stalled = true;
+      throw stall;
+    }
     /** @type {{ drums?: DrumMachine, synth?: TouchSynth, bus?: ReturnType<typeof createInstrumentBus>, drumsFx?: ReturnType<typeof createDrumBus> }} */
     const partial = { engine };
     try {
@@ -3463,7 +3496,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
             recorder.restoreEvents(events);
           }
         }
-        if (targets.length) pushEdit('host', targets);
+        // History keeps the load undoable without flagging an edit —
+        // the previous autosave survives until a real user change (3A).
+        if (targets.length) pushEdit('host', targets, { dirty: false });
         markAllLoopsDirty();
         shareLoop();
       }
@@ -3512,6 +3547,14 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       unlockHost();
       finishSplash();
     } catch (error) {
+      if (error?.stalled) {
+        // Activation expired (iOS-style): fall back to a tappable Start —
+        // the engine that may still resume is disposed by startAudio.
+        setSplashPhase('idle');
+        setControlEnabled(el.splashStart, true);
+        log(error.message, 'audio');
+        return;
+      }
       state.audioError = error?.message || String(error?.stack || error) || 'Could not start audio';
       publishHarmony();
       setSplashPhase('error', state.audioError);
@@ -3620,7 +3663,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
    */
   let userEdited = false;
   let autosaveTimer = 0;
-  const AUTOSAVE_MS = 2500;
+  const AUTOSAVE_MS = 1200;
+  /** Title of the last hydrated jam — drives the splash's loaded message. */
+  let loadedTitle = '';
 
   let dirtyTrace = '';
   function markDirty() {
@@ -3739,7 +3784,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     //    "Start sound" gesture they park and startAudio() drains them.
     if (audio) {
       applyHydratedPlayers(snap);
-      if (targets.length) pushEdit('host', targets);
+      if (targets.length) pushEdit('host', targets, { dirty: false });
     } else {
       pendingHydrate = { players: snap.players, targets };
     }
@@ -3778,8 +3823,15 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       flushLoopPush();
       pulseNow(true);
     }
-    markDirty();
-    log(`loaded “${jamTitle(snap)}”`, 'jam');
+    loadedTitle = jamTitle(snap);
+    log(`loaded “${loadedTitle}”`, 'jam');
+    // 3A: the loaded jam is NOT an edit — it must not overwrite the user's
+    // own autosave, but the user deserves to know it landed and that a tap
+    // on "Save to My Jams" is what keeps it permanently.
+    showLiteToast(`Loaded “${loadedTitle}” — tap Save to keep it in My Jams`);
+    if (!audio) setSplashPhase('idle');
+    // A load while the export sheet is open refreshes the share link.
+    if (!el.exportSheet.hidden) refreshSharePanel();
   }
 
   /** Replace all recorders with the snapshot's players (audio must exist). */
@@ -3883,12 +3935,125 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     el.jamLibrary.hidden = false;
   }
 
+  /** Info/success line — #export-error stays error-only. */
+  function showExportStatus(message) {
+    if (!el.exportStatus) return;
+    el.exportStatus.hidden = !message;
+    el.exportStatus.textContent = message || '';
+  }
+
+  const isMobileShareDevice =
+    /android|iphone|ipad|ipod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+  /* ---------- Share link panel ----------
+     The URL is encoded when the sheet opens (never inside the share tap —
+     an awaited deflate would burn iOS transient activation) and parked in
+     `shareUrl`/`shareTitle` for the click handlers. */
+
+  let shareUrl = '';
+  let shareTitle = 'DoggoJam';
+  let shareQrReady = false;
+
+  async function refreshSharePanel() {
+    shareUrl = '';
+    shareQrReady = false;
+    if (!el.sharePanel) return;
+    if (el.shareQrBox) {
+      el.shareQrBox.hidden = true;
+      el.shareQrBox.replaceChildren();
+    }
+    if (el.shareQrBtn) el.shareQrBtn.setAttribute('aria-expanded', 'false');
+    try {
+      const snap = sessionSnapshot();
+      const url = `${location.origin}${location.pathname}#jam=${await encodeJamUrl(snap)}`;
+      shareTitle = `DoggoJam — ${jamTitle(snap)}`;
+      if (url.length > 3500) {
+        el.sharePanel.hidden = true;
+        showExportStatus('This jam is too big for a link — Save .doggo.json instead.');
+        return;
+      }
+      shareUrl = url;
+      if (el.shareUrl) el.shareUrl.value = url;
+      if (el.shareQrBtn) el.shareQrBtn.hidden = url.length > 850;
+      el.sharePanel.hidden = false;
+      showExportStatus('');
+    } catch {
+      // No CompressionStream (old WebKit) or a codec failure — link sharing
+      // is simply unavailable, the file export still works.
+      el.sharePanel.hidden = true;
+      showExportStatus('Jam links need a newer browser — Save .doggo.json instead.');
+    }
+  }
+
+  /* qrcodejs renders a canvas that only swaps to <img> asynchronously —
+     paint it and do the canvas→img swap synchronously, like paintJoinQr. */
+  async function paintShareQr() {
+    if (!el.shareQrBox || !shareUrl) return;
+    el.shareQrBox.textContent = 'QR…';
+    try {
+      await loadScript(QR_SRC, 15000);
+      const QRCode = globalThis.QRCode;
+      if (!QRCode) throw new Error('QR library failed to load');
+      el.shareQrBox.replaceChildren();
+      new QRCode(el.shareQrBox, {
+        text: shareUrl,
+        width: 168,
+        height: 168,
+        colorDark: '#06231d',
+        colorLight: '#ffffff',
+        correctLevel: QRCode.CorrectLevel.M,
+      });
+      const canvas = el.shareQrBox.querySelector('canvas');
+      if (canvas) {
+        const img = document.createElement('img');
+        img.src = canvas.toDataURL('image/png');
+        img.alt = 'Scan me!';
+        el.shareQrBox.replaceChildren(img);
+      }
+    } catch {
+      el.shareQrBox.textContent = 'QR unavailable';
+    }
+  }
+
+  /**
+   * Copy `text` — Clipboard API first, then a selected-field execCommand
+   * for insecure LAN pages. `field` is the visible input holding `text`
+   * (keeps the selection for a manual copy); without one a scratch
+   * textarea is parked offscreen so execCommand copies the right string.
+   */
+  async function copyText(text, field) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      let target = field;
+      if (!target) {
+        target = document.createElement('textarea');
+        target.value = text;
+        target.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none;';
+        document.body.append(target);
+      }
+      target.focus();
+      target.select();
+      try {
+        return document.execCommand('copy');
+      } catch {
+        return false;
+      } finally {
+        if (!field) target.remove();
+      }
+    }
+  }
+
   function openExportSheet() {
     loadExportLoop();
     showExportError('');
+    showExportStatus('');
     if (el.jamReplace) el.jamReplace.hidden = true;
     renderJamLibrary();
     el.exportSheet.hidden = false;
+    refreshSharePanel();
   }
   el.exportOpen?.addEventListener('click', openExportSheet);
   el.saveOpen?.addEventListener('click', openExportSheet);
@@ -3908,7 +4073,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
         showExportError(`My Jams is full (${JAM_SLOTS}/${JAM_SLOTS}) — delete one or overwrite the oldest.`);
         if (el.jamReplace) el.jamReplace.hidden = false;
       } else {
-        showExportError('Could not save — this browser has no IndexedDB.');
+        showExportError('Could not save to this browser — try downloading the .doggo.json file instead.');
       }
     } finally {
       jamSaveBusy = false;
@@ -3924,40 +4089,54 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       showLiteToast(`saved “${name}” — replaced the oldest jam`);
       renderJamLibrary();
     } else {
-      showExportError('Could not save — this browser has no IndexedDB.');
+      showExportError('Could not save to this browser — try downloading the .doggo.json file instead.');
     }
   });
 
   el.jamShare?.addEventListener('click', async () => {
     showExportError('');
-    setControlEnabled(el.jamShare, false);
-    try {
-      const payload = await encodeJamUrl(sessionSnapshot());
-      const url = `${location.origin}${location.pathname}#jam=${payload}`;
-      if (url.length > 3500) {
-        showExportError(`Link is ${url.length} chars — too long for some browsers. Save .doggo.json instead.`);
-        return;
-      }
-      const title = `DoggoJam — ${jamTitle(sessionSnapshot())}`;
-      if (navigator.share) {
-        try {
-          await navigator.share({ url, title });
-          showLiteToast('jam link shared');
-          return;
-        } catch (error) {
-          if (error?.name === 'AbortError') return;
-        }
-      }
+    if (!shareUrl) {
+      showExportStatus('No share link right now — Save .doggo.json instead.');
+      return;
+    }
+    // Mobile share sheet stays synchronous on the pre-encoded URL so iOS
+    // transient activation survives. Desktop (and insecure http) → copy.
+    if (isMobileShareDevice && typeof navigator.share === 'function' && window.isSecureContext) {
       try {
-        await navigator.clipboard.writeText(url);
-        showLiteToast('jam link copied to clipboard');
-      } catch {
-        // Insecure context (plain http:// over LAN) has no clipboard API —
-        // the honest fallback is the link itself, selectable in the error row.
-        showExportError(`Copy the link manually: ${url}`);
+        await navigator.share({ url: shareUrl, title: shareTitle });
+        showLiteToast('jam link shared');
+        return;
+      } catch (error) {
+        if (error?.name === 'AbortError') return;
       }
-    } finally {
-      setControlEnabled(el.jamShare, true);
+    }
+    if (await copyText(shareUrl, el.shareUrl)) {
+      showExportStatus('Link copied to clipboard.');
+      showLiteToast('jam link copied');
+    } else {
+      // The field is already selected — leave it for a manual copy.
+      showExportStatus('Copy the link from the field above.');
+    }
+  });
+
+  el.shareCopy?.addEventListener('click', async () => {
+    if (!shareUrl) return;
+    if (await copyText(shareUrl, el.shareUrl)) {
+      showExportStatus('Link copied to clipboard.');
+      showLiteToast('jam link copied');
+    } else {
+      showExportStatus('Copy the link from the field above.');
+    }
+  });
+
+  el.shareQrBtn?.addEventListener('click', () => {
+    if (!el.shareQrBox) return;
+    const show = el.shareQrBox.hidden;
+    el.shareQrBox.hidden = !show;
+    el.shareQrBtn.setAttribute('aria-expanded', show ? 'true' : 'false');
+    if (show && !shareQrReady) {
+      shareQrReady = true;
+      paintShareQr();
     }
   });
 
@@ -3969,11 +4148,35 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     const bytes = pendingJamFile ?? new TextEncoder().encode(serializeSession());
     pendingJamFile = null;
     const safe = jamTitle(sessionSnapshot()).replace(/[^\w]+/g, '-').replace(/^-+|-+$/g, '') || 'jam';
-    const result = await exportFile(bytes, `${safe}.doggo.json`, 'application/json');
+    // .doggo.json is the only export allowed the server form-POST path —
+    // it is the download lifeline for phones on insecure LAN pages.
+    const result = await exportFile(bytes, `${safe}.doggo.json`, 'application/json', { postDownload: true });
     if (result === 'retry') {
       pendingJamFile = bytes;
       showExportError('Share sheet lost the tap — press “Save .doggo.json” once more.');
-    } else showExportError('');
+    } else {
+      showExportError('');
+      if (result === 'posted') showExportStatus('Download started — check Downloads.');
+      else if (result === 'opened') {
+        if (el.jamCopyJson) el.jamCopyJson.hidden = false;
+        showExportStatus('File opened in a new tab — save it from there, or use “Copy jam as JSON text”.');
+      }
+    }
+  });
+
+  /* On insecure LAN pages the file picker can fail silently — "Copy jam as
+     JSON text" is the always-works lifeline, so show it up front. */
+  if (isMobileShareDevice && !window.isSecureContext && el.jamCopyJson) {
+    el.jamCopyJson.hidden = false;
+  }
+
+  el.jamCopyJson?.addEventListener('click', async () => {
+    if (await copyText(serializeSession())) {
+      showExportStatus('Jam JSON copied — paste it into a .doggo.json file.');
+      showLiteToast('jam JSON copied');
+    } else {
+      showExportError('Copy failed — select the jam link field and copy by hand.');
+    }
   });
 
   /* "Load file" is a <label for> — the tap is a native trusted click that
@@ -3995,15 +4198,52 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   });
 
   async function loadJamFile(file) {
+    // Reject oversized files BEFORE reading — a 50 MB text() call can stall
+    // a phone tab and decodeSession would refuse it anyway.
+    if (file.size > 512 * 1024) {
+      showExportError('That file is too large — DoggoJam files stay under 512 KB.');
+      return;
+    }
     try {
       const text = await file.text();
       hydrateSession(decodeSession(text));
       showExportError('');
-      showLiteToast(`loaded “${file.name}”`);
     } catch (error) {
-      showExportError(error instanceof CodecError ? `Could not read the jam (${error.code}).` : 'Could not read the file.');
+      showExportError(error instanceof CodecError ? `Not a valid DoggoJam file (${error.code}).` : 'Could not read that file.');
     }
   }
+
+  /* Paste jam: accepts a full URL, a bare "#jam=v1.…" hash, a bare
+     "v1.…" payload, or raw .doggo.json text — the file picker's fallback. */
+  async function loadPastedJam() {
+    const text = el.jamPaste?.value.trim();
+    if (!text) return;
+    try {
+      let snap;
+      const hashMatch = text.match(/#?jam=v1\.[A-Za-z0-9_-]+/);
+      if (hashMatch) {
+        snap = await decodeJamUrl(hashMatch[0]);
+        if (!snap) throw new CodecError('BAD_LINK', 'broken or truncated');
+      } else if (/^v1\.[A-Za-z0-9_-]+$/.test(text)) {
+        snap = await decodeJamUrl(`#jam=${text}`);
+        if (!snap) throw new CodecError('BAD_LINK', 'broken or truncated');
+      } else {
+        snap = decodeSession(text);
+      }
+      hydrateSession(snap);
+      el.jamPaste.value = '';
+      showExportError('');
+    } catch (error) {
+      showExportError(error instanceof CodecError ? `Not a valid jam (${error.code}).` : 'That did not decode — paste a jam link or .doggo.json text.');
+    }
+  }
+  el.jamPasteLoad?.addEventListener('click', loadPastedJam);
+  el.jamPaste?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      loadPastedJam();
+    }
+  });
 
   /* Desktop drop: a .doggo.json dragged onto the host screen loads the jam.
      The is-drop overlay is pointer-events:none, so the pad never sees it. */
@@ -4563,6 +4803,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   let session = null;
   let joinUrl = '';
   let reopening = false;
+  let dialing = false;
 
   socket.on('connect', () => {
     el.socketStatus.textContent = 'socket: online';
@@ -4570,6 +4811,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     // A reconnect is a brand-new server socket — the old session is gone,
     // so open a fresh room instead of showing a dead join code.
     if (session && !reopening) reopenSession();
+    // Server woke after the first dial timed out (Render free sleep can
+    // outlast the 75 s budget) — claim a room now instead of staying solo.
+    else if (!session && !dialing) openSession();
   });
   socket.on('disconnect', () => {
     el.socketStatus.textContent = 'socket: offline';
@@ -4793,44 +5037,15 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   setPeers();
   requestAnimationFrame(() => renderer.resize());
 
-  /**
-   * A session that never opened leaves listeners, the pad, the drum grid and
-   * a half-open socket behind — tear them down so a retry starts clean and
-   * the orphan socket does not linger on the server.
-   */
-  function abortBoot() {
-    clearInterval(autoLiteTimer);
-    clearTimeout(drumPushTimer);
-    clearTimeout(loopPushTimer);
-    clearTimeout(patchTimer);
-    clearTimeout(rollPaintTimer);
-    clearTimeout(clearHold);
-    drumGrid.destroy();
-    hostPad.destroy();
-    samplerUi.destroy();
-    renderer.destroy();
-    socket.disconnect();
-  }
+  /** DOM writes in the background session dial must stop once the view is
+   *  torn down (Back pressed while the server still sleeps). */
+  let destroyed = false;
 
-  el.socketStatus.textContent = 'socket: connecting…';
-  el.socketStatus.dataset.state = 'pending';
-  try {
-    session = await socket.createSession();
-  } catch (error) {
-    abortBoot();
-    throw error;
-  }
-  joinUrl = await guestJoinUrl(session.code);
-  paintInvite();
-  publishHarmony();
-  await paintJoinQr(joinUrl);
-
-  log(`session ${session.code} is open`, 'net');
-  markScrollEdges(document.querySelector('.host-tools'), 'y');
-  markPageEdges();
-
-  /* A jam carried in from the role screen / #jam= link lands here — before
-     audio exists, hydrate parks its players for startAudio() to drain. */
+  /* A jam carried in from the role screen / #jam= link hydrates BEFORE the
+     socket finishes waking — Render's free tier can sleep 30–50 s and the
+     user should see their jam the whole time, not a default empty host.
+     The broadcasts inside hydrate no-op until the session exists; the
+     connect continuation below re-publishes so late joiners get them. */
   if (hydrate) {
     try {
       hydrateSession(hydrate);
@@ -4839,6 +5054,61 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     }
   }
   if (autoStart) beginAudio();
+
+  /**
+   * The socket dials in the background — host UI, the hydrated jam and the
+   * export sheet stay usable while the server wakes (or never answers). A
+   * failure downgrades to an honest "solo" pill instead of tearing the
+   * host down and stranding the loaded jam; a late 'connect' retries it.
+   */
+  function openSession() {
+    if (destroyed || session || dialing) return;
+    dialing = true;
+    socket
+      .createSession()
+      .then(async (open) => {
+        if (destroyed) return;
+        session = open;
+        joinUrl = await guestJoinUrl(session.code);
+        if (destroyed) return;
+        paintInvite();
+        // Republish: pre-session broadcasts were no-ops, so guests joining
+        // from here on get the (possibly hydrated) state, not boot defaults.
+        publishHarmony();
+        publishDrums();
+        if (audio) {
+          markAllLoopsDirty();
+          queueLoopPush();
+        }
+        pulseNow(true);
+        await paintJoinQr(joinUrl);
+        if (!destroyed) log(`session ${session.code} is open`, 'net');
+      })
+      .catch((error) => {
+        if (destroyed) return;
+        el.socketStatus.textContent = 'socket: offline — solo jam';
+        el.socketStatus.dataset.state = 'error';
+        for (const node of [el.code, el.codeBig]) {
+          if (!node) continue;
+          node.textContent = 'solo';
+          node.classList.remove('is-pending');
+        }
+        for (const node of [el.joinUrl, el.joinUrlBig]) {
+          if (!node) continue;
+          node.textContent = 'offline — guests cannot join';
+          node.classList.remove('is-pending');
+        }
+        log(`offline (${error.message}) — hosting solo`, 'net');
+      })
+      .finally(() => {
+        dialing = false;
+      });
+  }
+  el.socketStatus.textContent = 'socket: connecting…';
+  el.socketStatus.dataset.state = 'pending';
+  openSession();
+  markScrollEdges(document.querySelector('.host-tools'), 'y');
+  markPageEdges();
 
   let parked = null;
   let parkGen = 0;
@@ -4927,7 +5197,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
 
   const view = {
     get code() {
-      return session.code;
+      // The session dials in the background — '' until it lands (or 'solo'
+      // offline). main.js may still be awaiting enterHost's return here.
+      return session?.code ?? '';
     },
     get joinUrl() {
       return joinUrl;
@@ -5004,7 +5276,14 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
         future: Object.fromEntries([...ownFuture].map(([id, stack]) => [id, stack.length])),
       };
     },
+    /** main.js's only way to surface a message on the host screen —
+     *  e.g. a #jam= link pasted over a running host that fails to decode. */
+    notify(text) {
+      showLiteToast(text);
+      log(text, 'jam');
+    },
     destroy() {
+      destroyed = true;
       landscapeMq.removeEventListener('change', placeLandscapeChrome);
       document.removeEventListener('visibilitychange', onVisibility);
       document.removeEventListener('keydown', onTempoEscape);

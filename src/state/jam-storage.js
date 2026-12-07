@@ -71,7 +71,23 @@ function openDb() {
       if (!db.objectStoreNames.contains('jams')) db.createObjectStore('jams', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      const mine = dbPromise;
+      // A version change (another tab's deleteDatabase/upgrade) or a
+      // browser-evicted connection must release this handle — otherwise the
+      // delete hangs blocked and every later op hits a dead db. Resetting
+      // dbPromise lets the next call reopen cleanly. Guarded so a stale
+      // handle can never clobber a newer connection's promise.
+      db.onversionchange = () => {
+        db.close();
+        if (dbPromise === mine) dbPromise = undefined;
+      };
+      db.onclose = () => {
+        if (dbPromise === mine) dbPromise = undefined;
+      };
+      resolve(db);
+    };
     request.onerror = () => resolve(null);
     request.onblocked = () => resolve(null);
   });
@@ -85,14 +101,56 @@ function reqDone(request) {
   });
 }
 
+/**
+ * A readwrite request isn't durable until the TRANSACTION commits —
+ * request.onsuccess alone can still be rolled back by a later abort.
+ */
+function txDone(tx, request) {
+  return new Promise((resolve, reject) => {
+    let result;
+    if (request) request.onsuccess = () => { result = request.result; };
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error || request?.error || new Error('transaction failed'));
+    tx.onabort = () => reject(tx.error || request?.error || new Error('transaction aborted'));
+  });
+}
+
 async function idb(store, mode, run) {
   const db = await openDb();
   if (!db) return undefined;
   try {
-    return await reqDone(run(db.transaction(store, mode).objectStore(store)));
+    const tx = db.transaction(store, mode);
+    const request = run(tx.objectStore(store));
+    if (mode === 'readwrite') await txDone(tx, request);
+    return request?.result;
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Write that tells the truth: resolves true only when the transaction
+ * commits. An InvalidStateError (dead/evicted connection) triggers one
+ * reopen + retry before giving up.
+ */
+async function idbWrite(store, run) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const db = await openDb();
+    if (!db) return false;
+    try {
+      const tx = db.transaction(store, 'readwrite');
+      const request = run(tx.objectStore(store));
+      await txDone(tx, request);
+      return true;
+    } catch (error) {
+      if (error?.name === 'InvalidStateError' && attempt === 0) {
+        dbPromise = undefined;
+        continue;
+      }
+      return false;
+    }
+  }
+  return false;
 }
 
 /* ---------------- autosave (IDB mirror + emergency key) ---------------- */
@@ -100,7 +158,7 @@ async function idb(store, mode, run) {
 /** Fire-and-forget write; returns a promise callers may await in tests. */
 export async function writeAutosave(json, savedAt = Date.now()) {
   const record = { key: 'autosave', savedAt, json };
-  await idb('meta', 'readwrite', (store) => store.put(record));
+  await idbWrite('meta', (store) => store.put(record));
   // The mirror keeps savedAt fresh — a later emergency write only wins
   // when the debounced save never landed.
   lsSet(LS_AUTOSAVE, { savedAt, json });
@@ -122,7 +180,7 @@ export async function readAutosave() {
 }
 
 export async function clearAutosave() {
-  await idb('meta', 'readwrite', (store) => store.delete('autosave'));
+  await idbWrite('meta', (store) => store.delete('autosave'));
   lsRemove(LS_AUTOSAVE);
 }
 
@@ -146,43 +204,70 @@ function lsJams() {
   return map && typeof map === 'object' && !Array.isArray(map) ? map : {};
 }
 
-async function useIdb() {
-  return (await openDb()) != null;
+/**
+ * Best-effort mirror of one jam into localStorage. On quota, evict the
+ * oldest mirrored entries (doggojam:jams only — autosave and IDB are never
+ * touched); if it still does not fit, skip mirroring this item.
+ */
+function lsMirrorJam(jam) {
+  const map = lsJams();
+  map[jam.id] = jam;
+  if (lsSet(LS_JAMS, map)) return true;
+  const oldestFirst = Object.values(map)
+    .filter((entry) => entry && entry.id !== jam.id)
+    .sort((a, b) => Number(a.savedAt) - Number(b.savedAt));
+  for (const entry of oldestFirst) {
+    delete map[entry.id];
+    if (lsSet(LS_JAMS, map)) return true;
+  }
+  return false;
+}
+
+function lsUnmirrorJam(id) {
+  const map = lsJams();
+  if (!map[id]) return true;
+  delete map[id];
+  return lsSet(LS_JAMS, map);
+}
+
+/** IDB + localStorage merged by id — freshest savedAt wins. */
+function mergeJams(idbList, lsMap) {
+  const byId = new Map();
+  for (const jam of Object.values(lsMap)) {
+    if (jam && typeof jam.id === 'string' && typeof jam.json === 'string') byId.set(jam.id, jam);
+  }
+  for (const jam of idbList ?? []) {
+    if (!jam || typeof jam.id !== 'string' || typeof jam.json !== 'string') continue;
+    const prev = byId.get(jam.id);
+    if (!prev || Number(jam.savedAt) >= Number(prev.savedAt)) byId.set(jam.id, jam);
+  }
+  return [...byId.values()];
 }
 
 export async function listJams() {
-  if (await useIdb()) {
-    const all = (await idb('jams', 'readonly', (store) => store.getAll())) ?? [];
-    return all
-      .filter((jam) => jam && typeof jam.id === 'string')
-      .sort((a, b) => Number(a.savedAt) - Number(b.savedAt))
-      .map(({ id, name, savedAt }) => ({ id, name, savedAt }));
-  }
-  return Object.values(lsJams())
-    .filter((jam) => jam && typeof jam.id === 'string')
+  const fromIdb = await idb('jams', 'readonly', (store) => store.getAll());
+  return mergeJams(fromIdb, lsJams())
     .sort((a, b) => Number(a.savedAt) - Number(b.savedAt))
     .map(({ id, name, savedAt }) => ({ id, name, savedAt }));
 }
 
 export async function readJam(id) {
-  if (await useIdb()) {
-    const jam = await idb('jams', 'readonly', (store) => store.get(id));
-    return jam && typeof jam.json === 'string' ? jam : null;
-  }
-  const jam = lsJams()[id];
-  return jam && typeof jam.json === 'string' ? jam : null;
+  const fromIdb = await idb('jams', 'readonly', (store) => store.get(id));
+  const fromLs = lsJams()[id];
+  const pick = [fromIdb, fromLs]
+    .filter((jam) => jam && typeof jam.json === 'string')
+    .sort((a, b) => Number(b.savedAt) - Number(a.savedAt))[0];
+  return pick ?? null;
 }
 
 export async function saveJam(name, json, { savedAt = Date.now() } = {}) {
   const existing = await listJams();
   if (existing.length >= JAM_SLOTS) return { ok: false, reason: 'full' };
   const jam = { id: newJamId(), name: String(name || 'Jam'), savedAt, json };
-  if (await useIdb()) await idb('jams', 'readwrite', (store) => store.put(jam));
-  else {
-    const map = lsJams();
-    map[jam.id] = jam;
-    if (!lsSet(LS_JAMS, map)) return { ok: false, reason: 'error' };
-  }
+  const idbOk = await idbWrite('jams', (store) => store.put(jam));
+  const lsOk = lsMirrorJam(jam);
+  // Honest report: at least one store must have really persisted it.
+  if (!idbOk && !lsOk) return { ok: false, reason: 'error' };
   return { ok: true, jam };
 }
 
@@ -192,12 +277,9 @@ export async function replaceOldest(name, json, { savedAt = Date.now() } = {}) {
   if (!existing.length) return saveJam(name, json, { savedAt });
   const oldest = existing[0];
   const jam = { id: oldest.id, name: String(name || 'Jam'), savedAt, json };
-  if (await useIdb()) await idb('jams', 'readwrite', (store) => store.put(jam));
-  else {
-    const map = lsJams();
-    map[jam.id] = jam;
-    lsSet(LS_JAMS, map);
-  }
+  const idbOk = await idbWrite('jams', (store) => store.put(jam));
+  const lsOk = lsMirrorJam(jam);
+  if (!idbOk && !lsOk) return { ok: false, reason: 'error' };
   return { ok: true, jam };
 }
 
@@ -205,21 +287,15 @@ export async function renameJam(id, name) {
   const jam = await readJam(id);
   if (!jam) return { ok: false, reason: 'missing' };
   const next = { ...jam, name: String(name || jam.name) };
-  if (await useIdb()) await idb('jams', 'readwrite', (store) => store.put(next));
-  else {
-    const map = lsJams();
-    map[id] = next;
-    lsSet(LS_JAMS, map);
-  }
+  const idbOk = await idbWrite('jams', (store) => store.put(next));
+  const lsOk = lsMirrorJam(next);
+  if (!idbOk && !lsOk) return { ok: false, reason: 'error' };
   return { ok: true };
 }
 
 export async function deleteJam(id) {
-  if (await useIdb()) await idb('jams', 'readwrite', (store) => store.delete(id));
-  const map = lsJams();
-  if (map[id]) {
-    delete map[id];
-    lsSet(LS_JAMS, map);
-  }
+  const idbOk = await idbWrite('jams', (store) => store.delete(id));
+  const lsOk = lsUnmirrorJam(id);
+  if (!idbOk && !lsOk) return { ok: false, reason: 'error' };
   return { ok: true };
 }

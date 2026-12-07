@@ -902,6 +902,55 @@ input[type='range'] {
   margin: 2px 0;
 }
 
+/* Share panel: the link is a real selectable input — the LAN-http copy
+   path needs user-select:text (screens force user-select:none). */
+.jam-share__url {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  border: 2px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  padding: 0 10px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+#share-link-url {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.jam-share__row .btn {
+  flex: 0 0 auto;
+  min-width: 56px;
+  min-height: 44px;
+}
+
+.share-panel__qr {
+  display: flex;
+  justify-content: center;
+  padding: 4px 0;
+}
+
+.share-panel__qr img,
+.share-panel__qr canvas {
+  width: 168px;
+  height: 168px;
+  border: 4px solid #ffffff;
+  border-radius: 8px;
+}
+
+/* Info/success line in the export sheet — errors stay on #export-error. */
+.export-status {
+  margin: 0;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+}
+
 /* My Jams rows inside the Export sheet — load on the name, ✎ renames
    inline, ✕ deletes. */
 .jam-library {
@@ -996,6 +1045,30 @@ input[type='range'] {
   gap: 6px;
   max-height: 240px;
   overflow-y: auto;
+}
+
+/* Each entry is wrapped so a corrupt slot can swap to an error + Delete
+   row; the button inside the wrapper still needs explicit width. */
+.role-jam__item > .btn {
+  display: block;
+  width: 100%;
+}
+
+.role-jam__item.is-corrupt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.role-jam__item.is-corrupt .role-jam__note {
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+.role-jam__item.is-corrupt .btn {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 0;
 }
 
 /* #btn-save: only useful in landscape, where the topbar (and its Export

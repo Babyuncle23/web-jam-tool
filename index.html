@@ -417,8 +417,21 @@
               <button id="jam-save-file" class="btn btn--ghost" type="button">Save .doggo.json</button>
               <label for="jam-file-input" id="jam-load-file" class="btn btn--ghost" tabindex="0">Load file</label>
             </div>
+            <div class="jam-share__row" id="share-panel" hidden>
+              <input id="share-link-url" class="jam-share__url" type="text" readonly aria-label="Jam share link" />
+              <button id="share-link-copy" class="btn btn--ghost" type="button">Copy</button>
+              <button id="share-link-qr" class="btn btn--ghost" type="button" aria-expanded="false">QR</button>
+            </div>
+            <div id="share-link-qrbox" class="share-panel__qr" hidden></div>
+            <div class="jam-share__row">
+              <input id="jam-paste" class="jam-share__url" type="text" placeholder="Paste jam link or JSON" aria-label="Paste a jam link or .doggo.json text" />
+              <button id="jam-paste-load" class="btn btn--ghost" type="button">Load</button>
+            </div>
+            <button id="jam-copy-json" class="btn btn--ghost" type="button" hidden>Copy jam as JSON text</button>
             <button id="jam-replace" class="btn btn--ghost" type="button" hidden>Replace oldest</button>
-            <input id="jam-file-input" class="visually-hidden" type="file" accept=".json,application/json" />
+            <p id="export-status" class="export-status" role="status" hidden></p>
+            <input id="jam-file-input" class="visually-hidden" type="file" />
+            <iframe name="dl-frame" title="jam download" hidden></iframe>
             <div id="jam-library" class="jam-library" hidden></div>
             <p class="export-hint">
               Saved in this browser — it may clear if unused. Share link or .doggo.json keeps a jam forever.
