@@ -51,6 +51,15 @@ export const HELP_SECTIONS = [
       { icon: 'bars', keys: 'hold', text: 'Advanced → Loop: holding a longer size stamps the pattern across the added bars.' },
     ],
   },
+  {
+    title: 'Saving jams',
+    items: [
+      { icon: 'done', keys: 'auto', text: 'The jam autosaves on this device a moment after every edit — the start screen’s “Continue last jam” picks up where you left off.' },
+      { icon: 'done', keys: 'export', text: 'Export (top bar) now leads with Save & Share: “Save to My Jams” keeps up to 20 named jams in this browser.' },
+      { icon: 'loop', keys: 'link', text: '“Share link” packs the whole session into a #jam= URL — send it and the jam opens on another device.' },
+      { icon: 'drag', keys: '.doggo.json', text: '“Save .doggo.json” writes the session to a file; “Load file” (or a desktop drag onto the screen) loads one back, players and all.' },
+    ],
+  },
 ];
 
 /** Fill #help-body once — the markup never changes between opens. */

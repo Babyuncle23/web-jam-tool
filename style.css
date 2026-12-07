@@ -866,6 +866,137 @@ input[type='range'] {
   font-size: 14px;
 }
 
+/* Save & Share Jam block at the top of the Export sheet. */
+.jam-share {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.jam-share__title {
+  margin: 0;
+  font-size: 16px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.jam-share__row {
+  display: flex;
+  gap: 8px;
+}
+
+.jam-share__row .btn {
+  flex: 1 1 0;
+}
+
+.jam-sep {
+  border-top: 2px solid var(--line);
+  margin: 2px 0;
+}
+
+/* My Jams rows inside the Export sheet — load on the name, ✎ renames
+   inline, ✕ deletes. */
+.jam-library {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.jam-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.jam-row__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  border: 2px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  padding: 0 10px;
+}
+
+.jam-row .btn {
+  flex: 0 0 auto;
+  min-width: 56px;
+  min-height: 44px;
+  padding: 0 10px;
+}
+
+/* Host screen glows while a .doggo.json hovers over it (desktop drop). */
+.screen--host.is-drop::after {
+  content: 'Drop .doggo.json to load this jam';
+  position: fixed;
+  inset: 12px;
+  z-index: 11;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 4px dashed var(--accent);
+  border-radius: 20px;
+  background: rgb(var(--bg-rgb) / 0.72);
+  font-size: 22px;
+  font-weight: 800;
+  pointer-events: none;
+}
+
+/* Cards rendered on the role screen by main.js: Continue last jam,
+   Open shared jam?, My Jams quick-open. Same card shell as the picker. */
+.role-jam {
+  width: min(880px, 100%);
+  padding: 18px 24px;
+}
+
+.role-jam h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.role-jam .role-jam__title {
+  margin: 0;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.role-jam .role-jam__note {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 14px;
+}
+
+.role-jam__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.role-jam__row .btn {
+  flex: 1 1 0;
+  min-width: 140px;
+}
+
+.role-jam__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+/* #btn-save: only useful in landscape, where the topbar (and its Export
+   button) is hidden — declared hidden everywhere else. */
+#btn-save {
+  display: none;
+}
+
 #export-repeats {
   width: 100%;
   min-height: 52px;
@@ -4001,6 +4132,11 @@ input[type='range'] {
 
   .host-tools > :first-child {
     border-top: none;
+  }
+
+  /* The topbar's Export is hidden here — the tools column gets its own. */
+  .host-tools > #btn-save {
+    display: flex;
   }
 
   /* Moved into the play-bar in landscape: Back, Play, Rec, the mode chips

@@ -60,6 +60,10 @@
         </article>
       </div>
 
+      <div id="role-shared" class="role-card role-jam" hidden></div>
+      <div id="role-resume" class="role-card role-jam" hidden></div>
+      <div id="role-jams" class="role-card role-jam" hidden></div>
+
       <div class="share-block">
         <button id="btn-install" class="btn btn--primary btn--xl share-block__install" type="button">
           📱 Install App to Home Screen
@@ -300,6 +304,7 @@
           </section>
 
           <button id="btn-master" class="btn btn--ghost btn--xl" type="button">Master Effects</button>
+          <button id="btn-save" class="btn btn--ghost btn--xl" type="button">Save / Export</button>
 
           <ul class="event-log" id="host-log" aria-live="polite"></ul>
         </div>
@@ -402,6 +407,24 @@
       <div id="host-export-sheet" class="fx-sheet" hidden>
         <div class="fx-sheet__card">
           <h2>Export</h2>
+          <div class="jam-share">
+            <h3 class="jam-share__title">Save &amp; Share Jam</h3>
+            <div class="jam-share__row">
+              <button id="jam-save" class="btn btn--ghost" type="button">Save to My Jams</button>
+              <button id="jam-share" class="btn btn--ghost" type="button">Share link</button>
+            </div>
+            <div class="jam-share__row">
+              <button id="jam-save-file" class="btn btn--ghost" type="button">Save .doggo.json</button>
+              <button id="jam-load-file" class="btn btn--ghost" type="button">Load file</button>
+            </div>
+            <button id="jam-replace" class="btn btn--ghost" type="button" hidden>Replace oldest</button>
+            <input id="jam-file-input" type="file" accept=".json,.doggo.json,application/json" hidden />
+            <div id="jam-library" class="jam-library" hidden></div>
+            <p class="export-hint">
+              Saved in this browser — it may clear if unused. Share link or .doggo.json keeps a jam forever.
+            </p>
+          </div>
+          <div class="jam-sep" aria-hidden="true"></div>
           <label class="fx-slider" for="export-repeats">
             <span>Repeats</span>
             <input id="export-repeats" type="number" min="1" step="1" value="1" inputmode="numeric" />

@@ -2234,6 +2234,14 @@ export async function createControllerView({ code, name } = {}) {
     get tempoPreview() {
       return guestPreviewBpm;
     },
+    /** Test hook: note counts per player the guest currently mirrors —
+     * a host-side hydrate should reshape this map. */
+    get playerNotes() {
+      return Object.fromEntries([...loopPlayers].map(([id, entry]) => [id, entry?.notes?.length ?? 0]));
+    },
+    get harmony() {
+      return { root: state.root, scale: state.scale };
+    },
     destroy() {
       landscapeMq.removeEventListener('change', placeLandscapeChrome);
       document.removeEventListener('keydown', onTempoEscape);

@@ -11,6 +11,8 @@ import { renderHelp } from './ui/help.js';
 import { loadScript } from './network/load-script.js';
 import { socketServerUrl } from './network/socket.js';
 import { LITE } from './audio/effects.js';
+import { decodeJamUrl, decodeSession, jamTitle } from './state/session-codec.js';
+import { readAutosave, listJams, readJam, persistStorage } from './state/jam-storage.js';
 
 /** Tone.js is ~1.5 MB of UMD and only the host evaluates it — fetch on demand, not for guest phones. */
 const TONE_SRC = 'https://cdn.jsdelivr.net/npm/tone@15.0.4/build/Tone.js';
@@ -106,7 +108,7 @@ function setHostLoading(loading) {
   hostButton.textContent = loading ? 'Loading sound…' : hostButtonLabel();
 }
 
-async function enterHost(lite = false) {
+async function enterHost(lite = false, { hydrate = null, autoStart = false } = {}) {
   // Tone installs itself as a global, so it must finish before host.js runs.
   // Warming it at role entry hides the CDN delay behind the "Start sound" tap.
   const token = ++entryToken;
@@ -117,7 +119,7 @@ async function enterHost(lite = false) {
     activeView?.destroy?.();
     resetScreen('host');
     showScreen('host');
-    const view = await createHostView({ lite: lite ? LITE : null });
+    const view = await createHostView({ lite: lite ? LITE : null, hydrate, autoStart });
     // While the session was opening the user may have backed out or a newer
     // attempt may have started — a late result must not adopt a screen it no
     // longer owns, or it would leave a live room behind a hidden screen.
@@ -160,6 +162,139 @@ function backToRolePicker() {
   activeView = null;
   showScreen('role');
   history.replaceState(null, '', location.pathname);
+  renderRoleCards();
+}
+
+/* ---------- Role-screen persistence cards ----------
+   #role-screen is never cloned by resetScreen, so these nodes persist —
+   renderRoleCards() just repaints them whenever the picker shows. */
+
+const roleShared = document.getElementById('role-shared');
+const roleResume = document.getElementById('role-resume');
+const roleJams = document.getElementById('role-jams');
+
+/** Snapshot decoded from a `#jam=v1.` hash, waiting for the user to accept. */
+let sharedSnapshot = null;
+
+function shortDate(ts) {
+  return new Date(Number(ts)).toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function openHydrated(snapshot) {
+  persistStorage();
+  enterHost(liteCheck?.checked, { hydrate: snapshot, autoStart: true });
+}
+
+function clearJamHash() {
+  if (/^#?jam=/.test(location.hash)) history.replaceState(null, '', location.pathname);
+}
+
+function roleCardButton(className, label, onClick) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = className;
+  button.textContent = label;
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function paintSharedCard() {
+  if (!roleShared) return;
+  roleShared.replaceChildren();
+  if (!sharedSnapshot) {
+    roleShared.hidden = true;
+    return;
+  }
+  const title = document.createElement('h2');
+  title.textContent = 'Open shared jam?';
+  const name = document.createElement('p');
+  name.className = 'role-jam__title';
+  name.textContent = jamTitle(sharedSnapshot);
+  const row = document.createElement('div');
+  row.className = 'role-jam__row';
+  row.append(
+    roleCardButton('btn btn--primary', 'Open', () => {
+      const snapshot = sharedSnapshot;
+      clearJamHash();
+      sharedSnapshot = null;
+      paintSharedCard();
+      openHydrated(snapshot);
+    }),
+    roleCardButton('btn btn--ghost', 'Dismiss', () => {
+      clearJamHash();
+      sharedSnapshot = null;
+      paintSharedCard();
+    }),
+  );
+  roleShared.append(title, name, row);
+  roleShared.hidden = false;
+}
+
+async function paintResumeCard() {
+  if (!roleResume) return;
+  roleResume.replaceChildren();
+  roleResume.hidden = true;
+  const saved = await readAutosave().catch(() => null);
+  if (!saved) return;
+  let snapshot;
+  try {
+    snapshot = decodeSession(saved.json);
+  } catch {
+    return;
+  }
+  const title = document.createElement('h2');
+  title.textContent = 'Continue last jam';
+  const name = document.createElement('p');
+  name.className = 'role-jam__title';
+  name.textContent = jamTitle(snapshot);
+  const note = document.createElement('p');
+  note.className = 'role-jam__note';
+  note.textContent = `Autosaved ${shortDate(saved.savedAt)} — stored in this browser.`;
+  const row = document.createElement('div');
+  row.className = 'role-jam__row';
+  row.append(
+    roleCardButton('btn btn--primary', 'Continue', () => openHydrated(snapshot)),
+  );
+  roleResume.append(title, name, note, row);
+  roleResume.hidden = false;
+}
+
+async function paintJamsCard() {
+  if (!roleJams) return;
+  roleJams.replaceChildren();
+  roleJams.hidden = true;
+  const jams = await listJams().catch(() => []);
+  if (!jams.length) return;
+  const title = document.createElement('h2');
+  title.textContent = 'My Jams';
+  const list = document.createElement('div');
+  list.className = 'role-jam__list';
+  for (const jam of [...jams].reverse()) {
+    list.append(
+      roleCardButton('btn btn--ghost', `${jam.name} — ${shortDate(jam.savedAt)}`, async () => {
+        const record = await readJam(jam.id).catch(() => null);
+        if (!record) return;
+        try {
+          openHydrated(decodeSession(record.json));
+        } catch {
+          // Corrupt slot — leave it in the library for manual cleanup.
+        }
+      }),
+    );
+  }
+  roleJams.append(title, list);
+  roleJams.hidden = false;
+}
+
+function renderRoleCards() {
+  paintSharedCard();
+  paintResumeCard();
+  paintJamsCard();
 }
 
 const joinForm = document.getElementById('join-form');
@@ -284,9 +419,35 @@ if (liteCheck) {
   hostButton.textContent = hostButtonLabel();
 }
 
+/* A `#jam=v1.` hash decodes asynchronously: on the picker it becomes the
+   "Open shared jam?" card; under ?role=host it hydrates the entry. */
+const jamHash = /^#?jam=v1\./.test(location.hash) ? location.hash : null;
+
 if (params.get('role') === 'host') {
-  enterHost(liteCheck?.checked);
-} else if (params.get('role') === 'controller' && params.get('code')) {
+  if (jamHash) {
+    decodeJamUrl(jamHash)
+      .then((snapshot) => enterHost(liteCheck?.checked, { hydrate: snapshot, autoStart: true }))
+      .catch(() => {
+        clearJamHash();
+        enterHost(liteCheck?.checked);
+      });
+  } else {
+    enterHost(liteCheck?.checked);
+  }
+} else {
+  if (jamHash) {
+    decodeJamUrl(jamHash)
+      .then((snapshot) => {
+        if (!snapshot) return;
+        sharedSnapshot = snapshot;
+        paintSharedCard();
+      })
+      .catch(() => clearJamHash());
+  }
+  renderRoleCards();
+}
+
+if (params.get('role') === 'controller' && params.get('code')) {
   document.getElementById('join-code').value = params.get('code').toUpperCase();
   enterController(params.get('code').toUpperCase()).catch((error) => {
     showScreen('role');

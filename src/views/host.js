@@ -75,6 +75,20 @@ import { openClearPopover } from '../ui/clear-popover.js';
 import { markPageEdges, markScrollEdges } from '../ui/scroll-edges.js';
 import { JamSocket, EVENTS, isLocalHostname } from '../network/socket.js';
 import { loadScript } from '../network/load-script.js';
+import { encodeSession, decodeSession, sanitizeSnapshot, encodeJamUrl, jamTitle, CodecError } from '../state/session-codec.js';
+import {
+  readAutosave,
+  writeAutosave,
+  writeEmergency,
+  persistStorage,
+  listJams,
+  readJam,
+  saveJam,
+  replaceOldest,
+  renameJam,
+  deleteJam,
+  JAM_SLOTS,
+} from '../state/jam-storage.js';
 
 const QR_SRC = 'https://cdn.jsdelivr.net/gh/davidshimjs/qrcodejs@master/qrcode.min.js';
 const LAME_SRC = 'https://cdn.jsdelivr.net/npm/@breezystack/lamejs@1.2.7/dist/lamejs.iife.js';
@@ -118,8 +132,10 @@ function playerIdFromTouch(id) {
   return split === -1 ? value : value.slice(0, split);
 }
 
-/** `lite` is the LITE flags object from effects.js, or null for the full rig. */
-export async function createHostView({ lite } = {}) {
+/** `lite` is the LITE flags object from effects.js, or null for the full rig.
+ *  `hydrate` is a decoded session snapshot to load at boot (codec output);
+ *  `autoStart` fires beginAudio() in the same gesture chain as the entry tap. */
+export async function createHostView({ lite, hydrate = null, autoStart = false } = {}) {
   const el = {
     code: document.getElementById('host-code'),
     joinUrl: document.getElementById('host-join-url'),
@@ -193,8 +209,16 @@ export async function createHostView({ lite } = {}) {
     fxTitle: document.getElementById('host-fx-title'),
     fxSheetClose: document.getElementById('host-fx-close'),
     master: document.getElementById('btn-master'),
+    saveOpen: document.getElementById('btn-save'),
     exportOpen: document.getElementById('btn-export'),
     exportSheet: document.getElementById('host-export-sheet'),
+    jamSave: document.getElementById('jam-save'),
+    jamShare: document.getElementById('jam-share'),
+    jamSaveFile: document.getElementById('jam-save-file'),
+    jamLoadFile: document.getElementById('jam-load-file'),
+    jamFileInput: document.getElementById('jam-file-input'),
+    jamReplace: document.getElementById('jam-replace'),
+    jamLibrary: document.getElementById('jam-library'),
     exportRepeats: document.getElementById('export-repeats'),
     exportMidi: document.getElementById('export-midi'),
     exportWav: document.getElementById('export-wav'),
@@ -406,6 +430,7 @@ export async function createHostView({ lite } = {}) {
     syncScaleGrid();
     publishHarmony();
     if (!el.notesSheet.hidden) paintHostRoll();
+    markDirty();
   }
 
   function stepRoot(direction) {
@@ -548,6 +573,7 @@ export async function createHostView({ lite } = {}) {
   }
 
   function pushEdit(editorId, targets) {
+    markDirty();
     const entry = { targets, editorId };
     let own = ownPast.get(editorId);
     if (!own) {
@@ -584,6 +610,7 @@ export async function createHostView({ lite } = {}) {
 
   function restoreTargets(targets) {
     if (!audio) return;
+    markDirty();
     for (const { playerId, events } of targets || []) {
       markLoopDirty(playerId);
       const recorder = recorderFor(playerId);
@@ -793,6 +820,7 @@ export async function createHostView({ lite } = {}) {
     }
     if (!changed) return;
     markDrumEdited();
+    markDirty();
     queueDrumPush();
   }
 
@@ -864,6 +892,7 @@ export async function createHostView({ lite } = {}) {
     const next = Math.min(12, Math.max(-12, Math.round(Number(value) || 0)));
     if (next === state.drumPitch) return;
     state.drumPitch = next;
+    markDirty();
     audio?.drums.setPitch(next);
     if (el.drumPitch && String(el.drumPitch.value) !== String(next)) el.drumPitch.value = String(next);
     if (el.drumPitchLabel) el.drumPitchLabel.textContent = drumPitchLabel();
@@ -882,7 +911,9 @@ export async function createHostView({ lite } = {}) {
 
   function setDrumRepeat(mode) {
     const next = mode === 'off' || mode === '0' || mode === 0 ? 'off' : Math.min(2, Math.max(1, Number(mode) || 1));
+    if (next === state.drumRepeat) return;
     state.drumRepeat = next;
+    markDirty();
     paintDrumEditRows();
     if (next !== 'off') tileDrumRepeat();
     renderSequencer();
@@ -1037,6 +1068,7 @@ export async function createHostView({ lite } = {}) {
     // Every pattern ships with a repeat default: one bar everywhere but
     // Jersey Club, which repeats its two bars over a 4-bar loop.
     state.drumRepeat = preset.repeat ?? 1;
+    markDirty();
     paintDrumEditRows();
     applyPattern(preset.pattern, preset.span);
     markDrumPreset(id);
@@ -1254,6 +1286,7 @@ export async function createHostView({ lite } = {}) {
     bucket[voice] = !bucket[voice];
     paintMixFlags();
     applyMix();
+    markDirty();
   });
 
   el.master?.addEventListener('click', () => {
@@ -1473,6 +1506,7 @@ export async function createHostView({ lite } = {}) {
   }
 
   function queuePatch(patch) {
+    markDirty();
     patchPending = patchPending ? mergePendingPatch(patchPending, patch) : patch;
     if (!patchTimer) patchTimer = setTimeout(flushPatch, 85);
   }
@@ -1838,6 +1872,7 @@ export async function createHostView({ lite } = {}) {
       syncScaleGrid();
       publishHarmony();
       if (!el.notesSheet.hidden) paintHostRoll();
+      markDirty();
     }
   });
 
@@ -2137,6 +2172,7 @@ export async function createHostView({ lite } = {}) {
     syncPadPulse(Boolean(audio?.engine.transportRunning), transportAbsoluteStep(), { retune: true });
     publishHarmony();
     pulseNow(true);
+    markDirty();
   }
 
   el.hostScreen.querySelectorAll('[data-group="bpm"]').forEach((row) => {
@@ -2943,6 +2979,7 @@ export async function createHostView({ lite } = {}) {
     paintBar(audio?.engine.transportRunning ? litStep % Math.max(1, next) : parkedLoopStep());
     if (!el.notesSheet.hidden) paintHostRoll();
     publishHarmony();
+    markDirty();
     return next;
   }
 
@@ -3404,6 +3441,22 @@ export async function createHostView({ lite } = {}) {
       applyStoredEffects();
       applyMix();
       applyMasterFx({ prime: true });
+      if (pendingHydrate) {
+        // A jam loaded before "Start sound" lands here: recorders arm on the
+        // live transport and the whole map ships to guests already joined.
+        const { players, targets } = pendingHydrate;
+        pendingHydrate = null;
+        for (const { playerId, events } of players) {
+          const recorder = recorderFor(playerId);
+          if (recorder) {
+            recorder.clear();
+            recorder.restoreEvents(events);
+          }
+        }
+        if (targets.length) pushEdit('host', targets);
+        markAllLoopsDirty();
+        shareLoop();
+      }
       partial.drums.start();
       // Decode pad buffers once the kit is in — the first tap then fires
       // instead of dropping; a tap mid-decode queues inside the sampler.
@@ -3516,10 +3569,439 @@ export async function createHostView({ lite } = {}) {
     el.exportError.textContent = message || '';
   }
 
-  el.exportOpen?.addEventListener('click', () => {
+  /* ---------- Session persistence (autosave / My Jams / share / file) ---------- */
+
+  /** Loose snapshot → codec input; mirrors exportSnapshot's player walk. */
+  function sessionSnapshot() {
+    const players = [];
+    if (audio) {
+      for (const recorder of audio.loops.values()) {
+        players.push({ playerId: recorder.playerId, events: recorder.exportEvents() });
+      }
+    }
+    return {
+      bpm: state.bpm,
+      root: state.root,
+      scale: state.scale,
+      noteSteps: state.noteSteps,
+      drumSteps: state.drumSteps,
+      drumPreset: state.drumPreset,
+      drumRepeat: state.drumRepeat,
+      drumPitch: state.drumPitch,
+      octaves: state.octaves,
+      levels: state.levels,
+      effects: state.effects,
+      mute: state.mute,
+      solo: state.solo,
+      masterFx: { ...state.masterFx },
+      sampleParams: state.sampleParams,
+      drums: state.grid,
+      players,
+      autoBassIds: [...state.autoBassIds],
+    };
+  }
+
+  const serializeSession = () => JSON.stringify(encodeSession(sessionSnapshot()));
+
+  /**
+   * Discrete edits only — never move frames. `userEdited` is the guard that
+   * keeps a clean host boot from overwriting a stored autosave: until the
+   * first real edit (or a successful load), nothing is written.
+   */
+  let userEdited = false;
+  let autosaveTimer = 0;
+  const AUTOSAVE_MS = 2500;
+
+  let dirtyTrace = '';
+  function markDirty() {
+    // Boot-window writes (sampler stretch refits, FX primes, drum-length
+    // repaints during startAudio) are derived, not edits — while `booting`
+    // they must not flag the session or they would overwrite the stored
+    // autosave with a pristine jam.
+    if (state.booting) return;
+    if (!userEdited) dirtyTrace = new Error('first dirty mark').stack;
+    userEdited = true;
+    if (!autosaveTimer) autosaveTimer = setTimeout(flushAutosave, AUTOSAVE_MS);
+  }
+
+  function flushAutosave() {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = 0;
+    if (!userEdited) return;
+    persistStorage();
+    try {
+      writeAutosave(serializeSession()).catch(() => {});
+    } catch {
+      // A codec rejection leaves the previous autosave untouched.
+    }
+  }
+
+  /** Synchronous localStorage write for pagehide/park/destroy. */
+  function emergencySave() {
+    if (!userEdited) return;
+    try {
+      writeEmergency(serializeSession());
+    } catch {
+      // Storage failure is silent — the debounced IDB copy still stands.
+    }
+  }
+
+  window.addEventListener('pagehide', emergencySave);
+
+  /**
+   * Hydrate a decoded snapshot into the running or pre-audio host.
+   * Full replace: every existing loop (host + live guests) is swapped for
+   * the snapshot's players; one undo entry rolls the whole load back.
+   */
+  let pendingHydrate = null;
+
+  function hydrateSession(raw) {
+    const snap = sanitizeSnapshot(raw);
+
+    // 1. Silence: fingers, held gates, stutter, open takes, every voice.
+    hostPad.releaseHeld();
+    fxFingers.clear();
+    samplerUi.releaseAll();
+    padFingers.clear();
+    for (const id of [...state.activeTouches]) paintTouch(id, null);
+    soloHolders.clear();
+    samplerUi.setSoloRemote(false);
+    masterHolder = null;
+    filterHolder = null;
+    if (audio) {
+      for (const recorder of audio.loops.values()) recorder.stop();
+      audio.synth.silence();
+      audio.sampler.stopAll();
+      audio.drums.silence();
+      audio.engine.masterFx?.setHold(false);
+    }
+    setLabel('—');
+
+    // 2. History: the loaded jam owns the timeline now — the single undo
+    //    entry below is the only way back.
+    ownPast.clear();
+    globalPast.length = 0;
+    ownFuture.clear();
+
+    // 3. State writes — direct, not through the editor setters: those would
+    //    retile presets/repeats over the loaded grid.
+    state.bpm = snap.bpm;
+    state.root = snap.root;
+    state.scale = snap.scale;
+    state.noteSteps = snap.noteSteps;
+    state.drumSteps = snap.drumSteps;
+    state.drumPreset = snap.drumPreset;
+    state.drumRepeat = snap.drumRepeat;
+    state.drumPitch = snap.drumPitch;
+    state.octaves = snap.octaves;
+    state.levels = snap.levels;
+    state.effects = snap.effects;
+    state.mute = snap.mute;
+    state.solo = snap.solo;
+    state.masterFx = { ...snap.masterFx, hold: false };
+    state.sampleParams = snap.sampleParams;
+    state.autoBassIds = new Set(snap.autoBassIds);
+    // A next Auto roll replaces the loaded bass line instead of layering.
+    state.autoBassRollIdx = 0;
+    state.autoBassContextKey = '';
+    fitDrumRows(state.drumSteps);
+    for (const track of TRACKS) {
+      const row = snap.drums[track.id] ?? [];
+      for (let i = 0; i < state.drumSteps; i += 1) {
+        const cell = row[i];
+        state.grid[track.id][i] = cell?.on
+          ? { on: true, division: cell.division === 3 ? 3 : 1 }
+          : { on: false, division: 1 };
+      }
+    }
+
+    // 4. Undo targets: pre-load events of every existing recorder plus
+    //    `events: null` placeholders for each incoming track.
+    const targets = [];
+    if (audio) {
+      for (const [playerId, recorder] of audio.loops) {
+        targets.push({ playerId, events: recorder.exportEvents() });
+      }
+    }
+    for (const player of snap.players) targets.push({ playerId: player.playerId, events: null });
+
+    // 5. Players — when audio is already up they restore now; before the
+    //    "Start sound" gesture they park and startAudio() drains them.
+    if (audio) {
+      applyHydratedPlayers(snap);
+      if (targets.length) pushEdit('host', targets);
+    } else {
+      pendingHydrate = { players: snap.players, targets };
+    }
+
+    // 6. Repaint every control — the sheet DOM follows the loaded state.
+    paintTempoChrome();
+    setIconLabel(el.bars, barCountLabel(state.noteSteps));
+    paintDrumLength();
+    markDrumPreset(state.drumPreset);
+    paintDrumEditRows();
+    if (el.drumPitch) el.drumPitch.value = String(state.drumPitch);
+    if (el.drumPitchLabel) el.drumPitchLabel.textContent = drumPitchLabel();
+    renderSequencer();
+    paintMixFlags();
+    syncMasterSliderInputs();
+    renderDrumFx();
+    if (!el.fxSheet.hidden) renderFxSliders();
+    el.rootName.textContent = state.root;
+    el.rootChips.querySelectorAll('.chip').forEach((chip) => chip.classList.toggle('is-picked', chip.dataset.root === state.root));
+    selectInRow(el.hostScreen.querySelector('#harmony-row'), 'scale', state.scale, 'is-picked');
+    paintSecValues();
+    paintInstrumentMini();
+    syncModeChrome();
+    for (const spec of SAMPLE_BANK) samplerUi.updateParam(spec.id);
+    if (!el.notesSheet.hidden) paintHostRoll();
+    paintBar(audio?.engine.transportRunning ? litStep % Math.max(1, state.noteSteps) : parkedLoopStep());
+    paintTransport(Boolean(audio?.engine.transportRunning));
+
+    // 7. Guests resync: harmony patch, drum grid, the full loop map, and a
+    //    reliable transport re-anchor.
+    publishHarmony();
+    publishDrums();
+    if (audio) {
+      markAllLoopsDirty();
+      refreshLoops();
+      flushLoopPush();
+      pulseNow(true);
+    }
+    markDirty();
+    log(`loaded “${jamTitle(snap)}”`, 'jam');
+  }
+
+  /** Replace all recorders with the snapshot's players (audio must exist). */
+  function applyHydratedPlayers(snap) {
+    const incoming = new Set(snap.players.map((player) => player.playerId));
+    for (const [playerId, recorder] of [...audio.loops]) {
+      if (!incoming.has(playerId)) {
+        recorder.clear();
+        audio.loops.delete(playerId);
+      }
+    }
+    for (const { playerId, events } of snap.players) {
+      const recorder = recorderFor(playerId);
+      // clear() resets the dropped-stash and take counters restoreEvents
+      // leaves alone, then the snapshot takes over.
+      recorder.clear();
+      recorder.restoreEvents(events);
+    }
+    // Audio graph follows the loaded session.
+    audio.engine.setBpm(state.bpm);
+    audio.drums.setLength(state.drumSteps);
+    for (const track of TRACKS) {
+      for (let i = 0; i < state.drumSteps; i += 1) {
+        const cell = state.grid[track.id][i];
+        audio.drums.setStep(track.id, i, cell.on, cell.division);
+      }
+    }
+    audio.drums.setPitch(state.drumPitch);
+    // Sampler params before the bpm refit: tempo-locked pads keep the
+    // loaded pitch/volume and take a fresh stretch for the loaded bpm.
+    for (const spec of SAMPLE_BANK) {
+      const params = state.sampleParams[spec.id];
+      if (!params) continue;
+      if (spec.bpm) audio.sampler.setParams(spec.id, { pitch: params.pitch, volume: params.volume });
+      else audio.sampler.setParams(spec.id, params);
+    }
+    audio.synth.setRoot(state.root);
+    audio.synth.setScale(state.scale);
+    for (const [id, octave] of Object.entries(state.octaves)) audio.synth.setInstrumentOctave(id, octave);
+    syncSamplerBpm();
+    applyStoredEffects();
+    applyMix();
+    applyMasterFx({ prime: true });
+    if (snap.players.some((player) => player.events.some((event) => event.instrument === SAMPLER_INSTRUMENT))) {
+      audio.sampler.ensureLoaded();
+    }
+  }
+
+  /* ---------- Save & Share Jam (export sheet top block) ---------- */
+
+  async function renderJamLibrary() {
+    if (!el.jamLibrary) return;
+    const jams = await listJams().catch(() => []);
+    el.jamLibrary.replaceChildren();
+    if (!jams.length) {
+      el.jamLibrary.hidden = true;
+      return;
+    }
+    for (const jam of [...jams].reverse()) {
+      const row = document.createElement('div');
+      row.className = 'jam-row';
+      const name = document.createElement('input');
+      name.className = 'jam-row__name';
+      name.type = 'text';
+      name.value = jam.name;
+      name.maxLength = 60;
+      name.setAttribute('aria-label', `Rename ${jam.name}`);
+      name.addEventListener('change', () => {
+        const next = name.value.trim();
+        if (next && next !== jam.name) renameJam(jam.id, next);
+      });
+      name.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') name.blur();
+      });
+      const load = pressable('btn btn--ghost');
+      load.textContent = 'Load';
+      load.addEventListener('click', async () => {
+        const record = await readJam(jam.id);
+        if (!record) {
+          showExportError('That jam is gone.');
+          renderJamLibrary();
+          return;
+        }
+        try {
+          hydrateSession(decodeSession(record.json));
+          showExportError('');
+        } catch {
+          showExportError('Could not read that jam.');
+        }
+      });
+      const del = pressable('btn btn--ghost');
+      del.textContent = '✕';
+      del.setAttribute('aria-label', `Delete ${jam.name}`);
+      del.addEventListener('click', async () => {
+        await deleteJam(jam.id);
+        renderJamLibrary();
+      });
+      row.append(name, load, del);
+      el.jamLibrary.append(row);
+    }
+    el.jamLibrary.hidden = false;
+  }
+
+  function openExportSheet() {
     loadExportLoop();
     showExportError('');
+    if (el.jamReplace) el.jamReplace.hidden = true;
+    renderJamLibrary();
     el.exportSheet.hidden = false;
+  }
+  el.exportOpen?.addEventListener('click', openExportSheet);
+  el.saveOpen?.addEventListener('click', openExportSheet);
+
+  let jamSaveBusy = false;
+  el.jamSave?.addEventListener('click', async () => {
+    if (jamSaveBusy) return;
+    jamSaveBusy = true;
+    try {
+      const name = jamTitle(sessionSnapshot());
+      const result = await saveJam(name, serializeSession());
+      if (result.ok) {
+        showExportError('');
+        showLiteToast(`saved “${name}” to My Jams`);
+        renderJamLibrary();
+      } else if (result.reason === 'full') {
+        showExportError(`My Jams is full (${JAM_SLOTS}/${JAM_SLOTS}) — delete one or overwrite the oldest.`);
+        if (el.jamReplace) el.jamReplace.hidden = false;
+      } else {
+        showExportError('Could not save — this browser has no IndexedDB.');
+      }
+    } finally {
+      jamSaveBusy = false;
+    }
+  });
+
+  el.jamReplace?.addEventListener('click', async () => {
+    const name = jamTitle(sessionSnapshot());
+    const result = await replaceOldest(name, serializeSession());
+    if (result.ok) {
+      el.jamReplace.hidden = true;
+      showExportError('');
+      showLiteToast(`saved “${name}” — replaced the oldest jam`);
+      renderJamLibrary();
+    } else {
+      showExportError('Could not save — this browser has no IndexedDB.');
+    }
+  });
+
+  el.jamShare?.addEventListener('click', async () => {
+    showExportError('');
+    setControlEnabled(el.jamShare, false);
+    try {
+      const payload = await encodeJamUrl(sessionSnapshot());
+      const url = `${location.origin}${location.pathname}#jam=${payload}`;
+      if (url.length > 3500) {
+        showExportError(`Link is ${url.length} chars — too long for some browsers. Save .doggo.json instead.`);
+        return;
+      }
+      const title = `DoggoJam — ${jamTitle(sessionSnapshot())}`;
+      if (navigator.share) {
+        try {
+          await navigator.share({ url, title });
+          showLiteToast('jam link shared');
+          return;
+        } catch (error) {
+          if (error?.name === 'AbortError') return;
+        }
+      }
+      try {
+        await navigator.clipboard.writeText(url);
+        showLiteToast('jam link copied to clipboard');
+      } catch {
+        // Insecure context (plain http:// over LAN) has no clipboard API —
+        // the honest fallback is the link itself, selectable in the error row.
+        showExportError(`Copy the link manually: ${url}`);
+      }
+    } finally {
+      setControlEnabled(el.jamShare, true);
+    }
+  });
+
+  /** Share-sheet cancellation on mobile must be re-pressable in the same
+   *  click window — same pattern as the WAV/MP3 pendingExport above. */
+  let pendingJamFile = null;
+  el.jamSaveFile?.addEventListener('click', async () => {
+    const { exportFile } = await loadExportLoop();
+    const bytes = pendingJamFile ?? new TextEncoder().encode(serializeSession());
+    pendingJamFile = null;
+    const safe = jamTitle(sessionSnapshot()).replace(/[^\w]+/g, '-').replace(/^-+|-+$/g, '') || 'jam';
+    const result = await exportFile(bytes, `${safe}.doggo.json`, 'application/json');
+    if (result === 'retry') {
+      pendingJamFile = bytes;
+      showExportError('Share sheet lost the tap — press “Save .doggo.json” once more.');
+    } else showExportError('');
+  });
+
+  el.jamLoadFile?.addEventListener('click', () => el.jamFileInput?.click());
+  el.jamFileInput?.addEventListener('change', async () => {
+    const file = el.jamFileInput.files?.[0];
+    el.jamFileInput.value = '';
+    if (file) loadJamFile(file);
+  });
+
+  async function loadJamFile(file) {
+    try {
+      const text = await file.text();
+      hydrateSession(decodeSession(text));
+      showExportError('');
+      showLiteToast(`loaded “${file.name}”`);
+    } catch (error) {
+      showExportError(error instanceof CodecError ? `Could not read the jam (${error.code}).` : 'Could not read the file.');
+    }
+  }
+
+  /* Desktop drop: a .doggo.json dragged onto the host screen loads the jam.
+     The is-drop overlay is pointer-events:none, so the pad never sees it. */
+  const hasFiles = (event) => [...(event.dataTransfer?.types ?? [])].includes('Files');
+  el.hostScreen.addEventListener('dragover', (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    el.hostScreen.classList.add('is-drop');
+  });
+  el.hostScreen.addEventListener('dragleave', (event) => {
+    if (event.relatedTarget && el.hostScreen.contains(event.relatedTarget)) return;
+    el.hostScreen.classList.remove('is-drop');
+  });
+  el.hostScreen.addEventListener('drop', (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    el.hostScreen.classList.remove('is-drop');
+    const file = [...(event.dataTransfer?.files ?? [])].find((item) => /\.(doggo\.)?json$/i.test(item.name));
+    if (file) loadJamFile(file);
   });
   el.exportClose?.addEventListener('click', () => {
     el.exportSheet.hidden = true;
@@ -3831,6 +4313,7 @@ export async function createHostView({ lite } = {}) {
     }
     if (!changed) return;
     markDrumEdited();
+    markDirty();
     queueDrumPush();
   }
 
@@ -4166,7 +4649,8 @@ export async function createHostView({ lite } = {}) {
     }
     if (audio) {
       for (const [playerId, recorder] of audio.loops) {
-        if (playerId === 'host') continue;
+        // 'saved:' loops came from a file/link, not the dead room — keep them.
+        if (playerId === 'host' || playerId.startsWith('saved:')) continue;
         recorder.clear();
         audio.loops.delete(playerId);
       }
@@ -4324,6 +4808,17 @@ export async function createHostView({ lite } = {}) {
   markScrollEdges(document.querySelector('.host-tools'), 'y');
   markPageEdges();
 
+  /* A jam carried in from the role screen / #jam= link lands here — before
+     audio exists, hydrate parks its players for startAudio() to drain. */
+  if (hydrate) {
+    try {
+      hydrateSession(hydrate);
+    } catch {
+      log('the shared jam could not be read — starting empty', 'jam');
+    }
+  }
+  if (autoStart) beginAudio();
+
   let parked = null;
   let parkGen = 0;
   let parkTimer = 0;
@@ -4400,8 +4895,11 @@ export async function createHostView({ lite } = {}) {
   }
 
   function onVisibility() {
-    if (document.visibilityState === 'hidden') beginPark();
-    else beginWake();
+    if (document.visibilityState === 'hidden') {
+      // IDB may not commit on background timers — the localStorage lane is.
+      emergencySave();
+      beginPark();
+    } else beginWake();
   }
 
   document.addEventListener('visibilitychange', onVisibility);
@@ -4467,6 +4965,17 @@ export async function createHostView({ lite } = {}) {
     loopFor(playerId) {
       return audio?.loops.get(playerId) ?? null;
     },
+    /** Test hook: the codec-input snapshot — what autosave/files store. */
+    sessionSnapshot,
+    /** Test hook: hydrate a decoded doc or loose snapshot mid-session. */
+    hydrateSession,
+    get userEdited() {
+      return userEdited;
+    },
+    get dirtyTrace() {
+      return dirtyTrace;
+    },
+    flushAutosave,
     get history() {
       return {
         own: Object.fromEntries([...ownPast].map(([id, stack]) => [id, stack.length])),
@@ -4478,6 +4987,10 @@ export async function createHostView({ lite } = {}) {
       landscapeMq.removeEventListener('change', placeLandscapeChrome);
       document.removeEventListener('visibilitychange', onVisibility);
       document.removeEventListener('keydown', onTempoEscape);
+      window.removeEventListener('pagehide', emergencySave);
+      emergencySave();
+      clearTimeout(autosaveTimer);
+      autosaveTimer = 0;
       clearInterval(autoLiteTimer);
       clearTimeout(parkTimer);
       clearTimeout(previewRampTimer);
