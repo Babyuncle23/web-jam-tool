@@ -163,7 +163,7 @@ try {
   if (litHost.liteMode !== true) errors.push('lite: liteMode should be true');
   if (!litHost.isLite) errors.push('lite: #host-screen missing .is-lite');
   if (!/lite/i.test(litHost.pillText || '')) errors.push(`lite: pill should read "lite", got "${litHost.pillText}"`);
-  if (!(litHost.lookAhead >= 0.05)) errors.push(`lite: lookAhead ${litHost.lookAhead}, expected ≥0.05`);
+  if (!(litHost.lookAhead >= 0.035 && litHost.lookAhead < 0.05)) errors.push(`lite: lookAhead ${litHost.lookAhead}, expected ~0.04 (soft-lite tier)`);
   if (litHost.loopNotes !== loopBefore) errors.push(`lite: loop notes ${litHost.loopNotes} ≠ ${loopBefore}`);
   if (litHost.transport !== true) errors.push('lite: transport stopped');
   if (litHost.drumFx !== 0) errors.push(`lite: drum fx sliders still rendered (${litHost.drumFx})`);
@@ -223,7 +223,7 @@ try {
   console.log('host back to full:', JSON.stringify(backHost));
   if (backHost.liteMode !== false) errors.push('back: liteMode should be false');
   if (backHost.isLite) errors.push('back: .is-lite still on');
-  if (!(Math.abs(backHost.lookAhead - 0.03) < 0.001)) errors.push(`back: lookAhead ${backHost.lookAhead}, expected ~0.03`);
+  if (!(Math.abs(backHost.lookAhead - 0.025) < 0.001)) errors.push(`back: lookAhead ${backHost.lookAhead}, expected ~0.025`);
   if (backHost.loopNotes !== loopBefore) errors.push(`back: loop notes ${backHost.loopNotes} ≠ ${loopBefore}`);
   if (backHost.masterSlidersOpen !== 3) errors.push(`back: open master sheet shows ${backHost.masterSlidersOpen} sliders — want 3`);
   if (backHost.drumFx !== 1) errors.push(`back: drum fx sliders ${backHost.drumFx} — want 1`);

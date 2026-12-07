@@ -48,6 +48,8 @@
  * TARGET_PEAK normalization).
  */
 
+import { smoothImmediate } from './effects.js';
+
 export const SAMPLE_BANK = [
   { id: 'brah', label: 'BRUH', src: './samples/bruh.mp3', mode: 'oneshot', gain: 0.42 },
   { id: 'fah', label: 'FAH', src: './samples/fah.mp3', mode: 'oneshot', gain: 0.6 },
@@ -318,7 +320,7 @@ export class PadSampler {
    * it mutes everything else, not this bus).
    */
   setAudible(on) {
-    this.#output.gain.setTargetAtTime(on ? 1 : 0, this.#tone.now(), 0.02);
+    smoothImmediate(this.#tone, this.#output.gain, on ? 1 : 0, 0.02);
   }
 
   paramsOf(id) {
@@ -367,7 +369,7 @@ export class PadSampler {
     pad.params.pitch = 0;
     pad.params.stretch = this.#autoStretch(pad);
     pad.params.volume = 1;
-    pad.filter?.frequency.rampTo(guardHz(0, pad.spec.guardHz), 0.05);
+    if (pad.filter) smoothImmediate(this.#tone, pad.filter.frequency, guardHz(0, pad.spec.guardHz), 0.015);
     for (const slot of pad.pool) {
       if (slot.sounding) this.#applyVoiceParams(pad, slot);
     }
@@ -487,7 +489,7 @@ export class PadSampler {
       pad.params.stretch = clampSampleStretch(stretch);
     }
     if (volume !== undefined) pad.params.volume = clampSampleVolume(volume);
-    pad.filter?.frequency.rampTo(guardHz(pad.params.pitch, pad.spec.guardHz), 0.05);
+    if (pad.filter) smoothImmediate(this.#tone, pad.filter.frequency, guardHz(pad.params.pitch, pad.spec.guardHz), 0.015);
     for (const slot of pad.pool) {
       if (!slot.sounding) continue;
       this.#applyVoiceParams(pad, slot);

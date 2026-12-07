@@ -167,8 +167,12 @@ export async function createControllerView({ code, name } = {}) {
     if (el.key.textContent !== text) el.key.textContent = text;
   }
 
+  let lastLabel = null;
   function setLabel(text) {
-    el.label.textContent = text || '—';
+    const next = text || '—';
+    if (next === lastLabel) return;
+    lastLabel = next;
+    el.label.textContent = next;
   }
 
   /** Zone labels sit top→bottom: 9, 7, sus, triad. Both sus bands share one. */
@@ -1367,7 +1371,7 @@ export async function createControllerView({ code, name } = {}) {
     if (wantsHold !== wasHeld || divisionChanged) {
       socket.sendControl({ masterHold: { hold: wantsHold, division: division ?? '16n' } });
     }
-    socket.sendControlThrottled({ masterFx: { cutoff, hipass } });
+    socket.sendControlThrottled({ masterFx: { cutoff, hipass } }, { ms: 12 });
     setLabel(fxCaption(point));
   }
 
@@ -1397,6 +1401,22 @@ export async function createControllerView({ code, name } = {}) {
    * Held fingers leave through the OLD mode first: a notes finger sends its
    * note-off, an FX finger releases the stutter — nothing hangs on the flip.
    */
+  /**
+   * Guest pad tuning mirrors the host's: FX rides near pointer rate with a
+   * division-zone bypass, keys sit calmer, the sampler lane (which ignores
+   * moves) only gets a CPU budget. state.lite is the host-advertised flag.
+   */
+  function applyPadTuning(mode) {
+    const tier = state.lite ? 'soft' : 'full';
+    const throttle = mode === 'fx'
+      ? { full: 12, soft: 16 }[tier]
+      : mode === 'sampler'
+        ? { full: 33, soft: 40 }[tier]
+        : { full: 16, soft: 24 }[tier];
+    pad.setThrottleMs(throttle);
+    pad.setZoneBypassCount(mode === 'fx' ? FX_PAD_DIVISIONS.length : 0);
+  }
+
   function setPadMode(next) {
     const mode = ['fx', 'sampler'].includes(next) ? next : 'notes';
     if (mode === state.padMode) return;
@@ -1408,6 +1428,7 @@ export async function createControllerView({ code, name } = {}) {
     if (mode === 'sampler' && state.recording) setRecording(false);
     if (state.padMode === 'sampler') state.samplerEdit = '';
     state.padMode = mode;
+    applyPadTuning(mode);
     clearPop?.close();
     syncChrome();
     // Sampler lanes are one of the cases interpolated ticks still paint.
@@ -1516,6 +1537,7 @@ export async function createControllerView({ code, name } = {}) {
     if (typeof payload?.lite === 'boolean' && payload.lite !== state.lite) {
       state.lite = payload.lite;
       renderer.setLite(payload.lite);
+      applyPadTuning(state.padMode);
       el.screen.classList.toggle('is-lite', payload.lite);
       if (!el.fxSheet.hidden) renderGuestSliders();
       // The master sheet swaps its 3 sliders for the volume-only one.
@@ -1776,6 +1798,7 @@ export async function createControllerView({ code, name } = {}) {
       fingerInstruments.delete(point.id);
     },
   });
+  applyPadTuning(state.padMode);
 
   /* ---------- Cue: private practice — local sound, nothing loud on the wire ---------- */
 

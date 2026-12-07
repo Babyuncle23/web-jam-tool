@@ -23,6 +23,10 @@ export class TouchPad {
   #pendingTimer = new Map();
   #lastDirection = new Map();
   #locked = false;
+  /** X-zone count for the crossing bypass (0 = off): a finger crossing a
+   * zone edge emits immediately instead of waiting out the throttle. */
+  #zoneCount = 0;
+  #lastZone = new Map();
   /** @type {Map<number, { x: number, y: number }>} */
   #pointers = new Map();
   #bound = {};
@@ -96,6 +100,21 @@ export class TouchPad {
     this.#throttleMs = Math.max(1, Number(ms) || THROTTLE_MS);
   }
 
+  /**
+   * Arm the zone-crossing bypass: with n > 0 the X axis is split into n
+   * zones, and a move that lands in a different zone than the last emitted
+   * one fires #emitMove on the spot, dropping any pending throttle timer.
+   * The FX pad uses it so a division edge re-taps the roll at pointer rate.
+   */
+  setZoneBypassCount(n) {
+    this.#zoneCount = Math.max(0, Math.floor(Number(n) || 0));
+    if (!this.#zoneCount) this.#lastZone.clear();
+  }
+
+  #zoneOf(point) {
+    return Math.min(this.#zoneCount - 1, Math.max(0, Math.floor(point.x * this.#zoneCount)));
+  }
+
   toNormalised(event) {
     const rect = (this.#rect ??= this.#element.getBoundingClientRect());
     const x = (event.clientX - rect.left) / rect.width;
@@ -127,13 +146,16 @@ export class TouchPad {
     } catch {
       // ignore
     }
-    // One honest read per gesture start — the moves then run off the cache.
-    this.#rect = this.#element.getBoundingClientRect();
+    // One honest read per gesture start, and only when the cache is cold —
+    // an unconditional getBoundingClientRect here forces a layout flush on
+    // every finger-down (zero forced reflow while gestures are in flight).
+    this.#rect ??= this.#element.getBoundingClientRect();
     const point = { ...this.toNormalised(event), direction: 'down' };
     this.#pointers.set(event.pointerId, point);
     this.#lastSent.set(event.pointerId, performance.now());
     this.#lastPoint.set(event.pointerId, point);
     this.#lastDirection.set(event.pointerId, 'down');
+    if (this.#zoneCount) this.#lastZone.set(event.pointerId, this.#zoneOf(point));
     this.#handlers.onStart?.({ id: String(event.pointerId), ...point, type: 'down' });
   }
 
@@ -143,6 +165,20 @@ export class TouchPad {
     const point = this.toNormalised(event);
     this.#pointers.set(event.pointerId, point);
     if (!this.#hasMoved(event.pointerId, point)) return;
+
+    // A zone edge outranks the throttle window — drop the pending emit so
+    // the crossing lands now, not one slot late.
+    if (this.#zoneCount) {
+      const zone = this.#zoneOf(point);
+      const last = this.#lastZone.get(event.pointerId);
+      if (last !== undefined && zone !== last) {
+        clearTimeout(this.#pendingTimer.get(event.pointerId));
+        this.#pendingTimer.delete(event.pointerId);
+        this.#pendingPoint.delete(event.pointerId);
+        this.#emitMove(event.pointerId, point);
+        return;
+      }
+    }
 
     const waited = performance.now() - (this.#lastSent.get(event.pointerId) ?? 0);
     if (waited >= this.#throttleMs) {
@@ -173,6 +209,7 @@ export class TouchPad {
     this.#lastSent.set(pointerId, performance.now());
     this.#lastPoint.set(pointerId, payload);
     this.#pointers.set(pointerId, payload);
+    if (this.#zoneCount) this.#lastZone.set(pointerId, this.#zoneOf(payload));
     this.#handlers.onMove?.({ id: String(pointerId), ...payload, type: 'move' });
   }
 
@@ -195,6 +232,7 @@ export class TouchPad {
     this.#lastSent.delete(pointerId);
     this.#lastPoint.delete(pointerId);
     this.#lastDirection.delete(pointerId);
+    this.#lastZone.delete(pointerId);
     this.#pendingPoint.delete(pointerId);
     this.#pendingTimer.delete(pointerId);
   }

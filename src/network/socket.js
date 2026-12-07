@@ -116,7 +116,10 @@ export class JamSocket {
   #slotTimer = 0;
   #controlPending = new Map();
   #controlTimer = 0;
-  #controlSentAt = 0;
+  #controlTimerDue = 0;
+  /** Per-slot last-send stamps — the FX fast lane runs a tighter window than
+   * the global CONTROL_THROTTLE_MS without speeding up every other lane. */
+  #controlSlotSentAt = new Map();
 
   constructor({ io = globalThis.io, url } = {}) {
     if (!io) throw new Error('Socket.io client is not loaded');
@@ -302,22 +305,39 @@ export class JamSocket {
    * one lands sooner. Discrete edits keep using sendControl: the protocol
    * stays reliable where losing a message would corrupt state. The newest
    * value per slot always goes out when the throttle window opens.
+   * `{ ms }` tightens one slot's window — the guest masterFx lane rides at
+   * ~12 ms so a filter sweep is not double-throttled behind the pad's own
+   * emit rate; every other lane keeps the default budget.
    */
-  sendControlThrottled(control) {
+  sendControlThrottled(control, { ms = CONTROL_THROTTLE_MS } = {}) {
     if (!this.#socket || !control) return;
-    this.#controlPending.set(controlSlotKey(control), control);
-    const wait = CONTROL_THROTTLE_MS - (Date.now() - this.#controlSentAt);
-    if (wait <= 0) this.#flushControls();
-    else if (!this.#controlTimer) this.#controlTimer = setTimeout(() => this.#flushControls(), wait);
+    const slot = controlSlotKey(control);
+    this.#controlPending.set(slot, control);
+    const wait = Math.max(1, Number(ms) || CONTROL_THROTTLE_MS) - (Date.now() - (this.#controlSlotSentAt.get(slot) ?? 0));
+    if (wait <= 0) {
+      this.#flushControls();
+      return;
+    }
+    // A faster lane preempts a pending slower timer — the flush batch still
+    // carries every slot that is due by then (early sends are harmless).
+    if (!this.#controlTimer || this.#controlTimerDue - Date.now() > wait) {
+      clearTimeout(this.#controlTimer);
+      this.#controlTimerDue = Date.now() + wait;
+      this.#controlTimer = setTimeout(() => this.#flushControls(), wait);
+    }
   }
 
   #flushControls() {
     clearTimeout(this.#controlTimer);
     this.#controlTimer = 0;
-    this.#controlSentAt = Date.now();
-    const batch = [...this.#controlPending.values()];
+    this.#controlTimerDue = 0;
+    const sentAt = Date.now();
+    const batch = [...this.#controlPending.entries()];
     this.#controlPending.clear();
-    for (const control of batch) this.#socket?.volatile.emit(EVENTS.control, control);
+    for (const [slot, control] of batch) {
+      this.#controlSlotSentAt.set(slot, sentAt);
+      this.#socket?.volatile.emit(EVENTS.control, control);
+    }
   }
 
   /**

@@ -4,7 +4,7 @@
  * Nothing here touches the DOM: the UI calls `start()` from a user gesture.
  */
 
-import { createMasterFx } from './effects.js';
+import { createMasterFx, smoothImmediate } from './effects.js';
 
 const DEFAULT_BPM = 120;
 /** Pre-compressor master bus level. The Master sheet volume slider writes this. */
@@ -25,12 +25,35 @@ const LITE_CONTEXT_OPTIONS = [
 ];
 /** The full rig gets the same renderSizeHint win on its device-rate context —
  * 256-frame quanta doubled the callback budget with no latency change
- * (probe: 30 → 0 underruns per 5 s idle at 44.1 kHz). */
+ * (probe: 30 → 0 underruns per 5 s idle at 44.1 kHz). 'interactive' asks for
+ * the shortest output pipeline the device allows; older engines throw on
+ * unknown options, so each fallback sheds a flag. */
 const FULL_CONTEXT_OPTIONS = [
-  { latencyHint: 'balanced', renderSizeHint: 256 },
+  { latencyHint: 'interactive', renderSizeHint: 256 },
+  { latencyHint: 'interactive' },
   { latencyHint: 'balanced' },
   {},
 ];
+/** Soft-clip ceiling for the full-mode safety shaper: linear (true unity,
+ * zero tone) below ~−2 dBFS, a tanh knee above that caps peaks under 0.98.
+ * Unlike a lookahead limiter it adds no samples of group delay — measured
+ * master-chain latency drops 12 ms → ~6 ms with program RMS unchanged. */
+const SOFT_CLIP_KNEE = 0.79;
+const SOFT_CLIP_CEIL = 0.98;
+/** Exported so the offline probes can measure the production shaper. */
+export const softClipCurve = (() => {
+  const length = 2048;
+  const curve = new Float32Array(length);
+  const span = SOFT_CLIP_CEIL - SOFT_CLIP_KNEE;
+  for (let i = 0; i < length; i += 1) {
+    const x = (i / (length - 1)) * 2 - 1;
+    const a = Math.abs(x);
+    curve[i] = a <= SOFT_CLIP_KNEE
+      ? x
+      : Math.sign(x) * (SOFT_CLIP_KNEE + span * Math.tanh((a - SOFT_CLIP_KNEE) / span));
+  }
+  return curve;
+})();
 let liteContext = null;
 /** Tone's Context wrapper around liteContext — reused on every lite entry so
  * swaps do not stack Transport/Destination singletons on the raw context. */
@@ -222,7 +245,11 @@ export class AudioEngine {
           knee: 10,
         }).toDestination();
       } else {
-        this.#limiter = new this.#tone.Limiter(-2).toDestination();
+        /** Full mode keeps the musical compressor but swaps the lookahead
+         * limiter for a zero-delay soft-clip shaper in the same seat —
+         * oversample 'none' keeps it at ~0 group delay and free on CPU. */
+        this.#limiter = new this.#tone.WaveShaper(softClipCurve, 2048).toDestination();
+        this.#limiter.oversample = 'none';
         this.#compressor = new this.#tone.Compressor({
           threshold: -16,
           ratio: 2.2,
@@ -236,7 +263,7 @@ export class AudioEngine {
        * weak CPU gets jitter headroom, at ~30 ms more latency. lookAhead is
        * assigned first — its setter rewrites updateInterval to ahead/2 — and
        * the finer wake-up is then set explicitly. */
-      const ahead = this.#lite?.wideLookAhead ? 0.06 : 0.03;
+      const ahead = this.#lite?.wideLookAhead ? 0.06 : 0.025;
       if (Number(context.lookAhead) !== ahead) context.lookAhead = ahead;
       const interval = this.#lite?.wideLookAhead ? 0.025 : 0.012;
       if (Number(context.updateInterval) !== interval) context.updateInterval = interval;
@@ -260,7 +287,7 @@ export class AudioEngine {
     if (this.#started) {
       const bpmParam = this.#tone.getTransport().bpm;
       // A preview ramp may still be in flight — clear it or it overwrites the commit.
-      bpmParam.cancelScheduledValues?.(this.#tone.now());
+      bpmParam.cancelScheduledValues?.(this.#tone.immediate());
       bpmParam.value = this.#bpm;
       this.#masterFx?.setBpm(this.#bpm);
     }
@@ -274,7 +301,7 @@ export class AudioEngine {
    */
   previewBpm(bpm) {
     const next = Math.min(200, Math.max(40, Number(bpm) || this.#bpm || DEFAULT_BPM));
-    if (this.#started) this.#tone.getTransport().bpm.rampTo(next, 0.05);
+    if (this.#started) smoothImmediate(this.#tone, this.#tone.getTransport().bpm, next, 0.02);
     return next;
   }
 
@@ -291,7 +318,7 @@ export class AudioEngine {
   }
 
   setMasterVolume(gain) {
-    if (this.#master) this.#master.gain.rampTo(Math.min(1, Math.max(0, gain)), 0.05);
+    if (this.#master) smoothImmediate(this.#tone, this.#master.gain, Math.min(1, Math.max(0, gain)), 0.02);
   }
 
   /** Current master level, before a fade. */

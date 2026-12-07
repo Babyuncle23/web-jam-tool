@@ -532,6 +532,12 @@ const check = (name, value, pass, display) => {
 };
 const atMost = (v, bound) => v != null && v <= bound;
 
+check('host ctx renderQuantumSize = 256', report.host.ctx?.quantum, report.host.ctx?.quantum === 256);
+check(
+  'host ctx lookAhead tier (full .025 / lite .06)',
+  report.host.ctx?.lookAhead,
+  LITE ? report.host.ctx?.lookAhead === 0.06 : report.host.ctx?.lookAhead === 0.025,
+);
 check('host xyTap scheduled-ahead <= 8ms', report.host.xyTap?.minStartAheadMs, atMost(report.host.xyTap?.minStartAheadMs, 8));
 check('host samplerTap scheduled-ahead <= 8ms', report.host.samplerTap?.minStartAheadMs, atMost(report.host.samplerTap?.minStartAheadMs, 8));
 const fxDownMin = report.host.fxDown?.down?.length ? Math.min(...report.host.fxDown.down.map((p) => p.aheadMs)) : null;

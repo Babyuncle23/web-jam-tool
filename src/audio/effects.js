@@ -603,6 +603,26 @@ const HIPASS_THIN_HZ = 4000;
 /** Narrow bandpass makeup. 8-bit is not lifted. Was 2.8; 4.8 sits closer to the dry bus. */
 const WAH_LIFT = 4.8;
 
+/**
+ * Smooth a live-interactive param with no lookAhead lag. `tone.now()`-
+ * anchored ramps (rampTo without a startTime) schedule at currentTime +
+ * lookAhead — +30 ms full / +60 ms lite on every call. Anchoring at
+ * `tone.immediate()` schedules on the render thread's clock instead, and
+ * cancelAndHoldAtTime keeps the mid-ramp value so 80 Hz pad frames don't
+ * zipper. Safe in OfflineAudioContext (immediate() === currentTime there).
+ */
+export function smoothImmediate(tone, param, value, tau = 0.006) {
+  const now = tone.immediate();
+  if (typeof param.cancelAndHoldAtTime === 'function') {
+    param.cancelAndHoldAtTime(now);
+  } else {
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+  }
+  param.setTargetAtTime(value, now, Math.max(0.001, tau));
+  return now;
+}
+
 /** Lowpass frequency for a master cutoff amount. Amount 0 bypasses the filter instead. */
 export function masterCutoffHz(amount) {
   const value = clampFx(amount);
@@ -633,12 +653,41 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
   const input = new tone.Gain(1);
   const output = new tone.Gain(1);
   const live = new tone.Gain(1);
-  const grab = new tone.Gain(0);
-  const repeat = new tone.Gain(0);
   const post = new tone.Gain(1);
-  /** One persistent stutter delay. Capture only re-schedules its params —
-   * creating a node per hold would churn audio nodes on a hot gesture. */
-  const delay = new tone.FeedbackDelay({ delayTime: '16n', maxDelay: 2, feedback: 0, wet: 1 });
+  const rawContext = tone.getContext().rawContext;
+  /** One render quantum in seconds — the feedback-loop traversal penalty a
+   * locked-roll delay line pays. Subtracting it from the tap keeps the loop
+   * period sample-exact (probe: drift 0 µs at 48 k/24 k, quantum 128/256). */
+  const quantumSec = (rawContext.renderQuantumSize || 128) / rawContext.sampleRate;
+  /**
+   * Dual-bank locked roll. Each bank is a self-feedback delay line that is
+   * always recording while muted (`grab = 1`), so an engaged bank already
+   * holds the last `slice` of live audio — the repeat sounds instantly at
+   * hold instead of deferring onset by a full slice the way the old
+   * single-line forward-capture did.
+   * Invariants (all probe-verified):
+   *  - Both taps stay > 0 at all times: a zero-delay feedback cycle runs
+   *    away in Chrome's cyclic-SCC renderer (~1e18 in one quantum).
+   *  - `delayTime` is written only on a bank whose `out` AND `fb` are
+   *    settled at 0, and only while NO bank is sounding — a tap write
+   *    inside the shared cyclic render pass leaks a one-quantum tick
+   *    through the sibling's output. Switches route through a full dip.
+   */
+  const makeBank = () => {
+    const grab = new tone.Gain(1);
+    const delay = new tone.Delay({ delayTime: 0.001, maxDelay: 2 });
+    const fb = new tone.Gain(0);
+    const out = new tone.Gain(0);
+    input.connect(grab);
+    grab.connect(delay);
+    delay.connect(fb);
+    fb.connect(delay);
+    delay.connect(out);
+    out.connect(post);
+    return { grab, delay, fb, out, armedAt: rawContext.currentTime };
+  };
+  const bankA = makeBank();
+  const bankB = makeBank();
 
   const cutDry = new tone.Gain(1);
   const cutWet = new tone.Gain(0);
@@ -681,15 +730,14 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
   const gate = (node, key, on) => {
     if (gateOn[key] === on) return;
     gateOn[key] = on;
-    node.gain.rampTo(on ? 1 : 0, 0.015);
+    const now = tone.immediate();
+    node.gain.cancelScheduledValues(now);
+    node.gain.setValueAtTime(node.gain.value, now);
+    node.gain.linearRampToValueAtTime(on ? 1 : 0, now + 0.012);
   };
 
   input.connect(live);
-  input.connect(grab);
-  grab.connect(delay);
-  delay.connect(repeat);
   live.connect(post);
-  repeat.connect(post);
   post.connect(cutDry);
   post.connect(cutoffIn);
   cutoffIn.connect(cutoff);
@@ -724,78 +772,126 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
   let tempo = bpm;
   let division = '16n';
   let held = false;
-  let captureEnd = 0;
+  /** The bank currently sounding; null while idle. */
+  let active = null;
 
   const sliceLength = () => {
     const beats = REPEAT_BEATS[division] ?? 0.25;
     return Math.min(1.9, Math.max(0.03, (60 / tempo) * beats));
   };
 
-  const scheduleMix = (now) => {
-    live.gain.cancelScheduledValues(now);
-    repeat.gain.cancelScheduledValues(now);
-    if (!held) {
-      live.gain.setValueAtTime(1, now);
-      repeat.gain.setValueAtTime(0, now);
-      return;
-    }
-    if (captureEnd > now + 0.0005) {
-      live.gain.setValueAtTime(1, now);
-      repeat.gain.setValueAtTime(0, now);
-      live.gain.setValueAtTime(1, captureEnd);
-      live.gain.linearRampToValueAtTime(0, captureEnd + 0.012);
-      repeat.gain.setValueAtTime(0, captureEnd);
-      repeat.gain.linearRampToValueAtTime(1, captureEnd + 0.012);
-      return;
-    }
-    live.gain.setValueAtTime(0, now);
-    repeat.gain.setValueAtTime(1, now);
+  /** Slice a bank can actually repeat — its delay line only holds audio
+   * recorded since `armedAt`; engaging earlier than one slice into a fill
+   * clamps to the filled span so the roll never wraps through dead air. */
+  const fillSlice = (bank, now) => {
+    const filled = Math.max(0.02, now - bank.armedAt);
+    return Math.min(sliceLength(), filled);
   };
 
-  const capture = () => {
+  /** Anchor for the ramps below: cancelAndHoldAtTime keeps the mid-flight
+   * value (a stale `.value` read would snap); the fallback restarts from the
+   * last set value, which is still sample-accurate once settled. */
+  const hold = (param, at) => {
+    if (typeof param.cancelAndHoldAtTime === 'function') {
+      param.cancelAndHoldAtTime(at);
+    } else {
+      param.cancelScheduledValues(at);
+      param.setValueAtTime(param.value, at);
+    }
+  };
+
+  /** Retap a muted bank. Delay lines on the feedback path subtract one
+   * render quantum of traversal latency, so the tap sits one quantum short
+   * of the slice and the loop period stays sample-exact. Only safe while
+   * the bank's out AND fb are settled at 0 — see the makeBank comment. */
+  const armBank = (bank, seconds, at) => {
+    const tap = Math.max(0.001, seconds - quantumSec);
+    bank.delay.delayTime.cancelScheduledValues(at);
+    bank.delay.delayTime.setValueAtTime(tap, at);
+  };
+
+  /** Reopen a bank's record gate once it is fully muted. `armedAt` stamps
+   * the scheduled time so the next fillSlice() knows how much it holds. */
+  const rearmRecording = (bank, at) => {
+    bank.grab.gain.cancelScheduledValues(at);
+    bank.grab.gain.setValueAtTime(1, at);
+    bank.armedAt = at;
+  };
+
+  /** Idle retap: both banks are silent, so both taps re-seat to the current
+   * slice — engage and the first switch then never touch a sounding bank. */
+  const rearmIdle = (now) => {
+    const slice = sliceLength();
+    for (const bank of [bankA, bankB]) armBank(bank, slice, now);
+  };
+
+  const engage = () => {
     const now = tone.immediate();
-    const length = sliceLength();
-    const fade = Math.min(0.004, length * 0.12);
     try {
+      const bank = active || bankA;
+      armBank(bank, fillSlice(bank, now), now);
+      bank.grab.gain.cancelScheduledValues(now);
+      bank.grab.gain.setValueAtTime(1, now);
+      bank.grab.gain.linearRampToValueAtTime(0, now + 0.004);
+      bank.fb.gain.cancelScheduledValues(now);
+      bank.fb.gain.setValueAtTime(0, now);
+      bank.fb.gain.linearRampToValueAtTime(1, now + 0.004);
+      hold(live.gain, now);
+      hold(bank.out.gain, now);
+      live.gain.linearRampToValueAtTime(0, now + 0.005);
+      bank.out.gain.linearRampToValueAtTime(1, now + 0.005);
+      active = bank;
       held = true;
-      captureEnd = now + length;
-      delay.delayTime.cancelScheduledValues(now);
-      delay.delayTime.setValueAtTime(length, now);
-      delay.feedback.cancelScheduledValues(now);
-      delay.feedback.setValueAtTime(0, now);
-      delay.feedback.setValueAtTime(1, now + length);
-      grab.gain.cancelScheduledValues(now);
-      grab.gain.setValueAtTime(1, now);
-      grab.gain.setValueAtTime(1, now + Math.max(0, length - fade));
-      grab.gain.linearRampToValueAtTime(0, now + length);
-      scheduleMix(now);
     } catch (error) {
       console.error(error);
       release();
     }
   };
 
+  /** Division or BPM change while held: the roll dips through silence
+   * (~11 ms) so the standby tap is written while no bank is sounding —
+   * overlapping the swap would leak the tap write as a one-quantum tick
+   * through the outgoing line (probe: ~7× spike; dip-swap: seam ≤ 1.5). */
+  const switchBank = () => {
+    const now = tone.immediate();
+    const from = active;
+    const to = from === bankA ? bankB : bankA;
+    const half = 0.0055;
+    hold(from.out.gain, now);
+    hold(from.fb.gain, now);
+    from.out.gain.linearRampToValueAtTime(0, now + half);
+    from.fb.gain.linearRampToValueAtTime(0, now + half);
+    const tArm = now + half + 0.0005;
+    armBank(to, fillSlice(to, now), tArm);
+    to.grab.gain.cancelScheduledValues(tArm);
+    to.grab.gain.setValueAtTime(0, tArm);
+    to.fb.gain.setValueAtTime(0, tArm);
+    to.fb.gain.linearRampToValueAtTime(1, tArm + 0.004);
+    to.out.gain.setValueAtTime(0, tArm);
+    to.out.gain.linearRampToValueAtTime(1, tArm + 0.005);
+    rearmRecording(from, tArm + 0.005);
+    active = to;
+  };
+
   const release = () => {
     const now = tone.immediate();
     held = false;
-    grab.gain.cancelScheduledValues(now);
-    grab.gain.setValueAtTime(0, now);
-    delay.feedback.cancelScheduledValues(now);
-    delay.feedback.setValueAtTime(0, now);
-    /** Releasing mid-crossfade anchors to the value the param truly reached;
-     * a `.value` read here would be a stale main-thread guess. */
-    const hold = (param) => {
-      if (typeof param.cancelAndHoldAtTime === 'function') {
-        param.cancelAndHoldAtTime(now);
-      } else {
-        param.cancelScheduledValues(now);
-        param.setValueAtTime(param.value, now);
-      }
-    };
-    hold(live.gain);
-    hold(repeat.gain);
-    live.gain.linearRampToValueAtTime(1, now + 0.01);
-    repeat.gain.linearRampToValueAtTime(0, now + 0.01);
+    const bank = active;
+    if (bank) {
+      /** 12 ms: 5 ms measured a 22× seam click on the loop→live handoff,
+       * 10–15 ms lands below audibility (probe ratio 0.6). */
+      hold(bank.fb.gain, now);
+      hold(bank.out.gain, now);
+      hold(live.gain, now);
+      bank.fb.gain.linearRampToValueAtTime(0, now + 0.006);
+      bank.out.gain.linearRampToValueAtTime(0, now + 0.012);
+      live.gain.linearRampToValueAtTime(1, now + 0.012);
+      rearmRecording(bank, now + 0.013);
+    } else {
+      hold(live.gain, now);
+      live.gain.linearRampToValueAtTime(1, now + 0.012);
+    }
+    active = null;
   };
 
   return {
@@ -803,17 +899,19 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
     output,
     setBpm(next) {
       tempo = Math.min(200, Math.max(40, Number(next) || tempo));
-      if (held) capture();
+      if (held) switchBank();
+      else rearmIdle(tone.immediate());
     },
     setDivision(next) {
       const name = REPEAT_ORDER.includes(next) ? next : REPEAT_ORDER[Math.round(Number(next))] || '16n';
       division = REPEAT_ORDER.includes(name) ? name : '16n';
-      if (held) capture();
+      if (held) switchBank();
+      else rearmIdle(tone.immediate());
       return division;
     },
-    /** Hold captures the slice that is sounding now and loops it at full level until release. */
+    /** Hold plays back the slice that is sounding now at full level until release. */
     setHold(next) {
-      if (next && !held) capture();
+      if (next && !held) engage();
       else if (!next && held) release();
       return held;
     },
@@ -827,7 +925,7 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
       return live.gain.value;
     },
     repeatGain() {
-      return repeat.gain.value;
+      return active?.out.gain.value ?? 0;
     },
     /** 0 bypasses the lowpass. Higher amounts close it from bright to dark. */
     setCutoff(amount) {
@@ -839,7 +937,7 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
         gate(cutDry, 'cutDry', hpAmount <= 0);
         return 0;
       }
-      cutoff.frequency.rampTo(masterCutoffHz(value), 0.03);
+      smoothImmediate(tone, cutoff.frequency, masterCutoffHz(value), liteFx ? 0.008 : 0.006);
       gate(cutoffIn, 'cutIn', true);
       gate(cutWet, 'cutWet', true);
       gate(cutDry, 'cutDry', false);
@@ -855,7 +953,7 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
         gate(cutDry, 'cutDry', cutAmount <= 0);
         return 0;
       }
-      hipass.frequency.rampTo(masterHipassHz(value), 0.03);
+      smoothImmediate(tone, hipass.frequency, masterHipassHz(value), liteFx ? 0.008 : 0.006);
       gate(hipassIn, 'hpIn', true);
       gate(hpWet, 'hpWet', true);
       gate(cutDry, 'cutDry', false);
@@ -887,7 +985,7 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
       const value = clampFx(amount);
       wahAmt = value;
       const engaged = !dynLite && value >= 0.001;
-      if (engaged) wah.frequency.rampTo(160 * Math.pow(2400 / 160, value), 0.02);
+      if (engaged) smoothImmediate(tone, wah.frequency, 160 * Math.pow(2400 / 160, value), 0.008);
       gate(wahIn, 'wahIn', engaged);
       gate(wahWet, 'wahWet', engaged);
       gate(wahDry, 'wahDry', !engaged);
@@ -914,7 +1012,10 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
     },
     dispose() {
       release();
-      for (const node of [input, output, live, grab, repeat, post, delay, cutDry, cutWet, cutoffIn, cutoff, hipassIn, hpWet, hipass, crushDry, crushWet, crushIn, crusher, wahDry, wahWet, wahIn, wahLift, wah]) {
+      for (const bank of [bankA, bankB]) {
+        for (const part of [bank.grab, bank.delay, bank.fb, bank.out]) part?.dispose?.();
+      }
+      for (const node of [input, output, live, post, cutDry, cutWet, cutoffIn, cutoff, hipassIn, hpWet, hipass, crushDry, crushWet, crushIn, crusher, wahDry, wahWet, wahIn, wahLift, wah]) {
         node?.dispose?.();
       }
     },

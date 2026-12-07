@@ -364,8 +364,12 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     el.peers.textContent = `guests: ${state.peers.size}`;
   }
 
+  let lastLabel = null;
   function setLabel(text) {
-    el.label.textContent = text || '—';
+    const next = text || '—';
+    if (next === lastLabel) return;
+    lastLabel = next;
+    el.label.textContent = next;
   }
 
   /** Section headers always read out the current value when collapsed. */
@@ -1360,10 +1364,10 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       audio.engine.masterFx?.setLite(next);
       audio.synth.setLite(next);
       audio.sampler.setLite(next);
-      audio.engine.setLookAhead(next ? 0.06 : 0.03, next ? 0.025 : 0.012);
+      audio.engine.setLookAhead(next ? 0.04 : 0.025, next ? 0.018 : 0.012);
     }
     renderer.setLite(next);
-    hostPad.setThrottleMs(next ? 48 : 22);
+    applyPadTuning(state.padMode);
     el.hostScreen.classList.toggle('is-lite', effLite());
     paintLitePill();
     if (next && auto) showLiteToast('switched to lite automatically — tap the pill to go back to full');
@@ -1618,6 +1622,24 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   }
 
   /**
+   * Pad emit-rate per mode × lite tier. FX wants near-pointer rate — the
+   * stutter zones re-tap the roll; keys trade rate for retrigger calm; the
+   * sampler lane ignores moves entirely, so its tier is just a CPU budget.
+   * The zone bypass arms only in FX mode, where an X edge means a new
+   * division and must not wait out the throttle window.
+   */
+  function applyPadTuning(mode) {
+    const tier = lite?.coarseTouch ? 'hard' : dynLite ? 'soft' : 'full';
+    const throttle = mode === 'fx'
+      ? { full: 12, soft: 16, hard: 20 }[tier]
+      : mode === 'sampler'
+        ? { full: 33, soft: 40, hard: 48 }[tier]
+        : { full: 16, soft: 24, hard: 36 }[tier];
+    hostPad.setThrottleMs(throttle);
+    hostPad.setZoneBypassCount(mode === 'fx' ? FX_PAD_DIVISIONS.length : 0);
+  }
+
+  /**
    * Held fingers leave through the OLD mode first: notes get their note-off,
    * an FX hold releases the stutter — nothing rings across the flip.
    */
@@ -1634,6 +1656,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     // gestures (SOLO, a pressed pad) release.
     if (leaving === 'sampler') state.samplerEdit = '';
     state.padMode = mode;
+    applyPadTuning(mode);
     clearPop?.close();
     // Lazy pads: opening the sampler lane pulls the buffers so the first
     // tap sounds instead of waiting out a fetch. The ✕ marks also refresh on
@@ -4464,6 +4487,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       soundTouch({ ...point, id: `host:${point.id}`, name: 'host', instrument: held?.instrument ?? state.instrument, mode: state.mode });
     },
   });
+  applyPadTuning(state.padMode);
 
   function handleTouch(data) {
     const id = `${data.peerId}:${data.id}`;

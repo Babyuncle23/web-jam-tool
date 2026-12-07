@@ -76,6 +76,11 @@ for (const file of ['index.html', 'style.css', 'manifest.json', 'sw.js']) {
 app.get('/', (_req, res) => res.sendFile(path.join(ROOT, 'index.html')));
 
 const server = http.createServer(app);
+// Nagle would otherwise hold small ws frames up to ~40 ms waiting for a full
+// segment — a filter sweep does not have that budget on WAN/mobile links.
+// Loopback is already sub-ms; this only helps real networks. The listener
+// covers the ws upgrade too (same TCP socket), so attach before io does.
+server.on('connection', (sock) => sock.setNoDelay(true));
 // Compression per websocket frame costs more CPU than it saves on these tiny
 // real-time payloads — keep it for HTTP (express compression above) only.
 const io = new Server(server, {

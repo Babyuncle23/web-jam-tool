@@ -222,6 +222,7 @@ export async function renderLoopAudio(tone, spec) {
     const masterFx = createMasterFx(tone, spec.bpm);
     masterFx.setDivision(spec.masterFx?.division || '16n');
     masterFx.setCutoff(spec.masterFx?.cutoff || 0);
+    masterFx.setHipass(spec.masterFx?.hipass || 0);
     masterFx.setCrush(spec.masterFx?.grit || 0);
     masterFx.setWah(spec.masterFx?.wah || 0);
     compressor.connect(masterFx.input);
