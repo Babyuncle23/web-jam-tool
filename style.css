@@ -1203,6 +1203,8 @@ input[type='range'] {
   flex-direction: column;
   flex: 0 0 auto;
   min-width: 0;
+  /* Anchors the ‹ Last ▾ › capsule — it overlays the pad from outside. */
+  position: relative;
 }
 
 /* Must out-specify `.pad { height: 100% }` — otherwise the pad collapses to
@@ -2370,6 +2372,8 @@ input[type='range'] {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  /* Anchors the ‹ Last ▾ › capsule — it overlays the pad from outside. */
+  position: relative;
 }
 
 .pad-wrap > .pad {
@@ -2573,6 +2577,103 @@ input[type='range'] {
   color: var(--ink);
   font-weight: 700;
   text-shadow: 0 0 10px rgb(var(--sun-rgb) / 0.9);
+}
+
+/* ---------- ‹ Last ▾ › nudge capsule ---------- */
+
+/* The scope pill over the pad's top-right corner — a SIBLING of .pad,
+   never a child: quiet-touch vetoes clicks inside the pad and its
+   overflow:hidden would clip the scope menu anyway. Same translucent
+   plating as .pad__hint; buttons keep 44px hit areas. */
+.pad-nudge {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(18, 24, 14, 0.72);
+  border: 1px solid rgba(242, 236, 216, 0.16);
+  color: var(--ink);
+  transition: opacity 0.15s ease;
+}
+
+.pad-nudge[hidden] {
+  display: none;
+}
+
+/* .pad-wrap's 12px side padding puts the pad edge 12px in — keep the same
+   10px visual inset the host's unpadded .pad-stage gets. */
+.pad-wrap > .pad-nudge {
+  right: 22px;
+}
+
+.pad-nudge__btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.pad-nudge__btn:active {
+  background: rgb(var(--ink-rgb) / 0.12);
+}
+
+.pad-nudge__btn .ico {
+  width: 22px;
+  height: 22px;
+}
+
+.pad-nudge__menu {
+  gap: 4px;
+}
+
+.pad-nudge__text {
+  max-width: 92px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.pad-nudge__caret {
+  font-size: 12px;
+  line-height: 1;
+}
+
+/* Narrow phones: the word goes, the ▾ button keeps its 44px area — no
+   overlap with .bar-readout at 320px. */
+@media (max-width: 380px) {
+  .pad-nudge__text {
+    display: none;
+  }
+}
+
+/* A finger on the pad dims the capsule and drops its hit areas — a stray
+   touch mid-gesture can't nudge under the player's hand. */
+.pad.is-active ~ .pad-nudge {
+  pointer-events: none;
+  opacity: 0.25;
+}
+
+/* A locked pad keeps the whole surface dead — capsule with it. */
+.pad.is-locked ~ .pad-nudge {
+  display: none;
+}
+
+/* Chords mode: the '9' zone label would sit right under the capsule — the
+   column slides below its 52px bottom and stays inside its own quarter. */
+.pad.has-nudge .y-zones {
+  top: 56px;
 }
 
 /* ---------- Sampler pads ---------- */

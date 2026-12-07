@@ -1,0 +1,377 @@
+/**
+ * Pure checks for PerformanceRecorder: the 0.35 anticipation capture window,
+ * nudge/snapEighths shifts, and the 'last take' scope. Mock transport and a
+ * silent synth — no browser, no audio context.
+ */
+import assert from 'node:assert/strict';
+
+import { PerformanceRecorder, LOOP_STEPS, SAMPLER_INSTRUMENT } from '../src/audio/synth.js';
+
+const TICKS_PER_STEP = 48; // PPQ 192 / 4
+
+const clock = { ticks: 0 };
+const engine = {
+  tone: {
+    getTransport: () => ({
+      PPQ: 192,
+      ticks: clock.ticks,
+      bpm: { value: 120 },
+      getTicksAtTime: () => clock.ticks,
+      scheduleRepeat: () => 1,
+      clear: () => {},
+    }),
+  },
+};
+const synth = {
+  release() {},
+  releaseMatching() {},
+  choke() {},
+  attack() {},
+  move() {},
+  ensureLoaded() {},
+};
+const sampler = { release() {}, releaseMatching() {}, ensureLoaded() {} };
+
+function fresh(hooks = {}) {
+  const recorder = new PerformanceRecorder(engine, synth, {
+    playerId: 't',
+    sampler,
+    onTake: hooks.onTake,
+  });
+  recorder.start();
+  return recorder;
+}
+
+const at = (pos) => {
+  clock.ticks = pos * TICKS_PER_STEP;
+};
+
+const tap = (recorder, id, pos, extra = {}) => {
+  at(pos);
+  const event = {
+    type: 'down',
+    id,
+    x: 0.5,
+    y: 0.5,
+    mode: 'single',
+    instrument: 'pad',
+    degree: 0,
+    ...extra,
+  };
+  recorder.capture(event, { degree: event.degree, mode: event.mode, instrument: event.instrument, extension: event.extension });
+};
+
+const drag = (recorder, id, pos, extra = {}) => {
+  at(pos);
+  const event = {
+    type: 'move',
+    id,
+    x: 0.5,
+    y: 0.5,
+    mode: 'single',
+    instrument: 'pad',
+    degree: 0,
+    ...extra,
+  };
+  recorder.capture(event, { degree: event.degree, mode: event.mode, instrument: event.instrument, extension: event.extension });
+};
+
+const lift = (recorder, id, pos, extra = {}) => {
+  at(pos);
+  const event = {
+    type: 'up',
+    id,
+    x: 0.5,
+    y: 0.5,
+    mode: 'single',
+    instrument: 'pad',
+    degree: 0,
+    ...extra,
+  };
+  recorder.capture(event, { degree: event.degree, mode: event.mode, instrument: event.instrument });
+};
+
+const eventsOf = (recorder, voiceId, type) =>
+  recorder.exportEvents().filter((event) => event.voiceId === voiceId && (!type || event.type === type));
+
+const noteAt = (recorder, step) => recorder.notes().find((note) => note.step === step);
+
+// ---------- capture(): the 0.35 anticipation window ----------
+{
+  const rec = fresh();
+  tap(rec, 'a', 4.64); // below the window — stays on 4
+  assert.ok(eventsOf(rec, 'a#1', 'on').some((e) => e.step === 4), 'down 4.64 lands on 4');
+  lift(rec, 'a', 5.2);
+  assert.equal(noteAt(rec, 4)?.endStep, 5, 'up 5.2 rounds to 5');
+
+  tap(rec, 'a', 4.65); // inside the window — pulls forward to 5
+  assert.ok(eventsOf(rec, 'a#2', 'on').some((e) => e.step === 5), 'down 4.65 lands on 5');
+  lift(rec, 'a', 5.4); // round(5.4)=5 == attack → pushed to 6
+  assert.equal(noteAt(rec, 5)?.endStep, 6, 'up on the attack step still yields a 1-step note');
+
+  // Short tap fully inside the window: down 4.66 → 5, up 4.8 → 5 → 5→6.
+  tap(rec, 'a', 4.66);
+  lift(rec, 'a', 4.8);
+  const note = noteAt(rec, 5);
+  assert.ok(note, 'short tap writes a note on 5');
+  assert.equal(note.endStep, 6, 'short tap is exactly one step, never zero-length');
+}
+
+// ---------- 'move' shares the window — no false back-slide ----------
+{
+  const rec = fresh();
+  tap(rec, 'a', 4.66); // on@5
+  drag(rec, 'a', 5.66, { degree: 2 }); // 5.66+0.35=6.01 → slide segment at 6
+  assert.ok(eventsOf(rec, 'a#1~n6', 'on').length === 1, 'move 5.66 opens a ~n6 segment');
+  assert.ok(eventsOf(rec, 'a#1', 'up').some((e) => e.step === 6), 'base up lands at 6');
+  lift(rec, 'a', 6.4); // round=6 == segment attack → pushed to 7
+  assert.ok(eventsOf(rec, 'a#1~n6', 'up').some((e) => e.step === 7), '~n6 up at 7');
+}
+
+// ---------- captureHit: anticipation + gate span off the real press ----------
+{
+  const rec = fresh();
+  at(4.7);
+  rec.captureHit('brah'); // one-shot: on@5, up@6
+  assert.ok(eventsOf(rec, 'hit:t:0', 'on').some((e) => e.step === 5), 'hit 4.7 lands on 5');
+  assert.ok(eventsOf(rec, 'hit:t:0', 'up').some((e) => e.step === 6), 'one-shot up at 6');
+
+  at(4.7);
+  rec.captureHit('omg'); // gate: onAbs=5 (quantized), onPos=4.7 (raw)
+  at(4.9);
+  rec.captureRelease('omg'); // real span 0.2 → up@5 frac .2 — never a wrap
+  const gateUp = eventsOf(rec, 'hit:t:1', 'up')[0];
+  assert.equal(gateUp.step, 5, 'gate up stays on the attack step');
+  assert.ok(Math.abs(gateUp.frac - 0.2) < 1e-9, 'gate up keeps the real 0.2-step span');
+
+  // Release BEFORE the anticipated step would invert on/up if the span were
+  // measured from the raw floor — min 0.02 keeps it positive instead.
+  at(4.7);
+  rec.captureHit('scratch105');
+  at(4.72);
+  rec.captureRelease('scratch105');
+  const early = eventsOf(rec, 'hit:t:2', 'up')[0];
+  assert.equal(early.step, 5, 'early release still lands after the on');
+  assert.ok(early.frac <= 0.05, 'early release span clamps to ~0.02');
+
+  // Seam: hit at 31.9 quantizes to 32 → step 0; release 0.3 steps later.
+  at(31.9);
+  rec.captureHit('omg');
+  at(32.2);
+  rec.captureRelease('omg');
+  const seam = eventsOf(rec, 'hit:t:3', 'up')[0];
+  assert.equal(seam.step, 0, 'seam hit up lands at 0');
+  assert.ok(Math.abs(seam.frac - 0.3) < 1e-9, 'seam hit keeps its real span');
+}
+
+// ---------- nudge: reversible, wraps the seam, chords move whole ----------
+{
+  const rec = fresh();
+  tap(rec, 'a', 4.66); // on@5
+  lift(rec, 'a', 6.2); // up@6
+  assert.equal(rec.nudge(1), 1, 'one voice moved');
+  assert.ok(eventsOf(rec, 'a#1', 'on').some((e) => e.step === 6), 'nudge +1 → on 6');
+  assert.ok(eventsOf(rec, 'a#1', 'up').some((e) => e.step === 7), 'nudge +1 → up 7');
+  rec.nudge(-1);
+  assert.ok(eventsOf(rec, 'a#1', 'on').some((e) => e.step === 5), 'nudge −1 restores');
+  assert.ok(eventsOf(rec, 'a#1', 'up').some((e) => e.step === 6), 'up restores too');
+
+  // Wrap: on@31 up@1 (2-step wrap) — +1 must land on@0 up@2, span intact.
+  const seam = fresh();
+  tap(seam, 'a', 30.7); // 30.7+0.35=31.05 → on@31
+  lift(seam, 'a', 33.2); // round(33.2)=33 % 32 = 1 → up@1
+  assert.equal(noteAt(seam, 31)?.endStep, 1, 'wrap note 31→1');
+  seam.nudge(1);
+  assert.ok(eventsOf(seam, 'a#1', 'on').some((e) => e.step === 0), 'seam nudge → on 0');
+  assert.ok(eventsOf(seam, 'a#1', 'up').some((e) => e.step === 2), 'seam nudge → up 2');
+
+  // A chord take is one group — every member slides together.
+  const chord = fresh();
+  tap(chord, 'c', 4.66, { mode: 'chords', extension: 'triad' });
+  lift(chord, 'c', 8.2);
+  const members = chord.exportEvents().filter((e) => e.voiceId.startsWith('c#1@'));
+  assert.equal(members.filter((e) => e.type === 'on').length, 3, 'triad wrote 3 members');
+  assert.ok(members.every((e) => e.group === 'c#1@1'), 'members share the group id');
+  chord.nudge(-1);
+  assert.ok(
+    members.every((e) => chord.exportEvents().find((live) => live.voiceId === e.voiceId && live.type === e.type).step === (e.step + 31) % 32),
+    'whole chord moved −1 as a block',
+  );
+
+  // A slide take moves base + ~n segments as one voice chain.
+  const slide = fresh();
+  tap(slide, 'a', 4.66); // on@5
+  drag(slide, 'a', 6.0, { degree: 2 }); // base up@6, ~n6 on@6
+  lift(slide, 'a', 8.4); // ~n6 up@8
+  slide.nudge(1);
+  assert.ok(eventsOf(slide, 'a#1', 'on').some((e) => e.step === 6), 'slide base on 5→6');
+  assert.ok(eventsOf(slide, 'a#1', 'up').some((e) => e.step === 7), 'slide base up 6→7');
+  assert.ok(eventsOf(slide, 'a#1~n6', 'on').some((e) => e.step === 7), 'slide ~n6 on 6→7');
+  assert.ok(eventsOf(slide, 'a#1~n6', 'up').some((e) => e.step === 9), 'slide ~n6 up 8→9');
+}
+
+// ---------- #lastTake: commit, undo/redo restore, partial delete, clear ----------
+{
+  let lastPre = null;
+  const rec = fresh({ onTake: (events) => { lastPre = events; } });
+  assert.equal(rec.hasLastTake, false, 'empty loop has no last take');
+  assert.equal(rec.takeSeq, 0);
+
+  const before = rec.exportEvents();
+  tap(rec, 'a', 4.66);
+  lift(rec, 'a', 6.2);
+  assert.equal(rec.hasLastTake, true, 'committed take arms last');
+  assert.equal(rec.takeSeq, 1, 'takeSeq bumps on commit');
+  assert.equal(rec.nudge(1), 1, 'last scope nudges the take');
+  assert.ok(lastPre.length === 0, 'pre-take snapshot was empty');
+
+  // undo removes the voices → last disarms; redo restores ids → re-arms.
+  const nudged = rec.exportEvents();
+  rec.restoreEvents(before);
+  assert.equal(rec.hasLastTake, false, 'undo disarms last');
+  rec.restoreEvents(nudged);
+  assert.equal(rec.hasLastTake, true, 'redo re-arms last');
+  assert.ok(eventsOf(rec, 'a#1', 'on').some((e) => e.step === 6), 'restore kept the nudge');
+
+  // Partial chord delete leaves the survivors under 'last'.
+  const chord = fresh();
+  tap(chord, 'c', 4.66, { mode: 'chords', extension: 'triad' });
+  lift(chord, 'c', 8.2);
+  chord.removeNote('c#1@1~0');
+  assert.equal(chord.hasLastTake, true, 'surviving members keep last armed');
+  chord.removeNote('c#1@1~1');
+  chord.removeNote('c#1@1~2');
+  assert.equal(chord.hasLastTake, false, 'deleting the last member disarms');
+  assert.equal(chord.takeSeq, 1, 'takeSeq is not history state');
+
+  // placed: roll-tap notes are not a take — scope falls back to layer.
+  const placed = fresh();
+  placed.addNote({ step: 3, x: 0.5, instrument: 'pad', degree: 0 });
+  assert.equal(placed.hasLastTake, false, 'addNote never arms last');
+  assert.equal(placed.takeSeq, 0, 'addNote does not bump takeSeq');
+  assert.equal(placed.nudge(1, { scope: 'layer', instrument: 'pad' }), 1, 'layer scope moves it');
+
+  rec.clear();
+  assert.equal(rec.hasLastTake, false, 'clear disarms last');
+  assert.equal(rec.takeSeq, 0, 'clear resets takeSeq');
+}
+
+// ---------- layer scope: instrument filter + sampler separation ----------
+{
+  const rec = fresh();
+  tap(rec, 'a', 4.66, { instrument: 'bass' });
+  lift(rec, 'a', 6.2, { instrument: 'bass' });
+  tap(rec, 'b', 8.66, { instrument: 'pad' });
+  lift(rec, 'b', 10.2, { instrument: 'pad' });
+  at(12.7);
+  rec.captureHit('brah'); // sampler hit — NOT part of the pad layer
+
+  assert.equal(rec.hasNotesFor('pad'), true);
+  assert.equal(rec.hasNotesFor('bass'), true);
+  assert.equal(rec.hasNotesFor('organ'), false);
+  assert.equal(rec.hasNotesFor(SAMPLER_INSTRUMENT), true);
+
+  const moved = rec.nudge(1, { scope: 'layer', instrument: 'pad' });
+  assert.equal(moved, 1, 'layer scope moves only the pad voice');
+  assert.ok(eventsOf(rec, 'b#1', 'on').some((e) => e.step === 10), 'pad note moved 9→10');
+  assert.ok(eventsOf(rec, 'a#1', 'on').some((e) => e.step === 5), 'bass untouched');
+  assert.ok(eventsOf(rec, 'hit:t:0', 'on').some((e) => e.step === 13), 'sampler hit is its own layer');
+  rec.nudge(1, { scope: 'layer', instrument: SAMPLER_INSTRUMENT });
+  assert.ok(eventsOf(rec, 'hit:t:0', 'on').some((e) => e.step === 14), 'sampler layer moves hits');
+}
+
+// ---------- open takes never shift; stashes rebase ----------
+{
+  let lastPre = null;
+  const rec = fresh({ onTake: (events) => { lastPre = events; } });
+  tap(rec, 'b', 4.66);
+  lift(rec, 'b', 6.2); // committed take B
+  tap(rec, 'a', 8.66); // take A still open — finger held
+  const moved = rec.nudge(1, { scope: 'layer', instrument: 'pad' });
+  assert.equal(moved, 1, 'only the closed take moved');
+  assert.ok(eventsOf(rec, 'b#1', 'on').some((e) => e.step === 6), 'B moved +1');
+  assert.ok(eventsOf(rec, 'a#1', 'on').some((e) => e.step === 9), 'open take A untouched');
+
+  lift(rec, 'a', 10.2); // commit A — its undo target must hold the NUDGED B
+  assert.ok(lastPre.some((e) => e.voiceId === 'b#1' && e.type === 'on' && e.step === 6),
+    'rebased stash keeps the nudge, not the pre-shift position');
+  assert.equal(rec.hasLastTake, true);
+}
+
+// ---------- snapEighths: odd attacks forward, clusters stay whole ----------
+{
+  const rec = fresh();
+  tap(rec, 'a', 2.66, { degree: 0 }); // on@3 (odd)
+  lift(rec, 'a', 5.4); // up@5
+  assert.equal(rec.snapEighths({ scope: 'last' }), 1, 'odd take snaps');
+  assert.ok(eventsOf(rec, 'a#1', 'on').some((e) => e.step === 4), '3 → 4 forward');
+  assert.ok(eventsOf(rec, 'a#1', 'up').some((e) => e.step === 6), 'up keeps the span (5→6)');
+  assert.equal(rec.snapEighths({ scope: 'last' }), 0, 'even attack is already snapped — no move');
+
+  // Collision: a@2 stays, b@3 slides to 4 — indexes stay coherent.
+  const coll = fresh();
+  tap(coll, 'a', 1.8); // on@2 (even)
+  lift(coll, 'a', 3.2);
+  tap(coll, 'b', 2.8); // on@3 (odd)
+  lift(coll, 'b', 4.2);
+  coll.snapEighths({ scope: 'layer', instrument: 'pad' });
+  assert.ok(eventsOf(coll, 'a#1', 'on').some((e) => e.step === 2), 'even note stays');
+  assert.ok(eventsOf(coll, 'b#1', 'on').some((e) => e.step === 4), 'odd note → 4');
+  assert.equal(coll.notes().length, 2, 'no index corruption');
+
+  // A slide is one cluster: every segment moves by the BASE attack's delta.
+  const slide = fresh();
+  tap(slide, 'a', 2.66); // on@3 (odd anchor)
+  drag(slide, 'a', 5.0, { degree: 2 }); // ~n5
+  drag(slide, 'a', 8.0, { degree: 4 }); // ~n8
+  lift(slide, 'a', 10.4);
+  const before = slide.exportEvents();
+  slide.snapEighths({ scope: 'last' });
+  const after = slide.exportEvents();
+  assert.equal(after.length, before.length, 'shift keeps the event count');
+  before.forEach((old, i) => {
+    const live = after[i]; // #events order is preserved by the shift
+    assert.equal(live.voiceId, old.voiceId);
+    assert.equal(live.type, old.type);
+    assert.equal(live.step, (old.step + 1) % 32, `${old.voiceId}:${old.type} moved +1 with the cluster`);
+  });
+
+  // An odd-anchored chord snaps as one group.
+  const chord = fresh();
+  tap(chord, 'c', 2.66, { mode: 'chords', extension: 'triad' });
+  lift(chord, 'c', 8.2);
+  chord.snapEighths({ scope: 'last' });
+  for (const e of chord.exportEvents()) {
+    assert.ok(e.voiceId.startsWith('c#1@'), 'chord take');
+    const orig = e.type === 'on' ? 3 : 8;
+    assert.equal(e.step, (orig + 1) % 32, 'chord member moved +1');
+  }
+
+  // frac rides along untouched.
+  const frac = fresh();
+  at(2.7);
+  frac.captureHit('omg'); // on@3 (odd)
+  at(2.95);
+  frac.captureRelease('omg'); // up@3.25
+  frac.snapEighths({ scope: 'last' });
+  const up = eventsOf(frac, 'hit:t:0', 'up')[0];
+  assert.equal(up.step, 4, 'frac up moved with the hit');
+  assert.ok(Math.abs(up.frac - 0.25) < 1e-9, 'frac survived the shift');
+}
+
+// ---------- #dropped stash stays verbatim ----------
+{
+  const rec = fresh();
+  tap(rec, 'a', 20.66); // on@21
+  lift(rec, 'a', 22.4);
+  rec.setLoopSteps(16); // note falls off the grid into the stash
+  assert.equal(rec.notes().length, 0, 'shrunk loop is empty');
+  tap(rec, 'b', 1.6);
+  lift(rec, 'b', 2.4);
+  rec.nudge(1, { scope: 'layer', instrument: 'pad' });
+  rec.setLoopSteps(32); // regrow restores the stash at ORIGINAL steps
+  assert.ok(rec.notes().some((n) => n.step === 21), 'stashed note returns unshifted');
+  assert.ok(rec.notes().some((n) => n.step === 2), 'nudged note keeps its shift');
+}
+
+console.log('recorder-quantize-check: all assertions passed');

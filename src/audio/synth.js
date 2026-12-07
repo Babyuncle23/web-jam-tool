@@ -1277,7 +1277,7 @@ export class PerformanceRecorder {
   #hitSeq = 0;
   /** Unique voice ids for hold-grown copies (`dup:player:n`). */
   #dupSeq = 0;
-  /** Gate pads still held: sampleId → [{ voiceId, onAbs, on }] — the 'up' is written on release. */
+  /** Gate pads still held: sampleId → [{ voiceId, onAbs, onPos, on }] — the 'up' is written on release. */
   #openHits = new Map();
   /** Live 'on' events per sampleId — O(1) sampleHasHits without a notes() scan. */
   #sampleCounts = new Map();
@@ -1287,6 +1287,14 @@ export class PerformanceRecorder {
   #takePre = new Map();
   /** Takes that closed while others were still open: { base, events }. */
   #closedLog = [];
+  /**
+   * Voice ids the latest committed take wrote — resolved live through
+   * #byVoice, so undo (ids gone) disarms it and redo (same ids back)
+   * re-arms it.
+   */
+  #lastTake = null;
+  /** Monotonic commit counter — the wire forwards it so views re-arm 'last'. */
+  #takeSeq = 0;
   /** Called with the pre-take event list each time a take completes. */
   #onTake;
 
@@ -1318,6 +1326,33 @@ export class PerformanceRecorder {
 
   get scheduledCount() {
     return this.#scheduled.length;
+  }
+
+  /**
+   * The last committed take still has live voices — the 'last' nudge scope
+   * is armed. Resolved through #byVoice: undo removes the voices (disarms),
+   * redo restores the same ids (re-arms), a partial delete keeps survivors.
+   */
+  get hasLastTake() {
+    if (!this.#lastTake) return false;
+    for (const voiceId of this.#lastTake) {
+      if (this.#byVoice.has(voiceId)) return true;
+    }
+    return false;
+  }
+
+  /** Bumped on every committed take — lets the wire re-arm 'last' for views. */
+  get takeSeq() {
+    return this.#takeSeq;
+  }
+
+  /** The player's loop carries at least one note of this instrument. */
+  hasNotesFor(instrument) {
+    const target = storedInstrument(instrument);
+    for (const event of this.#events) {
+      if (event.type === 'on' && storedInstrument(event.instrument) === target) return true;
+    }
+    return false;
   }
 
   /** Length of one 16th note at the current tempo, in seconds. */
@@ -1531,7 +1566,9 @@ export class PerformanceRecorder {
     const transport = this.#tone.getTransport();
     const ticksPerStep = (transport.PPQ || 192) / 4;
     const pos = transport.ticks / ticksPerStep;
-    let step = Math.floor(pos) % this.#loopSteps;
+    // Same anticipation window as note events — an early hit lands on the
+    // coming step instead of dropping a whole 1/16 back.
+    let step = Math.floor(pos + 0.35) % this.#loopSteps;
     if (step < 0) step += this.#loopSteps;
     const voiceId = `hit:${this.#playerId}:${this.#hitSeq}`;
     this.#hitSeq += 1;
@@ -1551,13 +1588,20 @@ export class PerformanceRecorder {
     if (sampleMode(sample) === 'gate') {
       // Gate pads quantize only the START: the 'up' is written by
       // captureRelease at the real release position, kept as step + frac.
+      // onAbs stores the QUANTIZED (unmodded) start — the same anticipation
+      // the 'on' event got — while onPos keeps the raw press position so
+      // captureRelease measures the real held span off the press. A raw
+      // floor here would let an anticipated 'on' sit after its computed
+      // 'up' — a wrap-length note.
       let opens = this.#openHits.get(String(sample));
       if (!opens) this.#openHits.set(String(sample), (opens = []));
-      opens.push({ voiceId, onAbs: Math.floor(pos), on: event });
+      opens.push({ voiceId, onAbs: Math.floor(pos + 0.35), onPos: pos, on: event });
     } else {
       this.#put({ ...event, step: (step + 1) % this.#loopSteps, type: 'up' });
     }
     if (this.#takePre.size) this.#closedLog.push({ base: voiceId, events: this.#takeEvents(voiceId) });
+    this.#lastTake = new Set([voiceId]);
+    this.#takeSeq += 1;
     this.#onTake?.(pre);
     return 'note';
   }
@@ -1576,8 +1620,10 @@ export class PerformanceRecorder {
     const ticksPerStep = (transport.PPQ || 192) / 4;
     const pos = transport.ticks / ticksPerStep;
     for (const hit of opens) {
-      // A tap shorter than the rounding gap still needs a real 'up'.
-      let span = Math.max(0.02, pos - hit.onAbs);
+      // A tap shorter than the anticipation gap still needs a real 'up'.
+      // The span is the REAL held time measured from the raw press position,
+      // hung off the quantized start so 'up' can never precede 'on'.
+      let span = Math.max(0.02, pos - (hit.onPos ?? hit.onAbs));
       span = Math.min(span, this.#loopSteps - 0.02);
       const absUp = hit.onAbs + span;
       const upStep = ((Math.floor(absUp) % this.#loopSteps) + this.#loopSteps) % this.#loopSteps;
@@ -1601,9 +1647,12 @@ export class PerformanceRecorder {
     const transport = this.#tone.getTransport();
     const ticksPerStep = (transport.PPQ || 192) / 4;
     const pos = transport.ticks / ticksPerStep;
-    // A press lands on the displayed step (floor — the bar readout floors
-    // too); a release snaps to the nearest boundary to keep the held length.
-    let step = (event.type === 'up' ? Math.round(pos) : Math.floor(pos)) % this.#loopSteps;
+    // Anticipation window: a press up to 35% early lands on the coming
+    // step — floor(pos + 0.35) for 'down' AND 'move' so a quick tap-drag
+    // can't write a false back-slide off the 'down'. The release keeps
+    // round(): pos is monotonic inside a gesture, so 'up' never precedes
+    // the 'on' that opened the take.
+    let step = (event.type === 'up' ? Math.round(pos) : Math.floor(pos + 0.35)) % this.#loopSteps;
     if (step < 0) step += this.#loopSteps;
 
     if (event.type === 'down') {
@@ -1718,7 +1767,10 @@ export class PerformanceRecorder {
       }
       this.#onTake?.([...merged.values()]);
     }
-    this.#closedLog.push({ base, events: this.#takeEvents(base) });
+    const takeEvents = this.#takeEvents(base);
+    this.#closedLog.push({ base, events: takeEvents });
+    this.#lastTake = new Set(takeEvents.map((event) => event.voiceId));
+    this.#takeSeq += 1;
     if (!this.#takePre.size) this.#closedLog.length = 0;
   }
 
@@ -2553,6 +2605,148 @@ export class PerformanceRecorder {
     return voiceIds.size;
   }
 
+  /**
+   * Voices a still-open take owns: the finger's base plus its `~`/`@`
+   * descendants, and every open gate hit. A note under a held finger never
+   * shifts — and its undo stash must not resurrect pre-shift positions.
+   */
+  #openVoiceIds() {
+    const open = new Set();
+    for (const hits of this.#openHits.values()) {
+      for (const hit of hits) open.add(hit.voiceId);
+    }
+    const roots = new Set([...this.#line.keys(), ...this.#chordTakes.keys()]);
+    if (roots.size) {
+      for (const voiceId of this.#byVoice.keys()) {
+        if (roots.has(voiceId)) {
+          open.add(voiceId);
+          continue;
+        }
+        for (const base of roots) {
+          if (voiceId.startsWith(`${base}~`) || voiceId.startsWith(`${base}@`)) {
+            open.add(voiceId);
+            break;
+          }
+        }
+      }
+    }
+    return open;
+  }
+
+  /**
+   * Live voices a scope owns. 'last' resolves #lastTake through #byVoice
+   * (undo removes it, redo restores the same ids); 'layer' is every voice
+   * carrying `instrument` — storedInstrument keeps 'sampler' hits out of
+   * the pad layer, the same rule clearInstrument uses.
+   */
+  #scopeVoices(scope, instrument) {
+    const out = new Set();
+    const open = this.#openVoiceIds();
+    if (scope === 'last') {
+      if (!this.#lastTake) return out;
+      for (const voiceId of this.#lastTake) {
+        if (this.#byVoice.has(voiceId) && !open.has(voiceId)) out.add(voiceId);
+      }
+      return out;
+    }
+    const target = storedInstrument(instrument);
+    for (const [voiceId, entry] of this.#byVoice) {
+      if (open.has(voiceId)) continue;
+      if (entry.ons.some((event) => storedInstrument(event.instrument) === target)) out.add(voiceId);
+    }
+    return out;
+  }
+
+  /**
+   * Rewrite the given events' steps (immutably — undo snapshots keep the
+   * old objects) and rebuild every index wholesale in #events order, so a
+   * slide's ons sequence survives a wrap intact. Rebases open takes — their
+   * stash would otherwise resurrect pre-shift positions at commit — and
+   * cuts the moved voices so a mid-play shift leaves no ringing tail.
+   */
+  #applyStepShifts(shifts) {
+    if (!shifts.size) return 0;
+    const movedVoices = new Set();
+    this.#events = this.#events.map((event) => {
+      const delta = shifts.get(event);
+      if (!delta) return event;
+      movedVoices.add(event.voiceId);
+      const step = (((event.step + delta) % this.#loopSteps) + this.#loopSteps) % this.#loopSteps;
+      return { ...event, step };
+    });
+    this.#byKey = new Map(this.#events.map((event) => [`${event.voiceId}:${event.step}:${event.type}`, event]));
+    this.#byVoice.clear();
+    for (const event of this.#events) this.#indexEvent(event);
+    this.#rebuildStepIndex();
+    this.#notesCache = null;
+    this.#rebaseTakeStashes();
+    for (const voiceId of movedVoices) {
+      const id = `loop:${this.#playerId}:${voiceId}`;
+      this.#synth.release(id);
+      this.#synth.releaseMatching(`${id}~`);
+      this.#synth.releaseMatching(`${id}@`);
+      this.#sampler?.release(id);
+      this.#sampler?.releaseMatching(`${id}~`);
+      this.#sampler?.releaseMatching(`${id}@`);
+    }
+    this.#syncTick();
+    return movedVoices.size;
+  }
+
+  /**
+   * Shift every note a scope owns by `delta` sixteenths (mod loopSteps).
+   * 'last' moves the most recent committed take, 'layer' the whole
+   * instrument layer. Returns the moved-voice count — 0 means the scope
+   * was empty and the caller must not log an undoable edit.
+   */
+  nudge(delta, { scope = 'last', instrument } = {}) {
+    const steps = Math.round(Number(delta) || 0);
+    if (!steps) return 0;
+    const voices = this.#scopeVoices(scope, instrument);
+    if (!voices.size) return 0;
+    const shifts = new Map();
+    for (const event of this.#events) {
+      if (voices.has(event.voiceId)) shifts.set(event, steps);
+    }
+    return this.#applyStepShifts(shifts);
+  }
+
+  /**
+   * Soft-quantize the scope's attacks onto eighth notes: every cluster whose
+   * attack sits on an odd sixteenth slides one step forward — the note
+   * keeps its exact length and wrap shape. Chord members share `group`,
+   * slide segments share the take base (`base~n{step}` — the 'n' is part
+   * of the id), lone voices stand alone: a groove never tears mid-voice.
+   */
+  snapEighths({ scope = 'last', instrument } = {}) {
+    const voices = this.#scopeVoices(scope, instrument);
+    if (!voices.size) return 0;
+    const clusters = new Map();
+    for (const voiceId of voices) {
+      const entry = this.#byVoice.get(voiceId);
+      if (!entry?.ons.length) continue;
+      const group = entry.ons.find((event) => event.group)?.group;
+      const key = group ?? voiceId.replace(/~n\d+$/, '');
+      const members = clusters.get(key);
+      if (members) members.push(voiceId);
+      else clusters.set(key, [voiceId]);
+    }
+    const shifts = new Map();
+    for (const [key, members] of clusters) {
+      // Anchor: the base voice's first attack — for a wrap slide the 'on'
+      // before the seam, not the earliest segment by step number.
+      const base = this.#byVoice.get(key);
+      const anchor = base?.ons[0]?.step
+        ?? Math.min(...members.flatMap((id) => (this.#byVoice.get(id)?.ons ?? []).map((event) => event.step)));
+      if (!Number.isFinite(anchor) || anchor % 2 === 0) continue;
+      const memberSet = new Set(members);
+      for (const event of this.#events) {
+        if (memberSet.has(event.voiceId)) shifts.set(event, 1);
+      }
+    }
+    return this.#applyStepShifts(shifts);
+  }
+
   clear() {
     this.#disarmLoop();
     this.#events = [];
@@ -2568,6 +2762,8 @@ export class PerformanceRecorder {
     this.#line.clear();
     this.#openHits.clear();
     this.#dropped = [];
+    this.#lastTake = null;
+    this.#takeSeq = 0;
     this.#synth.releaseMatching(`loop:${this.#playerId}:`);
     this.#sampler?.releaseMatching(`loop:${this.#playerId}:`);
     this.#rebaseTakeStashes();

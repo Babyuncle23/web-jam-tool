@@ -260,6 +260,9 @@ export async function createHostView({ lite } = {}) {
     activeTouches: new Set(),
     audioReady: false,
     audioError: null,
+    /** ‹ Last ▾ › capsule pick — 'last' | 'layer'; the effective scope
+        falls back to whichever side actually has notes. */
+    nudgeScope: 'last',
     booting: false,
     lastRemote: null,
     drumSteps: STEPS,
@@ -487,6 +490,7 @@ export async function createHostView({ lite } = {}) {
     syncHintSeen();
     syncScaleGrid();
     syncPadPaused();
+    syncNudgeCapsule();
   }
 
   /* ---------- Sequencer ---------- */
@@ -527,6 +531,7 @@ export async function createHostView({ lite } = {}) {
     pushCapped(globalPast, entry, 120);
     const future = ownFuture.get(editorId);
     if (future) future.length = 0;
+    return entry;
   }
 
   /** Drop this exact entry wherever the other stack still lists it. */
@@ -2052,7 +2057,11 @@ export async function createHostView({ lite } = {}) {
         loopSteps: state.noteSteps,
         // Every completed take is its own undo step: the callback hands the
         // loop as it was just before that take's first note-on.
-        onTake: (events) => pushEdit(playerId, [{ playerId, events }]),
+        onTake: (events) => {
+          // A fresh take re-arms the ‹ Last ▾ › capsule on 'last'.
+          if (playerId === 'host') state.nudgeScope = 'last';
+          pushEdit(playerId, [{ playerId, events }]);
+        },
       });
       audio.loops.set(playerId, recorder);
     }
@@ -2184,6 +2193,157 @@ export async function createHostView({ lite } = {}) {
     if (!audio || el.loopClear.getAttribute('aria-disabled') === 'true') return;
     if (clearPop?.isOpen) clearPop.close();
     else openHostClearPopover();
+  });
+
+  /* ‹ Last ▾ › — the nudge capsule pinned over the pad's top-right corner.
+     A SIBLING of .pad, never a child: quiet-touch vetoes clicks inside the
+     pad and its overflow:hidden would clip the scope menu anyway. */
+  const NUDGE_MERGE_MS = 1500;
+  const nudgeCap = document.createElement('div');
+  nudgeCap.className = 'pad-nudge';
+  nudgeCap.hidden = true;
+  const nudgePrev = pressable('pad-nudge__btn pad-nudge__prev');
+  nudgePrev.setAttribute('aria-label', 'Shift earlier — nudge the take back one 1/16');
+  nudgePrev.append(chipIcon('prev'));
+  const nudgeMenuBtn = pressable('pad-nudge__btn pad-nudge__menu');
+  nudgeMenuBtn.setAttribute('aria-haspopup', 'menu');
+  nudgeMenuBtn.setAttribute('aria-expanded', 'false');
+  const nudgeText = document.createElement('span');
+  nudgeText.className = 'pad-nudge__text';
+  nudgeText.textContent = 'Last';
+  const nudgeCaret = document.createElement('span');
+  nudgeCaret.className = 'pad-nudge__caret';
+  nudgeCaret.textContent = '▾';
+  nudgeCaret.setAttribute('aria-hidden', 'true');
+  nudgeMenuBtn.append(nudgeText, nudgeCaret);
+  const nudgeNext = pressable('pad-nudge__btn pad-nudge__next');
+  nudgeNext.setAttribute('aria-label', 'Shift later — nudge the take forward one 1/16');
+  nudgeNext.append(chipIcon('next'));
+  nudgeCap.append(nudgePrev, nudgeMenuBtn, nudgeNext);
+  el.pad.insertAdjacentElement('afterend', nudgeCap);
+  let nudgePop = null;
+
+  /**
+   * The capsule's effective scope. The stored pick is only a preference —
+   * when it points at nothing the live notes decide: an armed last take
+   * wins, else the current instrument layer, else the capsule hides.
+   */
+  function nudgeScopeState() {
+    const recorder = recorderFor('host');
+    const last = Boolean(recorder?.hasLastTake);
+    const instrument = normalizeInstrument(state.instrument);
+    const layer = Boolean(recorder?.hasNotesFor(instrument));
+    if (state.nudgeScope === 'layer' && layer) return { scope: 'layer', instrument, last, layer };
+    if (last) return { scope: 'last', instrument, last, layer };
+    if (layer) return { scope: 'layer', instrument, last, layer };
+    return null;
+  }
+
+  function syncNudgeCapsule() {
+    const st = state.audioReady && state.padMode === 'notes' ? nudgeScopeState() : null;
+    nudgeCap.hidden = !st;
+    el.pad.classList.toggle('has-nudge', Boolean(st));
+    if (!st) {
+      nudgePop?.close();
+      return;
+    }
+    const instLabel = clearTargetLabel(st.instrument);
+    nudgeText.textContent = st.scope === 'last' ? 'Last' : instLabel;
+    nudgeMenuBtn.setAttribute(
+      'aria-label',
+      st.scope === 'last' ? 'Nudge scope — last take' : `Nudge scope — whole ${instLabel} layer`,
+    );
+  }
+
+  /**
+   * One ‹ › tap = one sixteenth for the whole scope. The pre-state snapshot
+   * is taken BEFORE the shift but committed only when something moved —
+   * and taps inside the merge window on the same (player, scope,
+   * instrument) fold into the first tap's undo entry instead of stacking.
+   */
+  function applyNudge(peerId, scope, instrument, delta) {
+    const recorder = recorderFor(peerId);
+    const direction = Math.sign(Number(delta));
+    if (!recorder || !direction) return;
+    const inst = instrument === SAMPLER_INSTRUMENT ? SAMPLER_INSTRUMENT : namedInstrument(instrument);
+    if (scope !== 'last' && !(scope === 'layer' && inst)) return;
+    const snapshot = snapshotOf([peerId]);
+    if (!recorder.nudge(direction, { scope, instrument: inst })) return;
+    const key = `nudge|${peerId}|${scope}|${inst}`;
+    const now = performance.now();
+    const top = ownPast.get(peerId)?.at(-1);
+    if (top && top.mergeKey === key && now < top.mergeUntil) {
+      top.mergeUntil = now + NUDGE_MERGE_MS;
+    } else {
+      const entry = pushEdit(peerId, snapshot);
+      entry.mergeKey = key;
+      entry.mergeUntil = now + NUDGE_MERGE_MS;
+    }
+    markLoopDirty(peerId);
+    refreshLoops();
+    flushLoopPush();
+    log(`nudged ${scope === 'last' ? 'last take' : `${clearTargetLabel(inst)} layer`} ${direction < 0 ? '−1' : '+1'}/16`, 'loop');
+  }
+
+  /** Snap is its own undo step — and no entry at all when nothing moved. */
+  function applySnapEighths(peerId, scope, instrument) {
+    const recorder = recorderFor(peerId);
+    if (!recorder) return;
+    const inst = instrument === SAMPLER_INSTRUMENT ? SAMPLER_INSTRUMENT : namedInstrument(instrument);
+    if (scope !== 'last' && !(scope === 'layer' && inst)) return;
+    const snapshot = snapshotOf([peerId]);
+    if (!recorder.snapEighths({ scope, instrument: inst })) return;
+    pushEdit(peerId, snapshot);
+    markLoopDirty(peerId);
+    refreshLoops();
+    flushLoopPush();
+    log(`snapped ${scope === 'last' ? 'last take' : `${clearTargetLabel(inst)} layer`} to 1/8`, 'loop');
+  }
+
+  function openNudgeMenu() {
+    const st = nudgeScopeState();
+    if (!st) return;
+    const instLabel = clearTargetLabel(st.instrument);
+    const pick = (scope) => () => {
+      state.nudgeScope = scope;
+      syncNudgeCapsule();
+    };
+    const rows = [
+      {
+        id: 'last',
+        label: 'Last take',
+        badge: st.scope === 'last' ? '✓' : '',
+        disabled: !st.last,
+        action: pick('last'),
+      },
+      {
+        id: 'layer',
+        label: `Whole ${instLabel} layer`,
+        badge: st.scope === 'layer' ? '✓' : '',
+        disabled: !st.layer,
+        action: pick('layer'),
+      },
+      {
+        id: 'snap',
+        label: 'Snap to 1/8',
+        summary: st.scope === 'last' ? 'Last take onto eighth notes' : `${instLabel} layer onto eighth notes`,
+        action: () => applySnapEighths('host', st.scope, st.instrument),
+      },
+    ];
+    nudgePop = openClearPopover(nudgeMenuBtn, { mount: el.hostScreen, rows });
+  }
+
+  nudgePrev.addEventListener('click', () => {
+    const st = nudgeScopeState();
+    if (st) applyNudge('host', st.scope, st.instrument, -1);
+  });
+  nudgeNext.addEventListener('click', () => {
+    const st = nudgeScopeState();
+    if (st) applyNudge('host', st.scope, st.instrument, +1);
+  });
+  nudgeMenuBtn.addEventListener('click', () => {
+    if (nudgePop?.isOpen) nudgePop.close();
+    else openNudgeMenu();
   });
 
   el.loopUndo.addEventListener('click', () => {
@@ -2646,6 +2806,8 @@ export async function createHostView({ lite } = {}) {
         canUndo: Boolean(ownPast.get(playerId)?.length),
         canRedo: Boolean(ownFuture.get(playerId)?.length),
         recording: Boolean(recorder?.isRecording),
+        hasLastTake: Boolean(recorder?.hasLastTake),
+        takeSeq: recorder?.takeSeq ?? 0,
       };
     }
     const addedFor = pendingAdded.size ? Object.fromEntries(pendingAdded) : undefined;
@@ -2735,6 +2897,7 @@ export async function createHostView({ lite } = {}) {
     if (state.padMode === 'sampler') samplerUi.refreshErase();
     syncHostHistory();
     syncClearEnabled();
+    syncNudgeCapsule();
     queueLoopPush();
   }
 
@@ -2950,6 +3113,7 @@ export async function createHostView({ lite } = {}) {
     setControlEnabled(el.autoBass, true);
     el.audioStatus.textContent = 'audio: on';
     el.audioStatus.dataset.state = 'online';
+    syncNudgeCapsule();
   }
 
   function finishSplash() {
@@ -3537,6 +3701,12 @@ export async function createHostView({ lite } = {}) {
         refreshLoops();
       }
     }
+    if (data.nudge) {
+      applyNudge(data.peerId, data.nudge.scope, data.nudge.instrument, data.nudge.delta);
+    }
+    if (data.snapEighths) {
+      applySnapEighths(data.peerId, data.snapEighths.scope, data.snapEighths.instrument);
+    }
     if (Array.isArray(data.moveGroup) && data.moveGroup.length && audio) {
       moveSharedGroup(data.peerId, data.moveGroup);
     }
@@ -4107,6 +4277,7 @@ export async function createHostView({ lite } = {}) {
       clearTimeout(rollPaintTimer);
       // An open popover would outlive the screen it is anchored to.
       clearPop?.close();
+      nudgePop?.close();
       // Same for a length-button hold armed but not yet fired.
       cancelBarsHold();
       for (const cancel of cancelLengthHolds) cancel();
