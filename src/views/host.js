@@ -1942,8 +1942,15 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
 
   el.instruments.addEventListener('click', (event) => {
     const chip = event.target.closest('[data-instrument]');
-    if (!chip) return;
-    pickInstrument(chip.dataset.instrument);
+    if (chip) {
+      pickInstrument(chip.dataset.instrument);
+      return;
+    }
+    // The whole card is a pick target — taps in the padding between the chip
+    // and S / M / More / Auto used to land on nothing.
+    const card = event.target.closest('.inst-card');
+    if (!card || event.target.closest('[data-mix], [data-fx-open], #btn-auto-bass, .btn')) return;
+    pickInstrument(card.dataset.card);
   });
 
   /**
@@ -2322,7 +2329,10 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   }
 
   el.loop.addEventListener('click', () => {
-    if (!audio) return;
+    if (!audio) {
+      showLiteToast('start sound first');
+      return;
+    }
     setHostRecording(!recorderFor('host').isRecording);
   });
 
@@ -3966,11 +3976,22 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     } else showExportError('');
   });
 
-  el.jamLoadFile?.addEventListener('click', () => el.jamFileInput?.click());
+  /* "Load file" is a <label for> — the tap is a native trusted click that
+     opens the picker without JS (iOS WebKit refuses programmatic input
+     clicks from synthesized events). Keyboard still needs the manual hop. */
+  el.jamLoadFile?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    el.jamFileInput?.click();
+  });
   el.jamFileInput?.addEventListener('change', async () => {
-    const file = el.jamFileInput.files?.[0];
-    el.jamFileInput.value = '';
-    if (file) loadJamFile(file);
+    try {
+      const file = el.jamFileInput.files?.[0];
+      if (file) loadJamFile(file);
+    } finally {
+      // Keep the same file re-loadable: resetting value re-arms 'change'.
+      el.jamFileInput.value = '';
+    }
   });
 
   async function loadJamFile(file) {

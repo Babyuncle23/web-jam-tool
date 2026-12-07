@@ -147,7 +147,7 @@ function softenButtons(root) {
 
 function quietTarget(node) {
   const el =
-    node?.closest?.('.pad, .btn, .chip, .mix-flag, .roll__note, .roll__key, input[type="range"], [role="button"], [role="menuitem"]') ||
+    node?.closest?.('.pad, .btn, .chip, .mix-flag, .inst-card, .roll__note, .roll__key, input[type="range"], [role="button"], [role="menuitem"]') ||
     null;
   // .step is left out: drum cells write on their own pointer path, and the
   // touchstart veto would block pan-y scrolling of the sheet over the grid.
@@ -166,6 +166,10 @@ function inJamScreen(node) {
 
 function wantsClick(el) {
   if (!el || !el.isConnected) return false;
+  // <label for> opens its control only through a trusted native click —
+  // intercepting the tap and synthesizing an untrusted .click() loses the
+  // gesture on iOS WebKit, so labels always take the native path.
+  if (el.tagName === 'LABEL' && el.htmlFor) return false;
   if (el.getAttribute('aria-disabled') === 'true' || el.disabled) return false;
   if (el.closest('.pad')) return false;
   if (el.matches('.roll__note, .roll__key, input')) return false;
@@ -272,6 +276,16 @@ function armRangeTouch(input, touch) {
   writeRange(input, touch.clientX);
 }
 
+/** Nearest vertically scrollable ancestor — its travel tells a real scroll
+    from a wobbly tap. */
+function scrollHost(el) {
+  for (let node = el?.parentElement; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (/(auto|scroll|overlay)/.test(style.overflowY) && node.scrollHeight > node.clientHeight + 1) return node;
+  }
+  return null;
+}
+
 function rangeInJam(node) {
   const input = node?.closest?.('input[type="range"]');
   if (!input?.closest('#host-screen, #controller-screen')) return null;
@@ -293,6 +307,9 @@ export function installQuietTouch(...roots) {
   document.addEventListener(
     'touchstart',
     (event) => {
+      // A new physical gesture is never the trailing click of the last one —
+      // arm a fresh suppression slot so it can't eat this tap's real click.
+      suppressClick = null;
       let quiet = false;
       for (const touch of event.changedTouches) {
         if (!inJamScreen(touch.target)) continue;
@@ -308,7 +325,17 @@ export function installQuietTouch(...roots) {
         const el = quietTarget(touch.target);
         if (!el) continue;
         if (keepsVeto(el)) quiet = true;
-        pending.set(touch.identifier, { el, x: touch.clientX, y: touch.clientY });
+        const scroller = scrollHost(el);
+        pending.set(touch.identifier, {
+          el,
+          x: touch.clientX,
+          y: touch.clientY,
+          scrollX: window.scrollX,
+          scrollY: window.scrollY,
+          scroller,
+          ancTop: scroller?.scrollTop ?? 0,
+          ancLeft: scroller?.scrollLeft ?? 0,
+        });
       }
       if (quiet && event.cancelable) event.preventDefault();
     },
@@ -322,7 +349,20 @@ export function installQuietTouch(...roots) {
         const armed = pending.get(touch.identifier);
         pending.delete(touch.identifier);
         if (!armed) continue;
-        if (Math.hypot(touch.clientX - armed.x, touch.clientY - armed.y) > 12) continue;
+        // Finger wobble up to 20px is still a tap; any real scroll travel
+        // (window or the nearest scroller) means the gesture was a scroll —
+        // and either way the stale suppress slot must not linger to eat a
+        // legitimate follow-up click.
+        const scrolled =
+          Math.abs(window.scrollY - armed.scrollY) > 4 ||
+          Math.abs(window.scrollX - armed.scrollX) > 4 ||
+          (armed.scroller != null &&
+            (Math.abs(armed.scroller.scrollTop - armed.ancTop) > 4 ||
+              Math.abs(armed.scroller.scrollLeft - armed.ancLeft) > 4));
+        if (scrolled || Math.hypot(touch.clientX - armed.x, touch.clientY - armed.y) > 20) {
+          suppressClick = null;
+          continue;
+        }
         if (!wantsClick(armed.el)) continue;
         // Cancel the trailing native click right here: when this tap closed a
         // sheet, the browser would otherwise re-hit-test what sits under the
@@ -350,11 +390,14 @@ export function installQuietTouch(...roots) {
     'click',
     (event) => {
       if (!event.isTrusted || !suppressClick) return;
-      if (performance.now() - suppressAt > 700) return;
+      if (performance.now() - suppressAt > 450) return;
       const hit = event.target?.closest?.('[role="button"], [role="menuitem"], .chip, .step, .mix-flag');
       if (hit && (hit === suppressClick || suppressClick.contains(event.target))) {
+        // One trailing click, one eat — a longer-lived slot can't tell a
+        // leftover from a genuine next tap on the same control.
         event.stopPropagation();
         event.preventDefault();
+        suppressClick = null;
       }
     },
     true,

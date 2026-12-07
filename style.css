@@ -367,6 +367,13 @@ body[data-view='controller'] {
   pointer-events: none;
 }
 
+/* Rec keeps taking taps while disabled — its handler answers with the
+   "start sound first" / "waiting for host audio" hint instead of dead air. */
+#btn-loop[aria-disabled='true'],
+#controller-loop[aria-disabled='true'] {
+  pointer-events: auto;
+}
+
 .pad,
 .pad__canvas,
 .roll__note,
@@ -3398,6 +3405,19 @@ input[type='range'] {
   border-radius: 16px;
   background: var(--bg-elevated);
   touch-action: pan-x pan-y;
+  cursor: pointer;
+}
+
+/* A focusable-but-invisible file input — `hidden`/`display:none` file
+   inputs can't be opened on iOS; this keeps label activation working. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  opacity: 0;
+  pointer-events: none;
 }
 
 .inst-card[data-card='pad'] { --inst: #2f8f55; }

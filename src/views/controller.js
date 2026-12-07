@@ -1992,6 +1992,14 @@ export async function createControllerView({ code, name } = {}) {
     syncChrome();
   }
 
+  /* The whole card is a pick target — taps in the padding between the chip
+     and More used to land on nothing. */
+  el.instruments.addEventListener('click', (event) => {
+    const card = event.target.closest('.inst-card');
+    if (!card || event.target.closest('.chip, [data-mix], [data-fx-open], [data-more], .btn')) return;
+    pickGuestInstrument(card.dataset.card);
+  });
+
   /** Same instrument switch as the main chips, plus the open roll follows. */
   function pickGuestInstrument(instrument) {
     // A switch never interrupts an open take: recording keeps rolling, held
@@ -2117,7 +2125,10 @@ export async function createControllerView({ code, name } = {}) {
   });
 
   el.loop.addEventListener('click', () => {
-    if (!state.audioReady) return;
+    if (!state.audioReady) {
+      cueToast('Waiting for host audio…');
+      return;
+    }
     if (state.cue.on) {
       cueToast('Switch to Live to record');
       return;
