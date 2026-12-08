@@ -122,8 +122,8 @@ try {
 
   for (const [w, h, wantScroll] of [
     [1366, 800, 800],
-    [390, 844, 1334],
-    [320, 568, 1237],
+    [390, 844, 1309],
+    [320, 568, 1200],
   ]) {
     await host.setViewport({ width: w, height: h });
     await sleep(350);
@@ -381,7 +381,7 @@ try {
   await sleep(400);
 
   for (const [w, h, wantScroll] of [
-    [390, 844, 1181],
+    [390, 844, 1317],
     [320, 568, null],
   ]) {
     await guest.setViewport({ width: w, height: h });

@@ -144,6 +144,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     joinUrl: document.getElementById('host-join-url'),
     qr: document.getElementById('host-qr'),
     qrCard: document.querySelector('#host-screen .qr-card'),
+    qrTap: document.querySelector('#host-screen .qr-card__tap'),
     shareSheet: document.getElementById('host-share-sheet'),
     shareQr: document.getElementById('host-qr-big'),
     codeBig: document.getElementById('host-code-big'),
@@ -180,7 +181,6 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     secInstValue: document.getElementById('sec-inst-value'),
     secDrumValue: document.getElementById('sec-drums-value'),
     secInstruments: document.getElementById('sec-instruments'),
-    instMiniName: document.querySelector('#sec-instruments [data-inst-name]'),
     splash: document.getElementById('audio-splash'),
     splashTitle: document.getElementById('splash-title'),
     splashDetail: document.getElementById('splash-detail'),
@@ -253,6 +253,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     masterSliders: document.getElementById('host-master-sliders'),
     masterClose: document.getElementById('host-master-close'),
     instruments: document.getElementById('instrument-row'),
+    instCards: document.getElementById('instrument-cards'),
     autoBass: document.getElementById('btn-auto-bass'),
     hint: document.getElementById('host-pad-hint'),
     padMode: document.getElementById('host-pad-mode'),
@@ -268,6 +269,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     tempoTap: document.getElementById('host-tempo-tap'),
     tempoPresets: document.getElementById('host-tempo-sheet')?.querySelector('.tempo-sheet__presets'),
     tempoClose: document.getElementById('host-tempo-close'),
+    keyOpen: document.getElementById('btn-key'),
+    keySheet: document.getElementById('host-key-sheet'),
+    keyClose: document.getElementById('host-key-close'),
   };
 
   const state = {
@@ -385,14 +389,6 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     if (el.secDrumValue) el.secDrumValue.textContent = DRUM_PRESETS[state.drumPreset]?.label ?? 'Custom';
   }
 
-  /** The collapsed instrument section is a one-item carousel. */
-  function paintInstrumentMini() {
-    if (!el.instMiniName) return;
-    const spec = INSTRUMENTS.find((item) => item.id === state.instrument);
-    el.instMiniName.style.setProperty('--chip', INSTRUMENT_COLORS[state.instrument] || '#e2b43a');
-    paintIconButton(el.instMiniName, state.instrument, spec?.label || state.instrument);
-  }
-
   const padFingers = new Map();
 
   function sameInstrument(instrument) {
@@ -475,7 +471,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
 
   /** The pad's canvas is pointless under a fullscreen sheet or the SMP grid. */
   function padCovered() {
-    return state.padMode === 'sampler' || !el.notesSheet.hidden || !el.drumsSheet.hidden;
+    return state.padMode === 'sampler' || !el.notesSheet.hidden || !el.drumsSheet.hidden || !el.keySheet.hidden;
   }
 
   function syncPadPaused() {
@@ -1193,6 +1189,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       button.classList.toggle('is-on', Boolean(on));
       button.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+    // The chip strip carries the same state as tiny badges on every instrument.
+    el.instruments?.querySelectorAll('[data-instrument]').forEach((chip) => paintChipFlags(chip, chip.dataset.instrument));
   }
 
   /** The master slider under a finger (element), so remote echoes don't fight it. */
@@ -1445,8 +1443,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     setLiteMode(!dynLite);
   });
 
-  el.qrCard?.addEventListener('click', (event) => {
-    if (event.target.closest('#host-lite-pill')) return;
+  // Only the stamp + room code block opens the share sheet — the status pills
+  // next to it are display-only and can never fire the invite popup.
+  el.qrTap?.addEventListener('click', () => {
     el.shareSheet.hidden = false;
   });
   el.shareClose?.addEventListener('click', () => {
@@ -1948,6 +1947,11 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     row?.querySelectorAll(`[data-${attr}]`).forEach((chip) => chip.classList.toggle(className, chip.dataset[attr] === value));
   }
 
+  function paintChipFlags(chip, id) {
+    chip.querySelector('.inst-flag--s')?.classList.toggle('is-on', Boolean(state.solo[id]));
+    chip.querySelector('.inst-flag--m')?.classList.toggle('is-on', Boolean(state.mute[id]));
+  }
+
   function paintInstruments(row, selected) {
     row?.querySelectorAll('[data-instrument]').forEach((chip) => {
       const id = chip.dataset.instrument;
@@ -1955,8 +1959,21 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       chip.classList.add('has-swatch');
       chip.classList.toggle('is-on', id === selected);
       chip.style.setProperty('--chip', INSTRUMENT_COLORS[id] || '#e2b43a');
-      chip.closest('.inst-card')?.classList.toggle('is-on', id === selected);
       paintIconButton(chip, id, spec?.label || id);
+      // paintIconButton wipes children — the non-interactive S/M badges go back
+      // on top so solo/mute state reads on every chip, selected or not.
+      const flags = document.createElement('span');
+      flags.className = 'inst-chip__flags';
+      flags.setAttribute('aria-hidden', 'true');
+      flags.innerHTML = '<i class="inst-flag inst-flag--s">S</i><i class="inst-flag inst-flag--m">M</i>';
+      chip.append(flags);
+      paintChipFlags(chip, id);
+    });
+    // Exactly one card shows at a time — the one whose instrument is picked.
+    el.instCards?.querySelectorAll('.inst-card').forEach((card) => {
+      const on = card.dataset.card === selected;
+      card.classList.toggle('is-on', on);
+      card.querySelector('[data-instrument]')?.classList.toggle('is-on', on);
     });
   }
 
@@ -2022,7 +2039,6 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     setSelectMode(false);
     clearPop?.close();
     paintInstruments(el.instruments, state.instrument);
-    paintInstrumentMini();
     paintSecValues();
     if (!el.fxSheet.hidden) renderFxSliders();
     syncModeChrome();
@@ -2388,6 +2404,29 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       tapPulse();
     });
   }
+
+  /* The Key & Scale sheet hosts the chips that used to live in #sec-harmony —
+     same live controls, reached from the [ C Maj ] segment on the ctrl-bar. */
+  function openKeySheet() {
+    if (!el.keySheet) return;
+    el.keySheet.hidden = false;
+    syncPadPaused();
+  }
+
+  function closeKeySheet() {
+    if (!el.keySheet || el.keySheet.hidden) return;
+    el.keySheet.hidden = true;
+    syncPadPaused();
+  }
+
+  el.keyOpen?.addEventListener('click', openKeySheet);
+  el.keyClose?.addEventListener('click', closeKeySheet);
+  el.keySheet?.addEventListener('click', (event) => {
+    if (event.target === el.keySheet) closeKeySheet();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeKeySheet();
+  });
 
   function ensureTransport() {
     if (!audio || audio.engine.transportRunning) return;
@@ -4084,7 +4123,6 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     el.rootChips.querySelectorAll('.chip').forEach((chip) => chip.classList.toggle('is-picked', chip.dataset.root === state.root));
     selectInRow(el.hostScreen.querySelector('#harmony-row'), 'scale', state.scale, 'is-picked');
     paintSecValues();
-    paintInstrumentMini();
     syncModeChrome();
     for (const spec of SAMPLE_BANK) samplerUi.updateParam(spec.id);
     if (!el.notesSheet.hidden) paintHostRoll();
@@ -5320,6 +5358,11 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     if (el.sampleEdit) paintIconButton(el.sampleEdit, 'edit', 'Tune');
     paintIconButton(el.notesClose, 'done', 'Done');
     paintIconButton(el.fxSheetClose, 'done', 'Done');
+    paintIconButton(el.exportOpen, 'floppy', 'Save & Load');
+    el.exportOpen?.setAttribute('aria-label', 'Save & Load');
+    paintIconButton(el.saveOpen, 'floppy', 'Save & Load');
+    el.saveOpen?.setAttribute('aria-label', 'Save & Load');
+    el.topbar?.querySelector('[data-action="back"]')?.replaceChildren(chipIcon('xmark'));
     document.querySelectorAll('#host-screen [data-inst-cycle]').forEach((arrow) => {
       arrow.replaceChildren(chipIcon(Number(arrow.dataset.instCycle) < 0 ? 'prev' : 'next'));
     });
@@ -5340,14 +5383,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   paintLitePill();
   el.hostScreen.classList.toggle('is-lite', effLite());
   paintInstruments(el.instruments, state.instrument);
-  paintInstrumentMini();
   paintSecValues();
-  // Touch phones start the instruments section on the carousel — the card
-  // grid costs too much pad space.
-  if (matchMedia('(pointer: coarse), (max-width: 700px)').matches) {
-    el.secInstruments?.classList.remove('is-open');
-    el.secInstruments?.querySelector('.tool-sec__head')?.setAttribute('aria-expanded', 'false');
-  }
   paintMixFlags();
   syncModeChrome();
   setPeers();

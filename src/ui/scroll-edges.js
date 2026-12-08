@@ -31,7 +31,7 @@ export function markPageEdges() {
     const maxY = root.scrollHeight - window.innerHeight;
     const pageScrolls = getComputedStyle(document.body).overflowY !== 'hidden';
     document.body.classList.toggle('page-edge-top', pageScrolls && window.scrollY > 2);
-    document.body.classList.toggle('page-edge-bottom', pageScrolls && maxY - window.scrollY > 2);
+    document.body.classList.toggle('page-edge-bottom', pageScrolls && maxY - window.scrollY > 8);
   };
   if (!document.body.dataset.pageEdges) {
     document.body.dataset.pageEdges = '1';

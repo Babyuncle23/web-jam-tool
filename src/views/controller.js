@@ -5,7 +5,7 @@
  */
 
 import { TouchPad, TouchPadRenderer } from '../ui/touch-pad.js';
-import { INSTRUMENT_COLORS, INSTRUMENT_IDS, INSTRUMENTS, LOOP_STEPS, NOTE_NAMES, SCALE_LABELS, SCALES, SAMPLER_INSTRUMENT, defaultOctaves, extensionFromY, instrumentHomeMidi, midiInScale, midiToFrequency, normalizeInstrument, padNoteMarks, padScaleColumns, pitchChoice, resolveGesture, storedInstrument } from '../audio/synth.js';
+import { INSTRUMENT_COLORS, INSTRUMENT_IDS, INSTRUMENTS, LOOP_STEPS, NOTE_NAMES, SCALE_LABELS, SCALES, SAMPLER_INSTRUMENT, barCountLabel, defaultOctaves, extensionFromY, instrumentHomeMidi, midiInScale, midiToFrequency, normalizeInstrument, padNoteMarks, padScaleColumns, pitchChoice, resolveGesture, storedInstrument } from '../audio/synth.js';
 import { SAMPLE_BANK, clampSampleVolume, defaultSampleParams, sampleMode } from '../audio/sampler.js';
 import { createCueClock, createCueSynth, noteSpanSteps } from '../audio/cue-synth.js';
 import { FX_COLORS, FX_FULL_LABELS, FX_PAD_DIVISIONS, FX_DUB_DIVISIONS, FX_MODES, clampFx, defaultFxState, defaultLevels, instrumentFxSpecs, masterCutoffHz, masterHipassHz, REPEAT_ORDER } from '../audio/effects.js';
@@ -45,10 +45,13 @@ export async function createControllerView({ code, name } = {}) {
     loopRedo: document.getElementById('controller-loop-redo'),
     transport: document.getElementById('controller-transport'),
     instruments: document.getElementById('controller-instruments'),
+    instCards: document.getElementById('controller-cards'),
+    ctrlBar: document.getElementById('controller-ctrl-bar'),
+    bars: document.getElementById('controller-bars'),
+    foot: document.querySelector('#controller-screen .controller-foot'),
     secInstruments: document.getElementById('sec-guest-instruments'),
     secInstValue: document.getElementById('sec-guest-inst-value'),
     secDrumValue: document.getElementById('sec-guest-drums-value'),
-    instMiniName: document.querySelector('#sec-guest-instruments [data-inst-name]'),
     notes: document.getElementById('controller-notes'),
     notesSheet: document.getElementById('controller-notes-sheet'),
     noteTape: document.getElementById('controller-note-tape'),
@@ -230,11 +233,15 @@ export async function createControllerView({ code, name } = {}) {
       chip.classList.add('has-swatch');
       chip.classList.toggle('is-on', id === state.instrument);
       chip.style.setProperty('--chip', INSTRUMENT_COLORS[id] || '#e2b43a');
-      chip.closest('.inst-card')?.classList.toggle('is-on', id === state.instrument);
       const spec = INSTRUMENTS.find((item) => item.id === id);
       paintIconButton(chip, id, spec?.label || id);
     });
-    paintInstrumentMini();
+    // Exactly one card shows at a time — the picked instrument's.
+    el.instCards?.querySelectorAll('.inst-card').forEach((card) => {
+      const on = card.dataset.card === state.instrument;
+      card.classList.toggle('is-on', on);
+      card.querySelector('[data-instrument]')?.classList.toggle('is-on', on);
+    });
     paintSecValues();
     const bass = state.instrument === 'bass';
     const chords = !fxMode && !samplerMode && state.mode === 'chords' && !bass;
@@ -320,12 +327,9 @@ export async function createControllerView({ code, name } = {}) {
     if (el.secDrumValue) el.secDrumValue.textContent = DRUM_PRESETS[state.drums.preset]?.label ?? 'Custom';
   }
 
-  /** The collapsed instrument section is a one-item carousel. */
-  function paintInstrumentMini() {
-    if (!el.instMiniName) return;
-    const spec = INSTRUMENTS.find((item) => item.id === state.instrument);
-    el.instMiniName.style.setProperty('--chip', INSTRUMENT_COLORS[state.instrument] || '#e2b43a');
-    paintIconButton(el.instMiniName, state.instrument, spec?.label || state.instrument);
+  /** The ctrl-bar's first segment is the read-only loop length echo. */
+  function paintGuestBars() {
+    if (el.bars) el.bars.textContent = barCountLabel(state.noteSteps);
   }
 
   function unlock() {
@@ -1701,6 +1705,7 @@ export async function createControllerView({ code, name } = {}) {
     if (typeof payload?.transport === 'boolean') syncGuestTransport(payload.transport);
     if (Number.isFinite(Number(payload?.loopBars))) {
       state.noteSteps = Number(payload.loopBars);
+      paintGuestBars();
       if (guestStep != null) {
         strip?.tick({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps) });
         tickFxPlayhead({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps) });
@@ -1710,6 +1715,7 @@ export async function createControllerView({ code, name } = {}) {
       const pack = payload.loopNotes;
       if (Number.isFinite(Number(pack.noteSteps))) {
         state.noteSteps = Number(pack.noteSteps);
+        paintGuestBars();
         if (guestStep != null) {
           strip?.tick({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps) });
           tickFxPlayhead({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps) });
@@ -2650,11 +2656,11 @@ export async function createControllerView({ code, name } = {}) {
 
   updateKey();
   syncChrome();
-  for (const card of [...el.instruments.querySelectorAll('.inst-card')]) {
+  for (const card of [...el.instCards.querySelectorAll('.inst-card')]) {
     if (!INSTRUMENTS.some((item) => item.id === card.dataset.card)) card.remove();
   }
   for (const instrument of INSTRUMENTS) {
-    if (el.instruments.querySelector(`[data-card="${instrument.id}"]`)) continue;
+    if (el.instCards.querySelector(`[data-card="${instrument.id}"]`)) continue;
     const card = document.createElement('div');
     card.className = 'inst-card';
     card.dataset.card = instrument.id;
@@ -2665,7 +2671,7 @@ export async function createControllerView({ code, name } = {}) {
     more.dataset.more = instrument.id;
     paintIconButton(more, 'detail', 'More');
     card.append(pick, more);
-    el.instruments.append(card);
+    el.instCards.append(card);
   }
   el.playBar?.querySelectorAll('[data-mode]').forEach((chip) => {
     paintIconButton(chip, chip.dataset.mode === 'chords' ? 'chords' : 'notes', chip.dataset.mode === 'chords' ? 'Chords' : 'Notes');
@@ -2692,14 +2698,8 @@ export async function createControllerView({ code, name } = {}) {
     paintIconButton(button, 'detail', 'More');
   });
   el.screen.classList.toggle('is-lite', state.lite);
-  paintInstrumentMini();
   paintSecValues();
-  // Touch phones start the instruments section on the carousel — the card
-  // grid costs too much pad space.
-  if (matchMedia('(pointer: coarse), (max-width: 700px)').matches) {
-    el.secInstruments?.classList.remove('is-open');
-    el.secInstruments?.querySelector('.tool-sec__head')?.setAttribute('aria-expanded', 'false');
-  }
+  paintGuestBars();
   renderGuestDrumPresets();
   paintGuestDrumEditRows();
   paintGuestBpm();
@@ -2711,9 +2711,10 @@ export async function createControllerView({ code, name } = {}) {
      the mode chips and Rec. Rotating back restores the buttons. */
   const landscapeMq = matchMedia('(orientation: landscape) and (max-height: 560px) and (pointer: coarse)');
   const backButton = el.screen.querySelector('.controller-bar [data-action="back"]');
+  backButton?.replaceChildren(chipIcon('xmark'));
   const helpButton = el.screen.querySelector('.controller-bar [data-action="help"]');
   const padModeChips = el.padMode?.querySelector('.pad-mode__chips');
-  const chromeHomes = [el.transport, backButton, helpButton, el.cueSeg]
+  const chromeHomes = [el.transport, backButton, helpButton, el.cueSeg, el.ctrlBar]
     .filter(Boolean)
     .map((node) => ({ node, parent: node.parentNode, next: node.nextSibling }));
 
@@ -2727,6 +2728,9 @@ export async function createControllerView({ code, name } = {}) {
       // The play-bar overflows on short screens — the cue toggle parks with
       // the pad-mode chips instead, shrinking to a bare 🎧 button there.
       if (el.cueSeg && padModeChips) padModeChips.appendChild(el.cueSeg);
+      // The ctrl-bar rides into the rail so bars/BPM/key stay visible with
+      // the hidden controller-bar.
+      if (el.ctrlBar && el.foot) el.foot.insertBefore(el.ctrlBar, el.foot.firstChild);
     } else {
       for (const { node, parent, next } of chromeHomes) parent.insertBefore(node, next);
     }

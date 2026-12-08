@@ -54,23 +54,21 @@ for (const view of GEO_VIEWS) {
   await geo.setViewport(view);
   await sleep(150);
   const m = await geo.evaluate(() => {
-    const pill = document.querySelector('.tempo-panel .tempo-pill');
-    if (!pill) return { missing: true };
-    const rect = pill.getBoundingClientRect();
-    const steps = [...pill.querySelectorAll('.tempo-pill__step')].map((b) => b.getBoundingClientRect());
-    const value = pill.querySelector('.tempo-pill__value').getBoundingClientRect();
-    const panel = pill.closest('.tempo-panel').getBoundingClientRect();
+    const bar = document.querySelector('#host-screen .ctrl-bar');
+    if (!bar) return { missing: true };
+    const rect = bar.getBoundingClientRect();
+    const segs = [...bar.querySelectorAll('.ctrl-bar__seg')].map((b) => b.getBoundingClientRect());
+    const value = bar.querySelector('[data-tempo-open]').getBoundingClientRect();
     return {
-      overflow: pill.scrollWidth - pill.clientWidth,
+      overflow: bar.scrollWidth - bar.clientWidth,
       w: Math.round(rect.width),
-      panelW: Math.round(panel.width),
-      stepOk: steps.every((r) => r.width >= 44 && r.height >= 44),
+      stepOk: segs.every((r) => r.height >= 44),
       valueOk: value.height >= 44,
-      text: pill.querySelector('.tempo-pill__value').textContent.trim(),
+      text: bar.querySelector('[data-tempo-open]').textContent.trim(),
     };
   });
   console.log(`  ${view.name}:`, JSON.stringify(m));
-  check(!m.missing, `${view.name}: pill present`);
+  check(!m.missing, `${view.name}: ctrl-bar present`);
   check(m.overflow <= 0, `${view.name}: no horizontal clip (scrollWidth <= clientWidth)`);
   check(m.stepOk && m.valueOk, `${view.name}: all three targets >= 44px`);
   check(/^\d+ BPM$/.test(m.text || ''), `${view.name}: readout shows "N BPM"`);
@@ -114,7 +112,7 @@ const hostState = () =>
     preview: globalThis.__jam?.tempoPreview,
     transport: Math.round(globalThis.__jam?.audio?.engine?.tone?.getTransport?.().bpm.value ?? -1),
   }));
-const pillText = () => host.evaluate(() => document.querySelector('.tempo-panel .tempo-pill__value')?.textContent.trim());
+const pillText = () => host.evaluate(() => document.querySelector('#host-screen .ctrl-bar [data-tempo-open]')?.textContent.trim());
 const setInput = (page, sel, value, events = ['input']) =>
   page.evaluate(
     (s, v, evts) => {
@@ -127,17 +125,20 @@ const setInput = (page, sel, value, events = ['input']) =>
     events,
   );
 
-/* ---------- pill taps ---------- */
-console.log('pill taps');
+/* ---------- stepper taps (inside the tempo sheet now) ---------- */
+console.log('stepper taps');
+await host.evaluate(() => document.querySelector('#host-screen .ctrl-bar [data-tempo-open]').click());
+await sleep(150);
+check(await host.evaluate(() => !document.getElementById('host-tempo-sheet')?.hidden), 'sheet opens for the steppers');
 let s0 = await spies();
-await host.click('.tempo-panel [data-bpm-step="1"]');
+await host.click('#host-tempo-sheet [data-bpm-step="1"]');
 await sleep(200);
 let st = await hostState();
 check(st.bpm === 121, `tap + commits 121 (got ${st.bpm})`);
 check((await pillText()) === '121 BPM', `pill shows 121 BPM`);
 check(st.preview == null, 'no preview left after tap');
 check(st.transport === 121, `transport committed at 121 (got ${st.transport})`);
-await host.click('.tempo-panel [data-bpm-step="-1"]');
+await host.click('#host-tempo-sheet [data-bpm-step="-1"]');
 await sleep(200);
 st = await hostState();
 check(st.bpm === 120, `tap - commits back to 120 (got ${st.bpm})`);
@@ -146,10 +147,10 @@ check(s1.set.length === s0.set.length + 2, `two taps → two engine commits (${s
 check(s1.mfx.length === s0.mfx.length + 2, 'each commit reaches masterFx');
 check(s1.samp.length === s0.samp.length + 2, 'each commit reaches the sampler stretch fit');
 
-/* ---------- pill hold: accelerating repeat, one commit ---------- */
-console.log('pill hold');
+/* ---------- stepper hold: accelerating repeat, one commit ---------- */
+console.log('stepper hold');
 s0 = await spies();
-const stepBtn = await (await host.$('.tempo-panel [data-bpm-step="1"]')).boundingBox();
+const stepBtn = await (await host.$('#host-tempo-sheet [data-bpm-step="1"]')).boundingBox();
 await host.mouse.move(stepBtn.x + stepBtn.width / 2, stepBtn.y + stepBtn.height / 2);
 await host.mouse.down();
 await sleep(1800);
@@ -167,9 +168,12 @@ check(st.transport === st.bpm, 'transport ends on the commit, not a stale previe
 
 /* ---------- tempo sheet: open, slider two-phase, close paths ---------- */
 console.log('tempo sheet');
-await host.click('.tempo-panel .tempo-pill__value');
+await host.evaluate(() => document.getElementById('host-tempo-close').click());
 await sleep(150);
-check(await host.evaluate(() => !document.getElementById('host-tempo-sheet')?.hidden), 'sheet opens from the pill');
+check(await host.evaluate(() => document.getElementById('host-tempo-sheet')?.hidden === true), 'Done closed the sheet before the bar test');
+await host.click('#host-screen .ctrl-bar [data-tempo-open]');
+await sleep(150);
+check(await host.evaluate(() => !document.getElementById('host-tempo-sheet')?.hidden), 'sheet opens from the ctrl-bar segment');
 await host.screenshot({ path: `${OUT}/tempo-sheet-host.png` });
 
 s0 = await spies();
@@ -264,12 +268,12 @@ await sleep(150);
 st = await hostState();
 check(await host.evaluate(() => document.getElementById('host-tempo-sheet')?.hidden === true), 'Done closes');
 check(st.bpm === 140, `Done commits the pending scrub (bpm ${st.bpm})`);
-await host.click('.tempo-panel .tempo-pill__value');
+await host.click('#host-screen .ctrl-bar [data-tempo-open]');
 await sleep(120);
 await host.mouse.click(30, 30); // backdrop, outside the card
 await sleep(120);
 check(await host.evaluate(() => document.getElementById('host-tempo-sheet')?.hidden === true), 'backdrop closes');
-await host.click('.tempo-panel .tempo-pill__value');
+await host.click('#host-screen .ctrl-bar [data-tempo-open]');
 await sleep(120);
 await host.keyboard.press('Escape');
 await sleep(120);
@@ -411,8 +415,9 @@ const smp = await hostEval(() => {
     isSampler: pad.classList.contains('is-sampler'),
     seen: pad.classList.contains('is-hint-seen'),
     opacity: getComputedStyle(hint).opacity,
-    hintBottom: Math.round(hintR.bottom),
-    firstTop: Math.round(firstTop),
+    hintTop: Math.round(hintR.top),
+    padTop: Math.round(pad.getBoundingClientRect().top),
+    events: getComputedStyle(hint).pointerEvents,
     z: getComputedStyle(hint).zIndex,
     padY: padRect ? Math.round(padRect.y) : -1,
   };
@@ -421,7 +426,10 @@ console.log('  smp hint:', JSON.stringify(smp));
 check(smp.isSampler, 'pad wears is-sampler in SMP');
 check(smp.opacity === '1', 'SMP hint visible on first entry');
 check(Number(smp.z) >= 4, `hint paints above the grid (z ${smp.z})`);
-check(smp.hintBottom <= smp.firstTop, `hint clears the first pad row (${smp.hintBottom} <= ${smp.firstTop})`);
+// The full-bleed grid leaves no hint lane — the pill overlays the top pads as
+// a pass-through float pinned to the pad's top edge.
+check(smp.hintTop - smp.padTop <= 14, `hint parked at the pad top edge (${smp.hintTop - smp.padTop}px)`);
+check(smp.events === 'none', 'hint overlay never steals a pad tap');
 
 /* zero layout shift when the hint fades */
 const firstPad = await rectOf('#host-sampler .sampler-pad');

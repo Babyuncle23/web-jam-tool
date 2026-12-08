@@ -679,7 +679,7 @@ export class TouchPadRenderer {
       ctx.font = '800 16px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const label = labels ? labels[z] : `1/${divisions[z].replace('n', '')}`;
+      const label = labels ? labels[z] : divisions[z] ? `1/${divisions[z].replace('n', '')}` : '—';
       ctx.fillText(label, left + zoneWidth / 2, height - 62);
     }
 

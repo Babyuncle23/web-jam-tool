@@ -51,7 +51,7 @@ await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
 await shot(page, 'host-phone-scrolled');
 // back to the top, then open the invite sheet via the header QR card
 await page.evaluate(() => window.scrollTo(0, 0));
-await page.tap('.qr-card');
+await page.tap('.qr-card__tap');
 await shot(page, 'host-phone-invite');
 
 await page.close();

@@ -101,14 +101,16 @@ try {
   if (controls.roots || controls.scales) throw new Error(`guest still has harmony controls ${JSON.stringify(controls)}`);
   if (controls.padHeight < 140) throw new Error(`guest pad too short ${controls.padHeight}`);
 
-  // The harmony section ships collapsed — open it before tapping a scale chip
-  // (a hidden chip has a 0-size rect and the click lands on nothing).
-  await clickSelector(host, '#sec-harmony .tool-sec__head');
-  await pollExpr(host, '({ ok: document.getElementById("sec-harmony").classList.contains("is-open") })');
-  await clickSelector(host, '#harmony-row [data-scale="minor"]');
+  // The harmony controls live in the key sheet now — open it from the
+  // ctrl-bar key segment before tapping a scale chip.
+  await clickSelector(host, '#btn-key');
+  await pollExpr(host, '({ ok: document.getElementById("host-key-sheet") && !document.getElementById("host-key-sheet").hidden })');
+  await clickSelector(host, '#host-key-sheet [data-scale="minor"]');
   await pollExpr(guest, '({ ok: document.getElementById("controller-key").textContent.includes("Minor") })');
-  await clickSelector(host, '#harmony-row [data-scale="major"]');
+  await clickSelector(host, '#host-key-sheet [data-scale="major"]');
   await pollExpr(guest, '({ ok: document.getElementById("controller-key").textContent === "C · Major" })');
+  await clickSelector(host, '#host-key-close');
+  await pollExpr(host, '({ ok: document.getElementById("host-key-sheet").hidden })');
 
   await clickSelector(guest, '#controller-screen [data-mode="chords"]');
   await pollExpr(guest, '({ ok: !document.getElementById("controller-y-zones").hidden })');
@@ -143,10 +145,9 @@ try {
   if (low !== 'C Maj') throw new Error(`low Y label ${low}`);
   if (high !== 'Cmaj9') throw new Error(`high Y label ${high}`);
 
-  // Mobile guests start the instruments section collapsed onto the section
-  // carousel — the next arrow cycles pad → bass (the #controller-inst-next
-  // arrows belong to the notes sheet, hidden until it opens).
-  await clickSelector(guest, '#sec-guest-instruments [data-inst-cycle="1"]');
+  // The guest picks its instrument off the chip strip — tapping the bass chip
+  // sends the instrument control to the host.
+  await clickSelector(guest, '#controller-instruments [data-instrument="bass"]');
   await pollExpr(
     host,
     '(() => ({ ok: window.__jam.lastRemote?.instrument === "bass", remote: window.__jam.lastRemote }))()',

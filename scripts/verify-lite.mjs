@@ -37,7 +37,7 @@ const hostFx = (page, inst) =>
   page.evaluate(`(async () => {
     document.querySelector('#instrument-row [data-instrument="${inst}"]')?.click();
     await new Promise((r) => setTimeout(r, 80));
-    document.querySelector('#instrument-row [data-more="${inst}"]')?.click();
+    document.querySelector('#instrument-cards [data-more="${inst}"]')?.click();
     await new Promise((r) => setTimeout(r, 60));
     const ids = [...document.querySelectorAll('#host-fx-sliders [data-fx]')].map((i) => i.dataset.fx);
     const sliders = document.querySelectorAll('#host-fx-sliders .fx-slider').length;
@@ -71,7 +71,7 @@ try {
   const fullUi = await full.evaluate(`({
     pill: (() => { const p = document.getElementById('host-lite-pill'); return { text: p?.textContent?.trim(), disabled: p?.getAttribute('aria-disabled'), hidden: p?.hidden }; })(),
     drumFx: [...document.querySelectorAll('#host-drum-fx .fx-slider')].length,
-    moreButtons: document.querySelectorAll('#instrument-row .inst-card__more').length,
+    moreButtons: document.querySelectorAll('#instrument-cards .inst-card__more').length,
     qr: Boolean(document.querySelector('#host-qr img')),
     code: document.getElementById('host-code')?.textContent,
   })`);
@@ -101,8 +101,8 @@ try {
     pill: (() => { const p = document.getElementById('host-lite-pill'); return { text: p?.textContent?.trim(), disabled: p?.getAttribute('aria-disabled'), hidden: p?.hidden }; })(),
     isLite: document.getElementById('host-screen')?.classList.contains('is-lite'),
     drumFx: [...document.querySelectorAll('#host-drum-fx .fx-slider')].length,
-    moreVisible: [...document.querySelectorAll('#instrument-row .inst-card__more')]
-      .filter((b) => getComputedStyle(b).display !== 'none').length,
+    moreVisible: [...document.querySelectorAll('#instrument-cards .inst-card__more')]
+      .filter((b) => b.getClientRects().length > 0).length,
     masterSliders: (() => {
       document.getElementById('btn-master')?.click();
       const n = document.querySelectorAll('#host-master-sliders .fx-slider').length;
@@ -128,7 +128,7 @@ try {
   if (liteUi.masterSliders !== 1) {
     errors.push(`lite host: expected only the volume master slider, got ${liteUi.masterSliders}`);
   }
-  if (liteUi.moreVisible !== 5) errors.push(`lite host: MORE buttons must stay for volume/octave, got ${liteUi.moreVisible}`);
+  if (liteUi.moreVisible !== 1) errors.push(`lite host: active card MORE must stay for volume/octave, got ${liteUi.moreVisible}`);
   // Kalimba must lose the ScriptProcessor reverse entirely.
   const kalimbaFx = await hostFx(lite, 'kalimba');
   console.log('lite kalimba fx sliders:', JSON.stringify(kalimbaFx));
@@ -205,7 +205,7 @@ try {
   await pollExpr(guest, '({ ok: document.getElementById("controller-splash").hidden })');
   await sleep(400);
   const guestFx = await guest.evaluate(`(async () => {
-    document.querySelector('#controller-instruments [data-more="pad"]')?.click();
+    document.querySelector('#controller-cards [data-more="pad"]')?.click();
     await new Promise((r) => setTimeout(r, 60));
     const fx = [...document.querySelectorAll('#controller-fx-sliders [data-fx]')].map((i) => i.dataset.fx);
     const sliders = document.querySelectorAll('#controller-fx-sliders .fx-slider').length;
@@ -214,8 +214,8 @@ try {
       fx,
       sliders,
       isLite: document.getElementById('controller-screen')?.classList.contains('is-lite'),
-      moreVisible: [...document.querySelectorAll('#controller-instruments .inst-card__more')]
-        .filter((b) => getComputedStyle(b).display !== 'none').length,
+      moreVisible: [...document.querySelectorAll('#controller-cards .inst-card__more')]
+        .filter((b) => b.getClientRects().length > 0).length,
       masterSliders: (() => {
         document.getElementById('controller-master')?.click();
         const n = document.querySelectorAll('#controller-master-sliders .fx-slider').length;
@@ -232,7 +232,7 @@ try {
     errors.push(`guest on lite host: expected volume+octave sliders in the sheet, got ${guestFx.sliders}`);
   }
   if (guestFx.isLite !== true) errors.push('guest on lite host: missing .is-lite');
-  if (guestFx.moreVisible !== 5) errors.push(`guest on lite host: MORE buttons must stay for volume/octave, got ${guestFx.moreVisible}`);
+  if (guestFx.moreVisible !== 1) errors.push(`guest on lite host: active card MORE must stay for volume/octave, got ${guestFx.moreVisible}`);
   if (guestFx.masterSliders !== 1) errors.push(`guest on lite host: expected only the volume master slider, got ${guestFx.masterSliders}`);
   await guest.close();
   await lite.close();

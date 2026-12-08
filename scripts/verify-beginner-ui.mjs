@@ -66,8 +66,9 @@ try {
     pad: !document.getElementById('pad').hidden,
     modes: document.querySelectorAll('#controller-screen [data-mode]').length === 2,
     inst: Boolean(document.getElementById('controller-instruments')),
-    cards: document.querySelectorAll('#controller-instruments .inst-card').length === 5,
-    moreButtons: document.querySelectorAll('#controller-instruments [data-more]').length === 5,
+    chips: document.querySelectorAll('#controller-instruments [data-instrument]').length === 5,
+    cards: document.querySelectorAll('#controller-cards .inst-card').length === 5,
+    moreButtons: document.querySelectorAll('#controller-cards [data-more]').length === 5,
     rec: Boolean(document.getElementById('controller-loop')),
     undo: Boolean(document.getElementById('controller-loop-undo')),
     redo: Boolean(document.getElementById('controller-loop-redo')),
@@ -79,7 +80,7 @@ try {
     guestScalePicker: Boolean(document.querySelector('#controller-screen [data-scale], #controller-screen [data-root]')),
   }))()`);
   console.log('foreground:', JSON.stringify(foreground));
-  if (!foreground.pad || !foreground.modes || !foreground.inst || !foreground.cards || !foreground.rec)
+  if (!foreground.pad || !foreground.modes || !foreground.inst || !foreground.chips || !foreground.cards || !foreground.rec)
     throw new Error('foreground control missing');
   if (!foreground.undo || !foreground.redo || !foreground.clr) throw new Error('undo/redo/clr missing');
   if (!foreground.fxSheetHidden || !foreground.moreButtons || !foreground.masterInFoot || !foreground.oldAdvancedGone)
@@ -98,7 +99,8 @@ try {
     return sec.classList.contains('is-open');
   })()`);
   if (!instOpened) throw new Error('instruments section did not expand');
-  await clickSelector(guest, '#controller-instruments [data-more="bass"]');
+  await clickSelector(guest, '#controller-instruments [data-instrument="bass"]');
+  await clickSelector(guest, '#controller-cards [data-more="bass"]');
   await pollExpr(guest, `({ ok: !document.getElementById('controller-fx-sheet').hidden })`);
   const fxTitle = await guest.evaluate(`document.getElementById('controller-fx-title').textContent`);
   if (!/bass/i.test(fxTitle)) throw new Error(`fx sheet title should name bass, got "${fxTitle}"`);

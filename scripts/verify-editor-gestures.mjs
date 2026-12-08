@@ -400,9 +400,8 @@ async function pinch(page, mid, d0, d1, steps = 6) {
     const chev = document.querySelector('.host-tools .tool-sec__chev');
     const chevR = chev?.getBoundingClientRect();
     const sec = chev?.closest('.tool-sec')?.getBoundingClientRect();
-    const arrow = document.querySelector('.host-tools [data-inst-cycle]')?.querySelector('.ico');
-    const arrowR = arrow?.getBoundingClientRect();
-    const arrowBox = arrow?.closest('button, [role="button"]')?.getBoundingClientRect();
+    const chip = document.querySelector('#instrument-row [data-instrument]');
+    const chipR = chip?.getBoundingClientRect();
     return {
       mq: matchMedia('(orientation: landscape) and (max-height: 560px) and (pointer: coarse)').matches,
       coarse: matchMedia('(pointer: coarse)').matches,
@@ -411,8 +410,7 @@ async function pinch(page, mid, d0, d1, steps = 6) {
       barW: Math.round(barRect.width),
       chevVisible: Boolean(chevR && chevR.width > 0 && sec && chevR.right <= sec.right + 1 && chevR.left >= sec.left - 1),
       chevW: chevR?.width ?? 0,
-      arrowW: arrowR?.width ?? 0,
-      arrowBoxW: arrowBox?.width ?? 0,
+      chipW: chipR?.width ?? 0,
       playInBar: bar.contains(document.getElementById('btn-transport')),
       backInBar: bar.contains(document.querySelector('[data-action="back"]')),
     };
@@ -421,7 +419,7 @@ async function pinch(page, mid, d0, d1, steps = 6) {
   ok(land.clipped === 0, `landscape play-bar fits (${land.items} items in ${land.barW}px)`);
   ok(land.playInBar && land.backInBar, 'play + back live in the landscape play-bar');
   ok(land.chevVisible, `instrument section chevron visible in landscape (w=${land.chevW})`);
-  ok(land.arrowW > 0, `carousel arrow icon visible in landscape (w=${land.arrowW})`);
+  ok(land.chipW > 0, `instrument chips visible in landscape (w=${land.chipW})`);
   await page.close();
 }
 

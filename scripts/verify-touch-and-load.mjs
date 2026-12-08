@@ -202,22 +202,27 @@ await guest.evaluate(() => {
 });
 await sleep(200);
 {
-  // long vertical drag on a card chip — the foot scrolls, the gesture is a scroll
-  const before = await guest.evaluate(() => document.querySelector('#controller-screen [data-instrument="organ"]')?.classList.contains('is-on'));
+  // long vertical drag on a pick chip — the foot scrolls, the gesture is a scroll
+  const before = await guest.evaluate(() => document.querySelector('#controller-instruments [data-instrument="organ"]')?.classList.contains('is-on'));
   const c0 = await clickCount(guest);
-  await touchTap(guest, '#controller-screen .inst-card[data-card="organ"] [data-instrument]', { dy: 70, steps: 8 });
-  const after = await guest.evaluate(() => document.querySelector('#controller-screen [data-instrument="organ"]')?.classList.contains('is-on'));
+  await touchTap(guest, '#controller-instruments [data-instrument="organ"]', { dy: 70, steps: 8 });
+  const after = await guest.evaluate(() => document.querySelector('#controller-instruments [data-instrument="organ"]')?.classList.contains('is-on'));
   const c1 = await clickCount(guest);
   const scrolled = await guest.evaluate(() => document.querySelector('.controller-foot').scrollTop + window.scrollY > 4);
   ok(scrolled, 'vertical drag scrolled the foot');
   ok(c1 === c0 && after === before, `no click synthesized on scroll gesture (synth ${c0}→${c1})`);
 }
 
-/* ---------- C. cards & nested buttons ---------- */
-console.log('== C. inst-card dead zones ==');
-// guest: card body tap picks kalimba (find a point that resolves to the card itself)
+/* ---------- C. chips & active card ---------- */
+console.log('== C. chip strip + active card ==');
+// guest: a tap on the kalimba chip picks it and swaps the visible card in
+await touchTap(guest, '#controller-instruments [data-instrument="kalimba"]');
+await sleep(250);
+ok(await guest.evaluate(() => document.querySelector('#controller-instruments [data-instrument="kalimba"]')?.classList.contains('is-on')), 'chip tap picks Kalimba (guest)');
+ok(await guest.evaluate(() => document.querySelector('#controller-cards .inst-card.is-on')?.dataset.card === 'kalimba'), 'kalimba card is the visible one (guest)');
+// a bare point inside the active card is a dead zone — the strip owns picking
 const cardPoint = await guest.evaluate(() => {
-  const card = document.querySelector('#controller-screen .inst-card[data-card="kalimba"]');
+  const card = document.querySelector('#controller-cards .inst-card[data-card="kalimba"]');
   card.scrollIntoView({ block: 'center' });
   const r = card.getBoundingClientRect();
   for (let y = r.top + 4; y < r.bottom - 4; y += 8) {
@@ -230,48 +235,21 @@ const cardPoint = await guest.evaluate(() => {
 ok(!!cardPoint, 'found a bare-card point on kalimba card');
 await guest.touchscreen.tap(cardPoint.x, cardPoint.y);
 await sleep(250);
-ok(await guest.evaluate(() => document.querySelector('#controller-screen [data-instrument="kalimba"]')?.classList.contains('is-on')), 'card-body tap picks Kalimba (guest)');
+ok(await guest.evaluate(() => document.querySelector('#controller-cards .inst-card.is-on')?.dataset.card === 'kalimba'), 'bare card tap changes nothing (guest)');
 // guest More still works
-await touchTap(guest, '#controller-screen .inst-card[data-card="kalimba"] [data-more]');
+await touchTap(guest, '#controller-cards .inst-card[data-card="kalimba"] [data-more]');
 await sleep(250);
 ok(await guest.evaluate(() => !document.getElementById('controller-fx-sheet')?.hidden), 'More opens FX sheet (guest)');
 await guest.evaluate(() => { document.getElementById('controller-fx-sheet').hidden = true; });
-// guest carousel fast taps — the mini carousel shows only when the section is collapsed
-{
-  await guest.evaluate(() => document.getElementById('sec-guest-instruments').classList.remove('is-open'));
-  await sleep(200);
-  const names = [];
-  for (let i = 0; i < 4; i += 1) {
-    await touchTap(guest, '#sec-guest-instruments [data-inst-cycle="1"]');
-    await sleep(90);
-    names.push(await guest.evaluate(() => document.querySelector('#sec-guest-instruments [data-inst-name]')?.textContent?.trim()));
-  }
-  ok(new Set(names).size === 4, `carousel: 4 fast taps each cycled (${names.join('→')})`);
-  await guest.evaluate(() => document.getElementById('sec-guest-instruments').classList.add('is-open'));
-}
-// host: card body + S/M/More (host was occluded by the guest page — refocus)
+// host: chip pick + S/M/More on the visible card (host was occluded — refocus)
 await host.bringToFront();
-const hCardPoint = await host.evaluate(() => {
-  document.getElementById('sec-instruments').classList.add('is-open');
-  const card = document.querySelector('#host-screen .inst-card[data-card="kalimba"]');
-  card.scrollIntoView({ block: 'center' });
-  const r = card.getBoundingClientRect();
-  for (let y = r.top + 4; y < r.bottom - 4; y += 8) {
-    for (let x = r.left + 4; x < r.right - 4; x += 8) {
-      if (document.elementFromPoint(x, y) === card) return { x, y };
-    }
-  }
-  return null;
-});
-ok(!!hCardPoint, 'found a bare-card point on host kalimba card');
-await sleep(300);
-await host.touchscreen.tap(hCardPoint.x, hCardPoint.y);
+await touchTap(host, '#instrument-row [data-instrument="kalimba"]');
 await sleep(250);
-ok(await host.evaluate(() => document.querySelector('#host-screen [data-instrument="kalimba"]')?.classList.contains('is-on')), 'card-body tap picks Kalimba (host)');
-await touchTap(host, '#host-screen .inst-card[data-card="kalimba"] [data-mix="solo"]');
+ok(await host.evaluate(() => document.querySelector('#instrument-cards .inst-card.is-on')?.dataset.card === 'kalimba'), 'kalimba card is the visible one (host)');
+await touchTap(host, '#instrument-cards .inst-card[data-card="kalimba"] [data-mix="solo"]');
 await sleep(120);
 ok(await host.evaluate(() => document.querySelector('#host-screen [data-mix="solo"][data-voice="kalimba"]')?.getAttribute('aria-pressed') === 'true'), 'S flag still toggles solo');
-await touchTap(host, '#host-screen .inst-card[data-card="kalimba"] [data-more]');
+await touchTap(host, '#instrument-cards .inst-card[data-card="kalimba"] [data-more]');
 await sleep(250);
 ok(await host.evaluate(() => !document.getElementById('host-fx-sheet')?.hidden), 'More opens FX sheet (host)');
 await host.evaluate(() => { document.getElementById('host-fx-sheet').hidden = true; });

@@ -147,7 +147,7 @@ try {
     fxProbe: globalThis.__jam.audio.engine.masterFx?.liteProbe?.() ?? {},
     drumFx: document.querySelectorAll('#host-drum-fx .fx-slider').length,
     fxSliders: (() => {
-      document.querySelector('#instrument-row [data-more="pad"]')?.click();
+      document.querySelector('#instrument-cards [data-more="pad"]')?.click();
       const fx = [...document.querySelectorAll('#host-fx-sliders [data-fx]')].length;
       const all = document.querySelectorAll('#host-fx-sliders .fx-slider').length;
       document.getElementById('host-fx-sheet').hidden = true;
@@ -189,7 +189,7 @@ try {
   const guestLite = await guest.evaluate(`({
     isLite: document.getElementById('controller-screen').classList.contains('is-lite'),
     fx: (() => {
-      document.querySelector('#controller-instruments [data-more="pad"]')?.click();
+      document.querySelector('#controller-cards [data-more="pad"]')?.click();
       const ids = [...document.querySelectorAll('#controller-fx-sliders [data-fx]')].map((i) => i.dataset.fx);
       document.getElementById('controller-fx-sheet').hidden = true;
       return ids;

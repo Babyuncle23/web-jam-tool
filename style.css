@@ -715,8 +715,12 @@ input[type='range'] {
   order: 4;
 }
 
-.host-tools > .tempo-panel {
+.host-tools > .ctrl-bar {
   order: 2;
+  /* No padded strip for the capsule — the 44px bar is the whole element. */
+  padding: 0 10px;
+  margin-top: 8px;
+  border-top: none;
 }
 
 .host-tools > .tool-sec {
@@ -747,17 +751,38 @@ input[type='range'] {
   gap: 8px;
   min-width: 0;
   flex: 1;
-  cursor: pointer;
   border-radius: 12px;
 }
 
-.qr-card:active {
+/* Only this block opens the share sheet — the status pills beside it stay
+   display-only and can never fire the Invite popup. */
+.qr-card__tap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 0 1 auto;
+  cursor: pointer;
+  border-radius: 12px;
+  padding: 2px;
+  margin: -2px;
+}
+
+.qr-card__tap:active {
   filter: brightness(0.94);
 }
 
-.qr-card:focus-visible {
+.qr-card__tap:focus-visible {
   outline: 3px solid var(--ink);
   outline-offset: 2px;
+}
+
+.topbar__status .pill {
+  cursor: default;
+}
+
+#host-lite-pill {
+  cursor: pointer;
 }
 
 /* Phones squeeze the header QR below scanning size, so the card is a button:
@@ -1571,45 +1596,121 @@ input[type='range'] {
   letter-spacing: 0.12em;
 }
 
-.host-tools .chips--roots {
+/* Root/scale controls live in the Key & Scale sheet now — same 6×2 grid on
+   wide screens, the ◀ key ▶ picker below 900px. */
+#host-key-sheet .chips--roots {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 6px;
 }
 
-.host-tools .chips--roots .chip {
+#host-key-sheet .chips--roots .chip {
   width: 100%;
   min-height: 44px;
   padding: 0;
 }
 
 @media (max-width: 899px) {
-  .host-tools .root-picker {
+  #host-key-sheet .root-picker {
     display: flex;
   }
 
-  .host-tools .chips--roots {
+  #host-key-sheet .chips--roots {
     display: none;
   }
 }
 
-.tempo-panel {
+/* One slim capsule — [ bars | BPM | key ] — directly under the topbar in
+   portrait and at the top of the tools rail on desktop/landscape. Fixed
+   44px keeps the whole bar ≤44px while every segment stays a ≥44px target. */
+.ctrl-bar {
   display: flex;
   align-items: stretch;
-  gap: 6px;
-  background: var(--bg-panel);
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 3px var(--ink);
+  background: var(--bg-elevated);
+  overflow: hidden;
   touch-action: pan-y;
 }
 
-.tempo-panel__bars {
-  flex: 0 0 auto;
-  min-width: 104px;
+.ctrl-bar > * + * {
+  border-left: 2px solid rgb(var(--ink-rgb) / 0.28);
 }
 
-.tempo-panel__bpm {
-  flex: 1 1 auto;
+.ctrl-bar__slot {
+  flex: 1 1 0;
   min-width: 0;
-  flex-wrap: nowrap;
+  display: flex;
+}
+
+.ctrl-bar__seg {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ctrl-bar__seg .ico {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 auto;
+}
+
+.ctrl-bar__seg--static {
+  cursor: default;
+}
+
+.ctrl-bar__seg:not(.ctrl-bar__seg--static):active {
+  background: rgb(var(--ink-rgb) / 0.14);
+}
+
+/* The BPM segment borrows .tempo-pill__value for the repaint selector —
+   size it back down to the 44px bar. */
+.ctrl-bar .tempo-pill__value {
+  min-height: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 0;
+}
+
+#controller-ctrl-bar {
+  margin: 4px 12px;
+}
+
+.controller-foot > .ctrl-bar {
+  border-top: none;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+@media (max-width: 480px) {
+  .ctrl-bar__seg {
+    font-size: 13px;
+  }
+
+  .ctrl-bar__seg .ico {
+    width: 15px;
+    height: 15px;
+  }
 }
 
 /* Tempo pill: one capsule row — −/+ steppers flank the readout, which opens
@@ -1731,6 +1832,17 @@ input[type='range'] {
     text-transform: uppercase;
     color: var(--accent-dim);
     white-space: nowrap;
+  }
+
+  /* Topbar space is scarce on phones — Save & Load is the floppy alone. */
+  .topbar__actions #btn-export {
+    width: 44px;
+    min-width: 44px;
+    padding: 0;
+  }
+
+  .topbar__actions #btn-export .chip-label {
+    display: none;
   }
 
   #host-qr img,
@@ -3348,11 +3460,17 @@ input[type='range'] {
 
 /* ---------- Sampler pads ---------- */
 
-/* The grid replaces the touchpad surface; it must win over [hidden]. */
+/* The grid replaces the touchpad surface; it must win over [hidden].
+   Opaque background — the frozen pad canvas can't bleed through anymore. */
 .sampler {
   position: absolute;
   inset: 0;
   z-index: 3;
+  background: var(--bg-elevated);
+}
+
+.pad.is-sampler .pad__canvas {
+  visibility: hidden;
 }
 
 .sampler[hidden] {
@@ -3363,9 +3481,9 @@ input[type='range'] {
    12px bottom padding of the grid, under the last pad row. */
 .sampler-note {
   position: absolute;
-  bottom: 1px;
-  left: 12px;
-  right: 12px;
+  bottom: 4px;
+  left: 10px;
+  right: 10px;
   margin: 0;
   text-align: center;
   font-size: 9px;
@@ -3377,6 +3495,8 @@ input[type='range'] {
   pointer-events: none;
 }
 
+/* Slim even padding — the bottom lane reserves exactly the note strip, so
+   the 4×3 grid fills the pad face edge to edge. */
 .sampler-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -3384,8 +3504,8 @@ input[type='range'] {
   gap: 8px;
   width: 100%;
   height: 100%;
-  padding: 12px;
-  padding-top: 44px;
+  padding: 10px;
+  padding-bottom: 18px;
   box-sizing: border-box;
 }
 
@@ -3563,10 +3683,9 @@ input[type='range'] {
     display: none;
   }
 
-  /* The pinned hint lane grows once for every state — the hint may wrap to
-     two lines at 320px, and it must never shift the pads when it fades. */
+  /* The hint floats over the pads now — the grid owns the whole face. */
   .sampler-grid {
-    padding-top: 48px;
+    padding-top: 10px;
   }
 }
 
@@ -3871,11 +3990,111 @@ input[type='range'] {
   font-size: 13px;
 }
 
-.inst-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-  gap: 8px;
+/* Five pick chips in one horizontal row — under ~360px and in the narrow
+   landscape rail the labels drop and icon + colour dot carry the pick. */
+.inst-chips {
+  display: flex;
+  gap: 6px;
   min-width: 0;
+}
+
+.inst-chips > .chip {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 6px;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.inst-chips > .chip .ico {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+
+.inst-chips > .chip .chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Read-only S/M flags on the strip — solo/mute state shows on every chip,
+   not just the selected card. */
+.inst-chip__flags {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  display: flex;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.inst-flag {
+  display: none;
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  padding: 2px 3px;
+  border-radius: 4px;
+  background: rgb(var(--ink-rgb) / 0.88);
+  color: rgb(var(--bg-rgb));
+}
+
+.inst-flag.is-on {
+  display: inline-block;
+}
+
+.inst-cards {
+  margin-top: 6px;
+  min-width: 0;
+}
+
+/* Only the picked instrument's card shows — the rest stay mounted for the
+   delegated handlers but never take space. */
+.inst-cards .inst-card {
+  display: none;
+  cursor: default;
+}
+
+.inst-cards .inst-card.is-on {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: stretch;
+}
+
+/* The pick chip duplicates the strip above — hidden, not removed, so the
+   existing delegation keeps working. */
+.inst-cards .inst-card__pick {
+  display: none;
+}
+
+.inst-cards .inst-card__mix {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+
+.inst-cards .inst-card__more {
+  flex: 1 1 90px;
+  width: auto;
+}
+
+.inst-cards .inst-card__auto {
+  flex: 1 1 90px;
+  width: auto;
+}
+
+@media (max-width: 360px) {
+  .inst-chips > .chip {
+    padding: 4px 2px;
+  }
+
+  .inst-chips > .chip .chip-label {
+    display: none;
+  }
 }
 
 .inst-card {
@@ -4781,9 +5000,21 @@ input[type='range'] {
     border-top: none;
   }
 
-  /* The topbar's Export is hidden here — the tools column gets its own. */
+  /* The topbar's Export is hidden here — the tools column gets its own
+     floppy-only save button, pinned above the ctrl-bar. */
   .host-tools > #btn-save {
     display: flex;
+    order: 0;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  .host-tools > #btn-save .chip-label {
+    display: none;
+  }
+
+  .host-tools > .ctrl-bar {
+    order: 1;
   }
 
   /* Moved into the play-bar in landscape: Back, Play, Rec, the mode chips
@@ -4830,11 +5061,16 @@ input[type='range'] {
     display: none;
   }
 
-  /* Narrow side column: instruments read as a plain list there. The Edit
-     notes head button goes icon-only so the fold chevron stays on screen. */
-  .host-app .inst-list,
-  .screen--controller .inst-list {
-    grid-template-columns: 1fr;
+  /* Narrow side column: the instrument strip drops its labels — five
+     icon+dot chips fit the rail in one row. */
+  .host-app .inst-chips > .chip,
+  .screen--controller .inst-chips > .chip {
+    padding: 4px 2px;
+  }
+
+  .host-app .inst-chips .chip-label,
+  .screen--controller .inst-chips .chip-label {
+    display: none;
   }
 
   .tool-sec__edit {
@@ -4848,29 +5084,17 @@ input[type='range'] {
     display: none;
   }
 
-  /* The tempo strip stacks in the narrow column: loop length on its own
-     row, then the tempo pill under it. */
-  .host-app .tempo-panel {
-    flex-wrap: wrap;
+  /* The ctrl-bar stacks in the narrow column: three full-width 44px rows
+     keep every label readable at 253px. */
+  .host-app .ctrl-bar,
+  .screen--controller .ctrl-bar {
+    flex-direction: column;
   }
 
-  .host-app .tempo-panel__bars {
-    flex: 1 1 100%;
-    min-width: 0;
-  }
-
-  .host-app .tempo-panel__bpm {
-    flex: 1 1 100%;
-    flex-wrap: nowrap;
-  }
-
-  .host-app .tempo-panel__bpm .tempo-pill__step {
-    flex-basis: 44px;
-    min-height: 44px;
-  }
-
-  .host-app .tempo-panel__bpm .tempo-pill__value {
-    min-height: 44px;
+  .host-app .ctrl-bar > * + *,
+  .screen--controller .ctrl-bar > * + * {
+    border-left: 0;
+    border-top: 2px solid rgb(var(--ink-rgb) / 0.28);
   }
 
   /* Guest screen: same split. The controller bar (session name, key pill)
@@ -5210,4 +5434,30 @@ body.page-edge-top::before {
 body.page-edge-bottom::after {
   bottom: 0;
   background: linear-gradient(to top, rgb(var(--shadow-rgb) / 0.4), transparent);
+}
+
+/* Centered ⌄ pill inside the bottom fade — pure decoration, taps pass
+   straight through to whatever sits under it (Keys/SMP/FX included). */
+.scroll-cue {
+  position: fixed;
+  left: 50%;
+  bottom: 7px;
+  transform: translateX(-50%);
+  display: none;
+  place-items: center;
+  min-width: 44px;
+  height: 22px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgb(var(--ink-rgb) / 0.82);
+  color: rgb(var(--bg-rgb));
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1;
+  z-index: 6;
+  pointer-events: none;
+}
+
+body.page-edge-bottom .scroll-cue {
+  display: grid;
 }

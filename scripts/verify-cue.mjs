@@ -116,15 +116,16 @@ await guest.evaluate(() => {
 });
 check('no AudioContext at boot', await guest.evaluate(() => window.__acCount), 0);
 
-// Segment sits in the controller bar (portrait row 2, below the first row).
+// Segment sits inside the controller bar, fully laid out within its bounds.
 const segBox = await guest.evaluate(() => {
   const el = document.getElementById('cue-segment');
   const r = el.getBoundingClientRect();
   const parent = el.closest('.controller-bar');
-  return { top: r.top, inBar: Boolean(parent) };
+  const bar = parent?.getBoundingClientRect();
+  return { inBar: Boolean(parent), inside: Boolean(bar) && r.top >= bar.top && r.bottom <= bar.bottom, h: r.height };
 });
 check('cue segment mounted in .controller-bar', segBox.inBar, true);
-check('cue segment wraps to bar row 2', segBox.top > 44, true);
+check('cue segment laid out inside the bar', segBox.inside && segBox.h > 0, true);
 
 // ---------- live baseline ----------
 await guest.evaluate(() => { window.__wireReset = true; });

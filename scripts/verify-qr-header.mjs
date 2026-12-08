@@ -61,7 +61,7 @@ const fit = await page.evaluate(() => {
 });
 console.log('phone header:', JSON.stringify(fit));
 // invite sheet
-await page.tap('.qr-card');
+await page.tap('.qr-card__tap');
 await page.waitForFunction(() => !document.getElementById('host-share-sheet').hidden, { timeout: 5000 });
 await shot(page, 'qr-phone-invite');
 const sheet = await page.evaluate(() => {

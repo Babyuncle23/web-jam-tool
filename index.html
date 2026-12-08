@@ -104,29 +104,31 @@
       <div class="host-app">
         <header class="topbar">
           <button class="btn btn--icon" type="button" data-action="back" title="Hold to leave the session — or tap twice" aria-label="Leave the session (hold or tap twice)">←</button>
-          <div
-            class="qr-card"
-            role="button"
-            tabindex="0"
-            aria-label="Show the guest QR code"
-            title="Tap to enlarge the QR guests scan"
-          >
-            <div class="qr-card__stamp">
-              <div id="host-qr" class="qr-loading" role="img" aria-label="QR code: open the guest controller">QR</div>
-              <span class="qr-card__zoom" aria-hidden="true">⤢</span>
-            </div>
-            <div class="qr-card__meta">
-              <p class="topbar__eyebrow">Session · scan the QR</p>
-              <p class="topbar__code is-pending" id="host-code">····</p>
-              <p class="topbar__link is-pending" id="host-join-url">—</p>
-              <span class="qr-card__invite">Invite</span>
-              <div class="topbar__status">
-                <span class="pill" id="host-socket-status" data-state="offline">socket: offline</span>
-                <span class="pill" id="host-audio-status" data-state="offline">audio: off</span>
-                <span class="pill" id="host-peers">guests: 0</span>
-                <span class="pill" id="drum-source">drums: …</span>
-                <span class="pill" id="host-lite-pill" role="button" tabindex="0" aria-pressed="false" hidden>lite</span>
+          <div class="qr-card">
+            <div
+              class="qr-card__tap"
+              role="button"
+              tabindex="0"
+              aria-label="Show invite QR"
+              title="Tap to enlarge the QR guests scan"
+            >
+              <div class="qr-card__stamp">
+                <div id="host-qr" class="qr-loading" role="img" aria-label="QR code: open the guest controller">QR</div>
+                <span class="qr-card__zoom" aria-hidden="true">⤢</span>
               </div>
+              <div class="qr-card__meta">
+                <p class="topbar__eyebrow">Session · scan the QR</p>
+                <p class="topbar__code is-pending" id="host-code">····</p>
+                <p class="topbar__link is-pending" id="host-join-url">—</p>
+                <span class="qr-card__invite">Invite</span>
+              </div>
+            </div>
+            <div class="topbar__status">
+              <span class="pill" id="host-socket-status" data-state="offline">socket: offline</span>
+              <span class="pill" id="host-audio-status" data-state="offline">audio: off</span>
+              <span class="pill" id="host-peers">guests: 0</span>
+              <span class="pill" id="drum-source">drums: …</span>
+              <span class="pill" id="host-lite-pill" role="button" tabindex="0" aria-pressed="false" hidden>lite</span>
             </div>
           </div>
           <div class="topbar__actions">
@@ -174,43 +176,23 @@
         </div>
 
         <div class="host-tools">
-          <div class="tempo-panel">
+          <div class="ctrl-bar" role="group" aria-label="Loop length, tempo and key">
             <button
               id="btn-bars"
-              class="btn btn--ghost tempo-panel__bars"
+              class="ctrl-bar__seg"
               type="button"
               title="Tap resizes the loop — hold to copy the current bars into the new ones"
               aria-label="Loop length — tap cycles 1, 2, 4 bars; holding a longer size copies the bars in play"
             >
               2 bars
             </button>
-            <div class="tool-row tempo-panel__bpm tempo-pill" id="bpm-presets" data-group="bpm">
-              <button class="tempo-pill__step" type="button" data-bpm-step="-1" aria-label="Slower: tap for −1 BPM, hold to scroll">−</button>
-              <button class="tempo-pill__value" type="button" data-tempo-open aria-live="polite">120 BPM</button>
-              <button class="tempo-pill__step" type="button" data-bpm-step="1" aria-label="Faster: tap for +1 BPM, hold to scroll">+</button>
-            </div>
+            <span class="ctrl-bar__slot" data-group="bpm" id="bpm-presets">
+              <button class="ctrl-bar__seg tempo-pill__value" type="button" data-tempo-open aria-live="polite">120 BPM</button>
+            </span>
+            <button id="btn-key" class="ctrl-bar__seg" type="button" aria-label="Key and scale — tap to edit">
+              <span id="sec-harmony-value">C · Major</span>
+            </button>
           </div>
-
-          <section class="tool-sec" id="sec-harmony">
-            <div class="tool-sec__head" tabindex="0" aria-expanded="false">
-              <span class="tool-sec__title">Key &amp; scale</span>
-              <span class="tool-sec__value" id="sec-harmony-value">C · Major</span>
-              <span class="tool-sec__chev" aria-hidden="true"></span>
-            </div>
-            <div class="tool-sec__body">
-              <div class="tool-row" id="harmony-row">
-                <button class="chip is-picked" type="button" data-scale="major">Major</button>
-                <button class="chip" type="button" data-scale="minor">Minor</button>
-                <button class="chip" type="button" data-scale="pentatonic">Pentatonic</button>
-              </div>
-              <div class="root-picker" id="root-picker">
-                <button id="root-prev" class="chip" type="button" aria-label="Key down">◀</button>
-                <span id="root-name">C</span>
-                <button id="root-next" class="chip" type="button" aria-label="Key up">▶</button>
-              </div>
-              <div class="chips chips--roots" data-group="root" id="root-chips"></div>
-            </div>
-          </section>
 
           <section class="tool-sec is-open" id="sec-instruments">
             <div class="tool-sec__head" tabindex="0" aria-expanded="true">
@@ -219,14 +201,16 @@
               <button id="btn-notes" class="btn btn--ghost tool-sec__edit" type="button" disabled>Edit notes</button>
               <span class="tool-sec__chev" aria-hidden="true"></span>
             </div>
-            <div class="tool-sec__mini inst-carousel" role="group" aria-label="Instrument">
-              <button class="btn btn--ghost inst-carousel__arrow" type="button" data-inst-cycle="-1" aria-label="Previous instrument"></button>
-              <div class="inst-carousel__name chip has-swatch" data-inst-name aria-live="polite"></div>
-              <button class="btn btn--ghost inst-carousel__arrow" type="button" data-inst-cycle="1" aria-label="Next instrument"></button>
-            </div>
             <div class="tool-sec__body">
-              <div class="inst-list" id="instrument-row">
-                <div class="inst-card" data-card="pad">
+              <div class="inst-chips" id="instrument-row" role="group" aria-label="Instrument">
+                <button class="chip is-on has-swatch" type="button" data-instrument="pad">Pad</button>
+                <button class="chip has-swatch" type="button" data-instrument="bass">Bass</button>
+                <button class="chip has-swatch" type="button" data-instrument="organ">Organ</button>
+                <button class="chip has-swatch" type="button" data-instrument="kalimba">Kalimba</button>
+                <button class="chip has-swatch" type="button" data-instrument="synth">Synth</button>
+              </div>
+              <div class="inst-cards" id="instrument-cards">
+                <div class="inst-card is-on" data-card="pad">
                   <button class="chip is-on has-swatch inst-card__pick" type="button" data-instrument="pad">Pad</button>
 
                   <div class="mix-flags inst-card__mix">
@@ -403,9 +387,9 @@
 
       <div id="host-export-sheet" class="fx-sheet" hidden>
         <div class="fx-sheet__card">
-          <h2>Export</h2>
+          <h2>Save &amp; Load</h2>
           <div class="jam-share">
-            <h3 class="jam-share__title">Save &amp; Share Jam</h3>
+            <h3 class="jam-share__title">Save &amp; Share</h3>
             <div class="jam-share__row">
               <button id="jam-save" class="btn btn--ghost" type="button">Save to My Jams</button>
               <button id="jam-share" class="btn btn--ghost" type="button">Share link</button>
@@ -435,6 +419,7 @@
             </p>
           </div>
           <div class="jam-sep" aria-hidden="true"></div>
+          <h3 class="jam-share__title">Audio &amp; MIDI</h3>
           <label class="fx-slider" for="export-repeats">
             <span>Repeats</span>
             <input id="export-repeats" type="number" min="1" step="1" value="1" inputmode="numeric" />
@@ -475,6 +460,11 @@
             <p class="tempo-sheet__value" id="host-tempo-value" aria-live="polite">120 BPM</p>
             <button id="host-tempo-double" class="btn btn--ghost tempo-sheet__scale" type="button" aria-label="Double time — ×2">×2</button>
           </div>
+          <div class="tool-row tempo-pill tempo-sheet__steps" data-group="bpm">
+            <button class="tempo-pill__step" type="button" data-bpm-step="-1" aria-label="Slower: tap for −1 BPM, hold to scroll">−</button>
+            <button class="tempo-pill__value" type="button" aria-live="polite" tabindex="-1">120 BPM</button>
+            <button class="tempo-pill__step" type="button" data-bpm-step="1" aria-label="Faster: tap for +1 BPM, hold to scroll">+</button>
+          </div>
           <label class="fx-slider tempo-sheet__slider">
             <span>Drag or tap the rail</span>
             <input id="host-tempo-range" type="range" min="40" max="200" step="1" value="120" />
@@ -488,6 +478,26 @@
             <button class="chip" type="button" data-tempo="140">140</button>
             <button class="chip" type="button" data-tempo="174">174</button>
           </div>
+        </div>
+      </div>
+
+      <div id="host-key-sheet" class="fx-sheet" hidden>
+        <div class="fx-sheet__card key-sheet">
+          <div class="stage-head">
+            <h2>Key &amp; Scale</h2>
+            <button id="host-key-close" class="btn btn--primary" type="button">Done</button>
+          </div>
+          <div class="tool-row" id="harmony-row">
+            <button class="chip is-picked" type="button" data-scale="major">Major</button>
+            <button class="chip" type="button" data-scale="minor">Minor</button>
+            <button class="chip" type="button" data-scale="pentatonic">Pentatonic</button>
+          </div>
+          <div class="root-picker" id="root-picker">
+            <button id="root-prev" class="chip" type="button" aria-label="Key down">◀</button>
+            <span id="root-name">C</span>
+            <button id="root-next" class="chip" type="button" aria-label="Key up">▶</button>
+          </div>
+          <div class="chips chips--roots" data-group="root" id="root-chips"></div>
         </div>
       </div>
 
@@ -519,7 +529,6 @@
       <header class="controller-bar">
         <button class="btn btn--icon" type="button" data-action="back" title="Hold to leave the session — or tap twice" aria-label="Leave the session (hold or tap twice)">←</button>
         <span class="pill" id="controller-status" data-state="offline">not connected</span>
-        <span class="pill" id="controller-key">C · Major</span>
         <div id="cue-segment" class="cue-segment" role="group" aria-label="Live room or private practice">
           <button class="cue-segment__btn is-on" type="button" data-cue="live" aria-label="Live — the room hears you" aria-pressed="true"><span aria-hidden="true">🔊</span><span class="cue-segment__label">Live</span></button>
           <button class="cue-segment__btn" type="button" data-cue="cue" aria-label="Cue — private practice in headphones" aria-pressed="false"><span aria-hidden="true">🎧</span><span class="cue-segment__label">Cue</span></button>
@@ -527,6 +536,14 @@
         <button id="controller-transport" class="btn btn--icon" type="button" disabled aria-label="Play / stop" aria-pressed="false"></button>
         <button class="btn btn--icon" type="button" data-action="help" title="Gestures and help" aria-label="Gestures and help">?</button>
       </header>
+
+      <div id="controller-ctrl-bar" class="ctrl-bar" role="group" aria-label="Loop length, tempo and key">
+        <span class="ctrl-bar__seg ctrl-bar__seg--static" id="controller-bars">2 bars</span>
+        <span class="ctrl-bar__slot" data-group="bpm">
+          <button class="ctrl-bar__seg tempo-pill__value" type="button" data-tempo-open aria-live="polite">96 BPM</button>
+        </span>
+        <span class="ctrl-bar__seg ctrl-bar__seg--static" id="controller-key">C · Major</span>
+      </div>
 
       <div class="play-bar" id="controller-play-bar">
         <div class="play-bar__modes" data-group="mode">
@@ -579,14 +596,16 @@
             <button id="controller-notes" class="btn btn--ghost tool-sec__edit" type="button" disabled>Edit notes</button>
             <span class="tool-sec__chev" aria-hidden="true"></span>
           </div>
-          <div class="tool-sec__mini inst-carousel" role="group" aria-label="Instrument">
-            <button class="btn btn--ghost inst-carousel__arrow" type="button" data-inst-cycle="-1" aria-label="Previous instrument"></button>
-            <div class="inst-carousel__name chip has-swatch" data-inst-name aria-live="polite"></div>
-            <button class="btn btn--ghost inst-carousel__arrow" type="button" data-inst-cycle="1" aria-label="Next instrument"></button>
-          </div>
           <div class="tool-sec__body">
-            <div class="inst-list" id="controller-instruments">
-              <div class="inst-card" data-card="pad">
+            <div class="inst-chips" id="controller-instruments" role="group" aria-label="Instrument">
+              <button class="chip is-on has-swatch" type="button" data-instrument="pad">Pad</button>
+              <button class="chip has-swatch" type="button" data-instrument="bass">Bass</button>
+              <button class="chip has-swatch" type="button" data-instrument="organ">Organ</button>
+              <button class="chip has-swatch" type="button" data-instrument="kalimba">Kalimba</button>
+              <button class="chip has-swatch" type="button" data-instrument="synth">Synth</button>
+            </div>
+            <div class="inst-cards" id="controller-cards">
+              <div class="inst-card is-on" data-card="pad">
                 <button class="chip is-on has-swatch inst-card__pick" type="button" data-instrument="pad">Pad</button>
 
                 <button class="btn btn--ghost inst-card__more" type="button" data-more="pad">More</button>
@@ -744,6 +763,11 @@
             <p class="tempo-sheet__value" id="controller-tempo-value" aria-live="polite">96 BPM</p>
             <button id="controller-tempo-double" class="btn btn--ghost tempo-sheet__scale" type="button" aria-label="Double time — ×2">×2</button>
           </div>
+          <div class="tool-row tempo-pill tempo-sheet__steps" data-group="bpm">
+            <button class="tempo-pill__step" type="button" data-bpm-step="-1" aria-label="Slower: tap for −1 BPM, hold to scroll">−</button>
+            <button class="tempo-pill__value" type="button" aria-live="polite" tabindex="-1">96 BPM</button>
+            <button class="tempo-pill__step" type="button" data-bpm-step="1" aria-label="Faster: tap for +1 BPM, hold to scroll">+</button>
+          </div>
           <label class="fx-slider tempo-sheet__slider">
             <span>Drag or tap the rail</span>
             <input id="controller-tempo-range" type="range" min="40" max="200" step="1" value="96" />
@@ -803,6 +827,9 @@
         <div id="help-body" class="help-body"></div>
       </div>
     </div>
+
+    <!-- Bottom-of-page scroll cue — shown while more content sits below the fold. -->
+    <div class="scroll-cue" aria-hidden="true">⌄</div>
 
     <script type="module" src="./src/main.js"></script>
   </body>

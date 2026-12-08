@@ -182,7 +182,7 @@ async function checkPadLayout(page, padId, hintId, zonesId, tag) {
   ok('host: rail repaints on root change', before !== after, `${before} -> ${after}`);
 
   // Octave slider (More sheet) re-bakes labels too.
-  await page.evaluate(() => document.querySelector('#instrument-row [data-more="pad"]').click());
+  await page.evaluate(() => document.querySelector('#instrument-cards [data-more="pad"]').click());
   await sleep(300);
   await page.evaluate(() => {
     const slider = document.querySelector('#host-fx-sheet .fx-slider--octave input');
@@ -245,7 +245,7 @@ async function checkPadLayout(page, padId, hintId, zonesId, tag) {
   ok('guest: rail follows host root change', gBefore !== gAfter, `${gBefore} -> ${gAfter}`);
 
   // Guest octave slider re-bakes its own rail.
-  await guest.evaluate(() => document.querySelector('#controller-instruments [data-more="pad"]').click());
+  await guest.evaluate(() => document.querySelector('#controller-cards [data-more="pad"]').click());
   await sleep(300);
   await guest.evaluate(() => {
     const slider = document.querySelector('#controller-fx-sheet .fx-slider--octave input');

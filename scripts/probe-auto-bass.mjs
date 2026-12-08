@@ -30,6 +30,10 @@ try {
   await page.click('#splash-start');
   await page.waitForFunction(() => globalThis.__jam?.audio?.engine?.started === true, { timeout: 20000 });
 
+  // Auto lives on the bass card — pick the bass chip to bring it up.
+  await page.click('#instrument-row [data-instrument="bass"]');
+  await sleep(200);
+
   // First roll: notes land in the host loop and the transport runs.
   await page.click('#btn-auto-bass');
   await sleep(300);
