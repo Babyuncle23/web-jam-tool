@@ -2866,6 +2866,11 @@ input[type='range'] {
    whole unit reads as one instrument. */
 .rhythm-strip {
   position: relative;
+  /* The expanded row-2 overlay and the straddling expand handle paint below
+     the strip's own box over .pad — the strip must win that stack (pad is
+     z:auto later in DOM) and stay under .strip-overlay (6). Track content
+     still clips itself via .rhythm-strip__track's own overflow. */
+  z-index: 5;
   flex: 0 0 var(--strip-h, 48px);
   height: var(--strip-h, 48px);
   border: 4px solid var(--ink);
@@ -2874,7 +2879,7 @@ input[type='range'] {
   background:
     linear-gradient(180deg, rgb(var(--plant-rgb) / 0.22) 0%, transparent 65%),
     var(--bg-panel);
-  overflow: hidden;
+  overflow: visible;
   contain: layout style;
 }
 
@@ -3179,13 +3184,14 @@ input[type='range'] {
   display: none;
 }
 
-/* 4-bar expander: ⌄ handle centered on the strip's bottom edge. */
+/* 4-bar expander: ⌄/⌃ handle straddles the strip's bottom edge — center
+   sits on the border line, so it never covers the notes band above. */
 .strip-expand {
   position: absolute;
   left: 50%;
-  bottom: 0;
+  bottom: -10px;
   transform: translateX(-50%);
-  z-index: 4;
+  z-index: 6;
   width: 64px;
   height: 20px;
   border: none;
@@ -3204,8 +3210,11 @@ input[type='range'] {
 
 /* Expanded second row: an overlay copy of the strip laid across the top of
    .pad — the strip's own box never grows, so scrollH never shifts. */
-.rhythm-strip.is-expanded {
-  overflow: visible;
+.rhythm-strip.is-expanded .strip-expand {
+  /* Row 2's bottom edge is 2× the strip height below the strip's top —
+     center the ⌃ handle on that line instead of row 1's. */
+  top: calc(200% - 10px);
+  bottom: auto;
 }
 
 .strip-row2 {

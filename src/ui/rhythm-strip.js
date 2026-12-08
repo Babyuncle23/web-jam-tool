@@ -463,7 +463,9 @@ export function createRhythmStrip(stageEl, options = {}) {
     // the strip's own offset inside the stage counts too (the guest's
     // .pad-wrap pads it 12px).
     capsule.style.left = `${Math.min(Math.max(0, cx - w / 2), Math.max(0, track.clientWidth - w)) + track.offsetLeft + strip.offsetLeft}px`;
-    capsule.classList.toggle('strip-capsule--row2', expanded && c.step >= span());
+    /* Expanded: the capsule always docks below row 2 — a row-1 selection
+       would otherwise land inside row 2's band and get covered. */
+    capsule.classList.toggle('strip-capsule--row2', expanded);
   }
 
   function showBadge(text, x) {

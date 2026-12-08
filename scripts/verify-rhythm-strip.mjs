@@ -95,6 +95,48 @@ const LAYOUT = `(padSel) => {
   };
 }`;
 
+/* Expanded 2-row occlusion probe: row 2 overlays .pad (0px layout shift)
+   so it must win the paint stack, escape every ancestor clipper, and carry
+   the ⌃ handle centered on its own bottom edge. */
+const OCCLUSION = `(padSel) => {
+  const stage = document.querySelector(padSel).parentElement;
+  const strip = stage.querySelector('.rhythm-strip');
+  const r2 = strip.querySelector('.strip-row2');
+  const handle = strip.querySelector('.strip-expand');
+  const pad = stage.querySelector('.pad');
+  const r2r = r2.getBoundingClientRect();
+  const pr = pad.getBoundingClientRect();
+  const cx = r2r.left + r2r.width / 2;
+  const cy = r2r.top + r2r.height / 2;
+  const hit = document.elementFromPoint(cx, cy);
+  let clippedBy = null;
+  for (let n = r2.parentElement; n; n = n.parentElement) {
+    const cs = getComputedStyle(n);
+    if (!/(hidden|scroll|auto|clip)/.test(cs.overflow + cs.overflowX + cs.overflowY)) continue;
+    const nr = n.getBoundingClientRect();
+    if (r2r.top < nr.top - 1 || r2r.bottom > nr.bottom + 1 || r2r.left < nr.left - 1 || r2r.right > nr.right + 1) {
+      clippedBy = n.id || n.className || n.tagName;
+      break;
+    }
+  }
+  const hr = handle.getBoundingClientRect();
+  const hcy = hr.top + hr.height / 2;
+  const hhit = document.elementFromPoint(hr.left + hr.width / 2, hcy);
+  return {
+    on: strip.classList.contains('is-expanded'),
+    row2Shown: !r2.hidden && r2r.height > 8,
+    hitClass: hit ? String(hit.className || hit.tagName).split(' ')[0] : 'none',
+    hitInStrip: Boolean(hit && hit.closest && hit.closest('.rhythm-strip')),
+    notPad: !(hit && hit.closest && hit.closest('.pad')),
+    clippedBy,
+    overlaysPad: r2r.top < pr.bottom && r2r.bottom > pr.top,
+    barLabels: [...r2.querySelectorAll('.strip-bar > span')].map((s) => s.textContent).join(','),
+    edgeDelta: Math.round(hcy - r2r.bottom),
+    handleHit: hhit === handle || handle.contains(hhit),
+    scrollH: document.scrollingElement.scrollHeight,
+  };
+}`;
+
 const browser = await puppeteer.launch({
   executablePath: CHROME,
   headless: true,
@@ -451,19 +493,93 @@ try {
   check('⌄ expands to 2 rows', expanded.on && expanded.row2, true);
   check('dual playhead carriers when expanded', expanded.carriers, 2);
   check('handle becomes ⌃ collapse', expanded.label, 'Collapse to one row');
+
+  /* Expanded occlusion: row 2 overlays .pad with no layout shift, wins the
+     stack against it, and the ⌃ handle centers on row 2's bottom edge. */
+  const occl390 = await host.evaluate(`(${OCCLUSION})('#host-pad')`);
+  console.log('host 390x844 expanded:', JSON.stringify(occl390));
+  check('host 390x844 row2 painted over pad', occl390.row2Shown && occl390.overlaysPad, true);
+  check('host 390x844 row2 hit-tests inside strip (not pad)', occl390.hitInStrip && occl390.notPad, true);
+  check('host 390x844 row2 unclipped by ancestors', occl390.clippedBy === null, true);
+  check('host 390x844 row2 labels bars 3,4', occl390.barLabels, '3,4');
+  check('host 390x844 ⌃ centered on row2 edge + hittable', Math.abs(occl390.edgeDelta) <= 11 && occl390.handleHit, true);
+  check('host 390x844 expand adds 0px scrollH', occl390.scrollH, 1501);
+
+  /* A row-2 cluster taps open the capsule docked BELOW row 2, and a real
+     diagonal drag row2→row1 crosses the seam end-to-end. __wrapId is the
+     surviving take voice (the earlier swipe-delete ate the other one). */
+  const r2Voice = await host.evaluate(`window.__wrapId`);
+  await host.evaluate(`window.__jam.loopFor('host').moveNote(${JSON.stringify(r2Voice)}, { step: 40 })`);
+  await sleep(300);
+  const r2seg = await host.evaluate(`(() => {
+    const t2 = document.querySelectorAll('.rhythm-strip__track')[1];
+    const seg = t2.querySelector('.cluster__seg');
+    if (!seg) return null;
+    const r = seg.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  })()`);
+  check('row 2 carries a cluster seg', Boolean(r2seg), true);
+  await host.mouse.click(r2seg.x, r2seg.y);
+  await sleep(250);
+  const cap2 = await host.evaluate(`(() => {
+    const cap = document.querySelector('.strip-capsule');
+    const r = cap.getBoundingClientRect();
+    const r2b = document.querySelector('.strip-row2').getBoundingClientRect().bottom;
+    return { shown: !cap.hidden, top: Math.round(r.top), r2bottom: Math.round(r2b) };
+  })()`);
+  console.log('row2 capsule:', JSON.stringify(cap2));
+  check('row2 tap → capsule shown', cap2.shown, true);
+  check('capsule docks below row 2', cap2.top >= cap2.r2bottom - 1, true);
+  /* Diagonal drag: dx > MOVE_SLOP enters 'move', then the row the pointer
+     lands in sets the step's row. Row2 (y) → row1 (y − stripH). */
+  await host.mouse.move(r2seg.x, r2seg.y);
+  await host.mouse.down();
+  await host.mouse.move(r2seg.x + 24, r2seg.y - 48, { steps: 6 });
+  await host.mouse.up();
+  await sleep(300);
+  const rowDrag = await host.evaluate(ownNotes);
+  const r2dragged = rowDrag.find((n) => n.id === r2Voice);
+  check('row2→row1 drag crossed the seam', r2dragged && r2dragged.step < 32, true);
+  /* And back: row1 → row2 puts it in the second half again. */
+  const r1seg = await host.evaluate(`(() => {
+    const t1 = document.querySelectorAll('.rhythm-strip__track')[0];
+    const seg = t1.querySelector('.cluster__seg');
+    if (!seg) return null;
+    const r = seg.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  })()`);
+  if (r1seg) {
+    await host.mouse.move(r1seg.x, r1seg.y);
+    await host.mouse.down();
+    await host.mouse.move(r1seg.x + 24, r1seg.y + 48, { steps: 6 });
+    await host.mouse.up();
+    await sleep(300);
+    const rowDrag2 = await host.evaluate(ownNotes);
+    const r1dragged = rowDrag2.find((n) => n.id === r2Voice);
+    check('row1→row2 drag crossed the seam', r1dragged && r1dragged.step >= 32, true);
+  }
+
+  await host.setViewport({ width: 1366, height: 800 });
+  await sleep(350);
+  const occlD = await host.evaluate(`(${OCCLUSION})('#host-pad')`);
+  console.log('host 1366x800 expanded:', JSON.stringify(occlD));
+  check('host 1366 row2 painted over pad', occlD.row2Shown && occlD.overlaysPad, true);
+  check('host 1366 row2 hit-tests inside strip (not pad)', occlD.hitInStrip && occlD.notPad, true);
+  check('host 1366 row2 unclipped by ancestors', occlD.clippedBy === null, true);
+  check('host 1366 ⌃ on row2 edge + hittable', Math.abs(occlD.edgeDelta) <= 11 && occlD.handleHit, true);
+  check('host 1366 expand adds 0px scrollH', occlD.scrollH, 800);
+  await host.setViewport({ width: 390, height: 844 });
+  await sleep(250);
+
   await host.evaluate(tapExpand);
   await sleep(250);
   check('⌃ collapses back', await host.evaluate(`!document.querySelector('.rhythm-strip').classList.contains('is-expanded')`), true);
-  /* Shared length propagates to guests — restore 2 bars so guest checks
-     keep their /32 step math. */
-  await host.evaluate(`(async () => {
-    for (let i = 0; i < 3 && document.querySelector('.rhythm-strip').dataset.bars !== '2'; i += 1) {
-      document.getElementById('btn-bars').click();
-      await new Promise((r) => setTimeout(r, 300));
-    }
+  const handleHome = await host.evaluate(`(() => {
+    const h = document.querySelector('.strip-expand').getBoundingClientRect();
+    const s = document.querySelector('.rhythm-strip').getBoundingClientRect();
+    return Math.round(h.top + h.height / 2 - s.bottom);
   })()`);
-  await sleep(400);
-  check('loop restored to 2 bars', await host.evaluate(`document.querySelector('.rhythm-strip').dataset.bars`), '2');
+  check('⌄ straddles row-1 bottom edge', Math.abs(handleHome) <= 1, true);
 
   /* Landscape phone = touch device (pointer:coarse) + landscape viewport.
      `isMobile` emulation RELOADS the page (kills __jam.audio) → run the
@@ -484,6 +600,18 @@ try {
   check('host 844x390 strip 44', lm.stripH, 44);
   check('host 844x390 flush dock', lm.flushTop && lm.flushBottom, true);
   check('host 844x390 no scroll', lm.scrollH <= 396 && lm.scrollW <= 845, true);
+  /* Expanded occlusion on the landscape rail (44px strip). */
+  await hostL.evaluate(`document.getElementById('btn-bars').click()`);
+  await sleep(350);
+  await pollExpr(hostL, `({ ok: !document.querySelector('.strip-expand')?.hidden })`);
+  await hostL.evaluate(tapExpand);
+  await sleep(250);
+  const occlHL = await hostL.evaluate(`(${OCCLUSION})('#host-pad')`);
+  console.log('host 844x390 expanded:', JSON.stringify(occlHL));
+  check('host 844x390 row2 painted over pad', occlHL.row2Shown && occlHL.overlaysPad, true);
+  check('host 844x390 row2 hit-tests inside strip (not pad)', occlHL.hitInStrip && occlHL.notPad, true);
+  check('host 844x390 row2 unclipped by ancestors', occlHL.clippedBy === null, true);
+  check('host 844x390 ⌃ on row2 edge + hittable', Math.abs(occlHL.edgeDelta) <= 11 && occlHL.handleHit, true);
   await hostL.close();
 
   /* ---------- GUEST: own-strip gestures reach the host ---------- */
@@ -495,6 +623,20 @@ try {
   await pollExpr(guest, '({ ok: document.getElementById("controller-splash").hidden })');
   await host.bringToFront();
   await sleep(400);
+
+  /* Guest expanded occlusion (host is still at 4 bars — the guest mirrors
+     the shared loop length, so its strip offers the same 2-row view). */
+  await pollExpr(guest, `({ ok: !document.querySelector('.strip-expand')?.hidden })`);
+  await guest.evaluate(tapExpand);
+  await sleep(250);
+  const occlG = await guest.evaluate(`(${OCCLUSION})('#pad')`);
+  console.log('guest 390x844 expanded:', JSON.stringify(occlG));
+  check('guest 390x844 row2 painted over pad', occlG.row2Shown && occlG.overlaysPad, true);
+  check('guest 390x844 row2 hit-tests inside strip (not pad)', occlG.hitInStrip && occlG.notPad, true);
+  check('guest 390x844 row2 unclipped by ancestors', occlG.clippedBy === null, true);
+  check('guest 390x844 ⌃ on row2 edge + hittable', Math.abs(occlG.edgeDelta) <= 11 && occlG.handleHit, true);
+  await guest.evaluate(tapExpand);
+  await sleep(250);
 
   for (const [w, h, wantScroll] of [
     [390, 844, null],
@@ -525,7 +667,27 @@ try {
   check('guest 844x390 strip 44', glm.stripH, 44);
   check('guest 844x390 flush dock', glm.flushTop, true);
   check('guest 844x390 no scroll', glm.scrollH <= 396 && glm.scrollW <= 845, true);
+  await pollExpr(guestL, `({ ok: !document.querySelector('.strip-expand')?.hidden })`);
+  await guestL.evaluate(tapExpand);
+  await sleep(250);
+  const occlGL = await guestL.evaluate(`(${OCCLUSION})('#pad')`);
+  console.log('guest 844x390 expanded:', JSON.stringify(occlGL));
+  check('guest 844x390 row2 painted over pad', occlGL.row2Shown && occlGL.overlaysPad, true);
+  check('guest 844x390 row2 hit-tests inside strip (not pad)', occlGL.hitInStrip && occlGL.notPad, true);
+  check('guest 844x390 row2 unclipped by ancestors', occlGL.clippedBy === null, true);
+  check('guest 844x390 ⌃ on row2 edge + hittable', Math.abs(occlGL.edgeDelta) <= 11 && occlGL.handleHit, true);
   await guestL.close();
+
+  /* Shared length propagates to guests — restore 2 bars so guest checks
+     keep their /32 step math. */
+  await host.evaluate(`(async () => {
+    for (let i = 0; i < 3 && document.querySelector('.rhythm-strip').dataset.bars !== '2'; i += 1) {
+      document.getElementById('btn-bars').click();
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  })()`);
+  await sleep(400);
+  check('loop restored to 2 bars', await host.evaluate(`document.querySelector('.rhythm-strip').dataset.bars`), '2');
   await guest.setViewport({ width: 390, height: 844 });
   await sleep(350);
 
