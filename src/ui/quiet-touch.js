@@ -147,7 +147,7 @@ function softenButtons(root) {
 
 function quietTarget(node) {
   const el =
-    node?.closest?.('.pad, .btn, .chip, .mix-flag, .inst-card, .roll__note, .roll__key, input[type="range"], [role="button"], [role="menuitem"]') ||
+    node?.closest?.('.pad, .btn, .chip, .mix-flag, .inst-card, .roll__note, .roll__key, .rhythm-strip, input[type="range"], [role="button"], [role="menuitem"]') ||
     null;
   // .step is left out: drum cells write on their own pointer path, and the
   // touchstart veto would block pan-y scrolling of the sheet over the grid.
@@ -172,6 +172,9 @@ function wantsClick(el) {
   if (el.tagName === 'LABEL' && el.htmlFor) return false;
   if (el.getAttribute('aria-disabled') === 'true' || el.disabled) return false;
   if (el.closest('.pad')) return false;
+  /* The strip's track is a pure pointer surface — clusters get no clicks.
+     (The capsule lives outside .rhythm-strip and keeps its taps.) */
+  if (el.closest('.rhythm-strip')) return false;
   if (el.matches('.roll__note, .roll__key, input')) return false;
   return el.matches('[role="button"], [role="menuitem"]');
 }
@@ -184,7 +187,7 @@ function wantsClick(el) {
  * native click that now arrives as well is swallowed by suppressClick.
  */
 function keepsVeto(el) {
-  return Boolean(el?.closest?.('.pad, .roll__key, .roll__note, .roll__resize, .sampler-pad, input[type="range"]'));
+  return Boolean(el?.closest?.('.pad, .rhythm-strip__track, .roll__key, .roll__note, .roll__resize, .sampler-pad, input[type="range"]'));
 }
 
 function writeRange(input, clientX) {

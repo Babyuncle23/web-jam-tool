@@ -14,7 +14,7 @@ export const HELP_SECTIONS = [
       { icon: 'tap', keys: 'hold · slide', text: 'X is the note — each column is one step of the session key. Press and slide to move it.' },
       { icon: 'chords', keys: 'chords', text: 'In Chords, X picks the chord root and Y picks triad, sus, 7th or 9th. Bass always plays single roots.' },
       { icon: 'detail', keys: 'labels', text: 'The bottom row names every scale note: gold columns with an octave number are the key note, brighter ones are its fifth.' },
-      { icon: 'next', keys: '‹ ›', text: 'The pad’s ‹ Last ▾ › capsule slides your last take (or a whole instrument layer) by ±1/16; its menu also snaps everything to 1/8.' },
+      { icon: 'next', keys: 'strip', text: 'The rhythm strip above the pad shows your loop on the 1/16 grid: drag a cluster to shift it, hold to sculpt its length, swipe up to delete, tap for fine ‹ ▶ − + controls. Bulk ‹ › and Snap 1/8 live in Edit notes.' },
     ],
   },
   {

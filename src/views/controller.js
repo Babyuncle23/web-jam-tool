@@ -15,6 +15,7 @@ import { JamSocket, EVENTS } from '../network/socket.js';
 import { chipIcon, paintIconButton, setIconLabel } from '../ui/icons.js';
 import { createDrumGrid } from '../ui/drum-grid.js';
 import { renderNoteRoll, rollSelection, scrollRollToMidi, selectRollNotes, setRollPlayhead, setRollSelectMode, ROLL_KEY_PX, ROLL_RPAD_PX } from '../ui/note-roll.js';
+import { createRhythmStrip } from '../ui/rhythm-strip.js';
 import { createSampleGrid } from '../ui/sample-grid.js';
 import { pressable, setControlEnabled, bindHoldTap, bindHoldRepeat } from '../ui/quiet-touch.js';
 import { createTapTempo } from '../ui/tap-tempo.js';
@@ -28,8 +29,10 @@ export async function createControllerView({ code, name } = {}) {
     status: document.getElementById('controller-status'),
     key: document.getElementById('controller-key'),
     label: document.getElementById('controller-harmony-label'),
-    barLabel: document.getElementById('controller-bar-label'),
-    beatDots: document.getElementById('controller-beat-dots'),
+    nudgePrev: document.getElementById('controller-nudge-prev'),
+    nudgeScope: document.getElementById('controller-nudge-scope'),
+    nudgeNext: document.getElementById('controller-nudge-next'),
+    snapEighths: document.getElementById('controller-snap-eighths'),
     zones: document.getElementById('controller-y-zones'),
     hint: document.getElementById('pad-hint'),
     screen: document.getElementById('controller-screen'),
@@ -246,7 +249,7 @@ export async function createControllerView({ code, name } = {}) {
     syncHintSeen();
     syncScaleGrid();
     syncPadPaused();
-    syncNudgeCapsule();
+    syncStrip();
     syncCueChrome();
   }
 
@@ -325,7 +328,7 @@ export async function createControllerView({ code, name } = {}) {
     syncGuestHistory();
     el.splash.hidden = true;
     el.splash.dataset.phase = 'ready';
-    syncNudgeCapsule();
+    syncStrip();
     syncCueChrome();
   }
 
@@ -1108,25 +1111,6 @@ export async function createControllerView({ code, name } = {}) {
   /** Tempo for the local 16th extrapolation — pulse.bpm, else the snapshot's. */
   let guestTickBpm = 96;
 
-  function paintGuestBeats(step) {
-    const beat = step == null || step < 0 ? -1 : Math.floor((Math.floor(step) % 16) / 4);
-    const dots = el.beatDots?.children;
-    if (!dots) return;
-    for (let i = 0; i < dots.length; i += 1) {
-      const on = i === beat;
-      if (dots[i].classList.contains('is-on') !== on) dots[i].classList.toggle('is-on', on);
-    }
-  }
-
-  function paintGuestBar(step) {
-    if (!(step >= 0)) return;
-    guestStep = step;
-    const total = Math.max(1, Math.round(state.noteSteps / 16));
-    const text = `Bar ${(Math.floor(step / 16) % total) + 1} / ${total}`;
-    if (el.barLabel.textContent !== text) el.barLabel.textContent = text;
-    paintGuestBeats(step);
-  }
-
   let lastBeatSeconds = 0;
 
   function syncGuestPulse(running, step = 0, { retune = false } = {}) {
@@ -1179,9 +1163,18 @@ export async function createControllerView({ code, name } = {}) {
   /** The paint work of one tick — wire pulses and local interpolation both
      run through here so the two paths look identical. */
   function applyPulseStep(step, running) {
-    paintGuestBar(step);
+    if (step >= 0) guestStep = step;
     if (typeof running === 'boolean') syncGuestTransport(running);
-    syncGuestPulse(Boolean(running), step);
+    const on = Boolean(running);
+    syncGuestPulse(on, step);
+    /* The strip's carrier leaf retunes itself — this call only writes DOM on
+       start/stop, tempo change, steps change, or >45ms drift. */
+    strip?.tick({
+      step: Math.max(0, step),
+      running: on,
+      beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)),
+      steps: Math.max(1, state.noteSteps || 16),
+    });
     renderer.setLitStep(running ? step % Math.max(1, state.noteSteps) : -1);
     // Recorded hits flash the pads they fire on — the same cue the host gets.
     // Gate hits stay lit for their real (fractional) hold length.
@@ -1625,13 +1618,17 @@ export async function createControllerView({ code, name } = {}) {
     if (typeof payload?.transport === 'boolean') syncGuestTransport(payload.transport);
     if (Number.isFinite(Number(payload?.loopBars))) {
       state.noteSteps = Number(payload.loopBars);
-      if (guestStep != null) paintGuestBar(guestStep);
+      if (guestStep != null) {
+        strip?.tick({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps) });
+      }
     }
     if (payload?.loopNotes && typeof payload.loopNotes === 'object') {
       const pack = payload.loopNotes;
       if (Number.isFinite(Number(pack.noteSteps))) {
         state.noteSteps = Number(pack.noteSteps);
-        if (guestStep != null) paintGuestBar(guestStep);
+        if (guestStep != null) {
+          strip?.tick({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps) });
+        }
       }
       const players = pack.players && typeof pack.players === 'object' ? pack.players : {};
       const version = Number(pack.v);
@@ -1695,8 +1692,8 @@ export async function createControllerView({ code, name } = {}) {
         const added = pack.addedFor?.[state.peerId];
         if (added?.length) selectRollNotes(el.noteTape, added);
       }
-      // Marks and hasLastTake both feed the scope — sync after the rebuild.
-      syncNudgeCapsule();
+      // Marks and hasLastTake both feed the strip and the nudge row.
+      syncStrip();
     }
     updateKey();
     // Root / scale / octaves may all have shifted above — the label rail
@@ -2276,38 +2273,91 @@ export async function createControllerView({ code, name } = {}) {
     else openGuestClearPopover();
   });
 
-  /* ‹ Last ▾ › — the same nudge capsule the host carries: a SIBLING overlay
-     of .pad (quiet-touch vetoes clicks inside the pad, and overflow:hidden
-     would clip the scope menu). The host stays authoritative — the buttons
-     only send controls; the loopNotes echo repaints the scope. */
-  const nudgeCap = document.createElement('div');
-  nudgeCap.className = 'pad-nudge';
-  nudgeCap.hidden = true;
-  const nudgePrev = pressable('pad-nudge__btn pad-nudge__prev');
-  nudgePrev.setAttribute('aria-label', 'Shift earlier — nudge the take back one 1/16');
-  nudgePrev.append(chipIcon('prev'));
-  const nudgeMenuBtn = pressable('pad-nudge__btn pad-nudge__menu');
-  nudgeMenuBtn.setAttribute('aria-haspopup', 'menu');
-  nudgeMenuBtn.setAttribute('aria-expanded', 'false');
-  const nudgeText = document.createElement('span');
-  nudgeText.className = 'pad-nudge__text';
-  nudgeText.textContent = 'Last';
-  const nudgeCaret = document.createElement('span');
-  nudgeCaret.className = 'pad-nudge__caret';
-  nudgeCaret.textContent = '▾';
-  nudgeCaret.setAttribute('aria-hidden', 'true');
-  nudgeMenuBtn.append(nudgeText, nudgeCaret);
-  const nudgeNext = pressable('pad-nudge__btn pad-nudge__next');
-  nudgeNext.setAttribute('aria-label', 'Shift later — nudge the take forward one 1/16');
-  nudgeNext.append(chipIcon('next'));
-  nudgeCap.append(nudgePrev, nudgeMenuBtn, nudgeNext);
-  el.pad.insertAdjacentElement('afterend', nudgeCap);
+  /* The docked 1D rhythm strip replaces the old ‹ Last ▾ › capsule: own
+     recorded marks render as draggable clusters above the pad; the buttons
+     that used to float over the pad now live in the Edit notes sheet. The
+     host stays authoritative — gestures send controls and optimistic-mark
+     the strip; the loopNotes echo repaints. */
+  const strip = createRhythmStrip(el.pad.parentElement, {
+    hardLite: () => Boolean(state.lite),
+    onShift: (ids, delta, tag) => guestClusterShift(ids, delta, tag),
+    onResize: (ids, duration, tag) => guestClusterResize(ids, duration, tag),
+    onRemove: (ids) => guestClusterRemove(ids),
+  });
   let nudgePop = null;
 
+  /** Echo flicker guard: a shareLoop pack built before our final send can
+     land after pointerup with pre-drag positions — for ~250ms re-pin those
+     voices to where the next echo will put them. `from` collects every
+     stale position seen across the drag. */
+  const echoGuard = new Map(); // voiceId -> {from:Set, to, until}
+  function guardMark(note) {
+    const g = echoGuard.get(note.voiceId);
+    if (!g) return note;
+    const now = performance.now();
+    if (now > g.until || note.step === g.to) {
+      echoGuard.delete(note.voiceId);
+      return note;
+    }
+    if (g.from.has(note.step)) {
+      const span = (note.endStep - note.step + state.noteSteps * 2) % state.noteSteps;
+      return { ...note, step: g.to, endStep: (g.to + span) % state.noteSteps };
+    }
+    return note;
+  }
+
+  function guestClusterShift(ids, delta, tag) {
+    const steps = Math.round(Number(delta) || 0);
+    if (!steps || !state.audioReady) return;
+    for (const mark of state.marks) {
+      if (!ids.includes(mark.voiceId) || mark.owner !== state.peerId) continue;
+      const g = echoGuard.get(mark.voiceId) ?? { from: new Set(), to: mark.step, until: 0 };
+      g.from.add(mark.step);
+      const span = (mark.endStep - mark.step + state.noteSteps * 2) % state.noteSteps;
+      mark.step = (mark.step + steps + state.noteSteps) % state.noteSteps;
+      mark.endStep = (mark.step + span) % state.noteSteps;
+      g.to = mark.step;
+      g.until = performance.now() + 250;
+      echoGuard.set(mark.voiceId, g);
+    }
+    socket.sendControl({ clusterShift: { voices: ids, delta: steps, drag: tag } });
+  }
+
+  function guestClusterResize(ids, duration, tag) {
+    if (!state.audioReady) return;
+    for (const mark of state.marks) {
+      if (!ids.includes(mark.voiceId) || mark.owner !== state.peerId) continue;
+      mark.endStep = (mark.step + duration) % state.noteSteps;
+    }
+    socket.sendControl({ clusterResize: { voices: ids, duration, drag: tag } });
+  }
+
+  function guestClusterRemove(ids) {
+    if (!state.audioReady) return;
+    state.marks = state.marks.filter(
+      (mark) => !(mark.owner === state.peerId && ids.includes(mark.voiceId)),
+    );
+    socket.sendControl({ clusterRemove: ids });
+  }
+
+  /** The strip paints this guest's own marks for the current view. */
+  function syncStrip() {
+    const mode = state.padMode;
+    const instrument = mode === 'sampler' ? SAMPLER_INSTRUMENT : normalizeInstrument(state.instrument);
+    const notes =
+      mode === 'fx'
+        ? []
+        : state.marks
+            .filter((mark) => mark.owner === state.peerId && storedInstrument(mark.instrument) === instrument)
+            .map(guardMark);
+    strip.setData({ notes, steps: Math.max(1, state.noteSteps || 16), mode, instrument });
+    syncNudgeRow();
+  }
+
   /**
-   * The capsule's effective scope from what the host reported: the pick
-   * only sticks while its side has notes — a live last take wins 'last',
-   * else the current instrument layer, else the capsule hides.
+   * The bulk-timing row's effective scope from what the host reported: the
+   * pick only sticks while its side has notes — a live last take wins
+   * 'last', else the current instrument layer, else the row idles.
    */
   function nudgeScopeState() {
     const mine = loopPlayers.get(state.peerId);
@@ -2322,19 +2372,21 @@ export async function createControllerView({ code, name } = {}) {
     return null;
   }
 
-  function syncNudgeCapsule() {
-    const st = state.audioReady && state.padMode === 'notes' ? nudgeScopeState() : null;
-    nudgeCap.hidden = !st;
-    el.pad.classList.toggle('has-nudge', Boolean(st));
+  function syncNudgeRow() {
+    const st = state.audioReady ? nudgeScopeState() : null;
+    el.nudgePrev.disabled = !st;
+    el.nudgeNext.disabled = !st;
+    el.snapEighths.disabled = !st;
+    el.nudgeScope.disabled = !st;
     if (!st) {
       nudgePop?.close();
+      el.nudgeScope.textContent = 'Last';
       return;
     }
-    const instLabel = clearTargetLabel(st.instrument);
-    nudgeText.textContent = st.scope === 'last' ? 'Last' : instLabel;
-    nudgeMenuBtn.setAttribute(
+    el.nudgeScope.textContent = st.scope === 'last' ? 'Last' : 'Layer';
+    el.nudgeScope.setAttribute(
       'aria-label',
-      st.scope === 'last' ? 'Nudge scope — last take' : `Nudge scope — whole ${instLabel} layer`,
+      st.scope === 'last' ? 'Nudge scope — last take' : `Nudge scope — whole ${clearTargetLabel(st.instrument)} layer`,
     );
   }
 
@@ -2350,7 +2402,7 @@ export async function createControllerView({ code, name } = {}) {
     const instLabel = clearTargetLabel(st.instrument);
     const pick = (scope) => () => {
       state.nudgeScope = scope;
-      syncNudgeCapsule();
+      syncNudgeRow();
     };
     const rows = [
       {
@@ -2367,21 +2419,19 @@ export async function createControllerView({ code, name } = {}) {
         disabled: !st.layer,
         action: pick('layer'),
       },
-      {
-        id: 'snap',
-        label: 'Snap to 1/8',
-        summary: st.scope === 'last' ? 'Last take onto eighth notes' : `${instLabel} layer onto eighth notes`,
-        action: () => socket.sendControl({ snapEighths: { scope: st.scope, instrument: st.instrument } }),
-      },
     ];
-    nudgePop = openClearPopover(nudgeMenuBtn, { mount: el.screen, rows });
+    nudgePop = openClearPopover(el.nudgeScope, { mount: el.notesSheet, rows });
   }
 
-  nudgePrev.addEventListener('click', () => sendNudge(-1));
-  nudgeNext.addEventListener('click', () => sendNudge(+1));
-  nudgeMenuBtn.addEventListener('click', () => {
+  el.nudgePrev.addEventListener('click', () => sendNudge(-1));
+  el.nudgeNext.addEventListener('click', () => sendNudge(+1));
+  el.nudgeScope.addEventListener('click', () => {
     if (nudgePop?.isOpen) nudgePop.close();
     else openNudgeMenu();
+  });
+  el.snapEighths.addEventListener('click', () => {
+    const st = nudgeScopeState();
+    if (st) socket.sendControl({ snapEighths: { scope: st.scope, instrument: st.instrument } });
   });
 
   el.loopUndo.addEventListener('click', () => socket.sendControl({ history: 'undo' }));

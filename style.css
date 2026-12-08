@@ -1414,16 +1414,19 @@ input[type='range'] {
   flex-direction: column;
   flex: 0 0 auto;
   min-width: 0;
-  /* Anchors the ‹ Last ▾ › capsule — it overlays the pad from outside. */
+  /* Anchors the rhythm strip's .strip-overlay — it overlays the pad from outside. */
   position: relative;
+  --strip-h: 48px;
 }
 
 /* Must out-specify `.pad { height: 100% }` — otherwise the pad collapses to
-   the canvas's intrinsic bitmap height and the grid stripes end early. */
+   the canvas's intrinsic bitmap height and the grid stripes end early.
+   The docked rhythm strip eats --strip-h out of the pad's 56vh share so the
+   total stage height (and the scroll offset) never shifts. */
 .pad-stage .host-pad {
   flex: 0 0 auto;
-  height: 56vh;
-  min-height: 300px;
+  height: calc(56vh - var(--strip-h, 48px));
+  min-height: calc(300px - var(--strip-h, 48px));
 }
 
 .pad-mode {
@@ -2630,9 +2633,16 @@ input[type='range'] {
   padding: 0 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  /* Anchors the ‹ Last ▾ › capsule — it overlays the pad from outside. */
+  /* No gap above the pad — the rhythm strip docks flush against it; the
+     mode row re-adds its own margin below. */
+  gap: 0;
+  /* Anchors the rhythm strip's .strip-overlay — it overlays the pad from outside. */
   position: relative;
+  --strip-h: 48px;
+}
+
+.pad-wrap > .pad-mode {
+  margin-top: 8px;
 }
 
 .pad-wrap > .pad {
@@ -2646,7 +2656,8 @@ input[type='range'] {
   width: 100%;
   height: 100%;
   contain: layout style paint;
-  border-radius: 20px;
+  /* Square top corners meet the rhythm strip's flat bottom — one frame. */
+  border-radius: 0 0 20px 20px;
   border: 1px solid var(--line);
   background:
     linear-gradient(180deg, rgb(var(--plant-rgb) / 0.18) 0%, transparent 42%),
@@ -2759,43 +2770,341 @@ input[type='range'] {
   pointer-events: none;
 }
 
-.bar-readout {
+/* ---------- 1D rhythm strip (docked above .pad) ---------- */
+
+/* Flush docking: the strip carries the frame's rounded top corners and its
+   own 4px border; `.pad`'s squared top + own border close the joint. The
+   whole unit reads as one instrument. */
+.rhythm-strip {
+  position: relative;
+  flex: 0 0 var(--strip-h, 48px);
+  height: var(--strip-h, 48px);
+  border: 4px solid var(--ink);
+  border-bottom: none;
+  border-radius: 20px 20px 0 0;
+  background:
+    linear-gradient(180deg, rgb(var(--plant-rgb) / 0.22) 0%, transparent 65%),
+    var(--bg-panel);
+  overflow: hidden;
+  contain: layout style;
+}
+
+.rhythm-strip.is-locked {
+  opacity: 0.55;
+}
+
+.rhythm-strip__ruler {
   position: absolute;
-  top: 12px;
-  left: 14px;
-  z-index: 2;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.strip-bars {
+  position: absolute;
+  inset: 0;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
+}
+
+.strip-bar {
+  flex: 1 1 0;
+  position: relative;
+  border-left: 1px solid rgb(var(--ink-rgb) / 0.3);
+}
+
+.strip-bar:first-child {
+  border-left: none;
+}
+
+.strip-bar > span {
+  position: absolute;
+  top: 2px;
+  left: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+}
+
+/* Beat lines (every 4 steps) always visible; the fine 16th ticks show on a
+   single bar and are revealed while dragging on longer loops. */
+.strip-ticks {
+  position: absolute;
+  inset: 0;
+}
+
+.strip-ticks--4 {
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgb(var(--ink-rgb) / 0.16) 0 1px,
+    transparent 1px calc(100% / var(--steps, 16) * 4)
+  );
+}
+
+.strip-ticks--16 {
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgb(var(--ink-rgb) / 0.1) 0 1px,
+    transparent 1px calc(100% / var(--steps, 16))
+  );
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.rhythm-strip[data-bars='1'] .strip-ticks--16,
+.rhythm-strip.is-dragging .strip-ticks--16 {
+  opacity: 1;
+}
+
+.rhythm-strip__track {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  z-index: 2;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* The single composited playhead leaf: a full-width element sliding
+   translateX(-100%) → 0 whose right edge is the 2px playhead line.
+   --loop-seconds/--loop-delay are written only on retunes. */
+.rhythm-strip__carrier {
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  will-change: transform;
   pointer-events: none;
 }
 
-.bar-label {
-  margin: 0;
-  font-size: clamp(28px, 6vw, 52px);
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  line-height: 1;
-  text-shadow: 3px 3px 0 var(--bg-elevated);
+.rhythm-strip.is-running .rhythm-strip__carrier {
+  animation: strip-loop var(--loop-seconds, 2s) linear var(--loop-delay, 0s)
+    infinite;
 }
 
-.beat-dots {
-  display: flex;
-  gap: 10px;
+.rhythm-strip__carrier::after {
+  content: '';
+  position: absolute;
+  right: -1px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--sun);
+  box-shadow: 0 0 7px rgb(var(--sun-rgb) / 0.85);
 }
 
-.beat-dot {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
+@keyframes strip-loop {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+/* A cluster is a full-width positioning layer; its .cluster__seg parts are
+   the visible bars (head + tail across the wrap seam). */
+.rhythm-strip__cluster {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: var(--strip-z, 10);
+  pointer-events: none;
+}
+
+.cluster__seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 4px;
+  background: var(--cluster-color, var(--sun));
+  border: 1px solid rgb(var(--ink-rgb) / 0.55);
   box-sizing: border-box;
-  background: var(--bg-elevated);
-  border: 3px solid var(--ink);
 }
 
-.beat-dot.is-on {
-  background: var(--ink);
+.cluster__seg--head {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.cluster__seg--tail {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  opacity: 0.85;
+}
+
+.rhythm-strip__cluster.is-selected .cluster__seg {
+  box-shadow:
+    0 0 0 2px rgb(var(--ink-rgb) / 0.9),
+    0 0 10px rgb(var(--sun-rgb) / 0.5);
+}
+
+.rhythm-strip__cluster.is-playing .cluster__seg {
+  filter: brightness(1.5);
+}
+
+.rhythm-strip__cluster.is-dragging .cluster__seg {
+  filter: brightness(1.25);
+}
+
+.rhythm-strip__cluster.is-held .cluster__seg {
+  animation: strip-cluster-held 0.55s ease-in-out infinite alternate;
+}
+
+@keyframes strip-cluster-held {
+  from {
+    filter: brightness(1);
+  }
+  to {
+    filter: brightness(1.6);
+  }
+}
+
+/* Swipe-up delete: the cluster itself carries the danger state — never
+   clipped even 52px under the viewport top in landscape. */
+.rhythm-strip__cluster.is-danger .cluster__seg {
+  background: var(--danger);
+}
+
+.rhythm-strip__cluster.is-danger::after {
+  content: '🗑';
+  position: absolute;
+  left: var(--hx, 0);
+  top: -1px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.strip-bar.is-bar-on > span {
+  color: var(--sun);
+  text-shadow: 0 0 8px rgb(var(--sun-rgb) / 0.8);
+}
+
+.rhythm-strip__hint {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+
+.rhythm-strip__hint[hidden] {
+  display: none;
+}
+
+/* The overlay hosts the floating capsule + drag badge — a sibling layer
+   over the stage so nothing clips it (the strip's own overflow:hidden is
+   only for the track). */
+.strip-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.strip-capsule {
+  position: absolute;
+  top: calc(var(--strip-h, 48px) + 4px);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(18, 24, 14, 0.72);
+  border: 1px solid rgba(242, 236, 216, 0.16);
+  color: var(--ink);
+  pointer-events: auto;
+}
+
+.strip-capsule[hidden] {
+  display: none;
+}
+
+.strip-cap-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-weight: 800;
+  font-size: 18px;
+  cursor: pointer;
+}
+
+.strip-cap-btn:active {
+  background: rgb(var(--ink-rgb) / 0.12);
+}
+
+.strip-cap-btn--danger {
+  color: var(--danger);
+}
+
+.strip-cap-btn[hidden] {
+  display: none;
+}
+
+.strip-badge {
+  position: absolute;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(18, 24, 14, 0.82);
+  border: 1px solid rgba(242, 236, 216, 0.18);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.strip-badge[hidden] {
+  display: none;
+}
+
+/* Bulk timing row inside the Edit notes .stage-bar — a full-width flex
+   group so the ‹ scope › + Snap controls wrap cleanly at 320px and in the
+   landscape rail. */
+.nudge-row {
+  flex: 1 1 100%;
+  display: flex;
+  gap: 6px;
+}
+
+.nudge-row .btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 44px;
+}
+
+/* Narrow phones (≤380px ≈ 320px handsets): strip to 44px. */
+@media (max-width: 380px) {
+  .pad-stage,
+  .pad-wrap {
+    --strip-h: 44px;
+  }
+}
+
+/* Guest pad squeeze guard on 568px-tall phones: slim only the guest's mode
+   row (inside .pad-wrap) so the pad keeps ≥210px — 56vh(318) − strip 44 −
+   row ~53 − margin 8 ≈ 213px. The host's stage must keep its old 67px mode
+   row or the scroll offset shifts. */
+@media (max-width: 380px) {
+  .pad-wrap > .pad-mode {
+    padding: 3px 8px;
+  }
+
+  .pad-wrap > .pad-mode .pad-mode__chips .chip {
+    min-height: 44px;
+    padding: 4px 10px;
+  }
 }
 
 .harmony-label {
@@ -2836,103 +3145,6 @@ input[type='range'] {
   color: var(--ink);
   font-weight: 700;
   text-shadow: 0 0 10px rgb(var(--sun-rgb) / 0.9);
-}
-
-/* ---------- ‹ Last ▾ › nudge capsule ---------- */
-
-/* The scope pill over the pad's top-right corner — a SIBLING of .pad,
-   never a child: quiet-touch vetoes clicks inside the pad and its
-   overflow:hidden would clip the scope menu anyway. Same translucent
-   plating as .pad__hint; buttons keep 44px hit areas. */
-.pad-nudge {
-  position: absolute;
-  top: 8px;
-  right: 10px;
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 999px;
-  background: rgba(18, 24, 14, 0.72);
-  border: 1px solid rgba(242, 236, 216, 0.16);
-  color: var(--ink);
-  transition: opacity 0.15s ease;
-}
-
-.pad-nudge[hidden] {
-  display: none;
-}
-
-/* .pad-wrap's 12px side padding puts the pad edge 12px in — keep the same
-   10px visual inset the host's unpadded .pad-stage gets. */
-.pad-wrap > .pad-nudge {
-  right: 22px;
-}
-
-.pad-nudge__btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 44px;
-  height: 44px;
-  padding: 0 4px;
-  border-radius: 999px;
-  font-weight: 800;
-  cursor: pointer;
-}
-
-.pad-nudge__btn:active {
-  background: rgb(var(--ink-rgb) / 0.12);
-}
-
-.pad-nudge__btn .ico {
-  width: 22px;
-  height: 22px;
-}
-
-.pad-nudge__menu {
-  gap: 4px;
-}
-
-.pad-nudge__text {
-  max-width: 92px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  line-height: 1;
-}
-
-.pad-nudge__caret {
-  font-size: 12px;
-  line-height: 1;
-}
-
-/* Narrow phones: the word goes, the ▾ button keeps its 44px area — no
-   overlap with .bar-readout at 320px. */
-@media (max-width: 380px) {
-  .pad-nudge__text {
-    display: none;
-  }
-}
-
-/* A finger on the pad dims the capsule and drops its hit areas — a stray
-   touch mid-gesture can't nudge under the player's hand. */
-.pad.is-active ~ .pad-nudge {
-  pointer-events: none;
-  opacity: 0.25;
-}
-
-/* A locked pad keeps the whole surface dead — capsule with it. */
-.pad.is-locked ~ .pad-nudge {
-  display: none;
-}
-
-/* Chords mode: the '9' zone label would sit right under the capsule — the
-   column slides below its 52px bottom and stays inside its own quarter. */
-.pad.has-nudge .y-zones {
-  top: 56px;
 }
 
 /* ---------- Sampler pads ---------- */
@@ -3345,7 +3557,6 @@ input[type='range'] {
 }
 
 /* In sampler mode the pad's note chrome would sit on top of the pads. */
-.pad.is-sampler .bar-readout,
 .pad.is-sampler .harmony-label,
 .pad.is-sampler .y-zones {
   display: none;
@@ -4348,6 +4559,12 @@ input[type='range'] {
     flex: 1 1 auto;
     min-height: 0;
     height: auto;
+  }
+
+  /* Landscape hands height to play space — the strip drops to 44px. */
+  .pad-stage,
+  .pad-wrap {
+    --strip-h: 44px;
   }
 
   .host-tools {

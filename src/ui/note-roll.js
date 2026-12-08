@@ -231,7 +231,7 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
  * the head ends flat at the last step, the tail continues from step 0.
  * 'main' is an unwrapped note's only segment.
  */
-function wrapSegments(note, duration, steps) {
+export function wrapSegments(note, duration, steps) {
   const head = Math.max(1, Math.min(duration, steps - note.step));
   if (head >= duration) return [{ start: note.step, len: duration, part: 'main' }];
   return [
@@ -476,7 +476,7 @@ export function setRollPlayhead(scrollEl, step) {
   head.style.transform = `translateX(${step * stepSize(scrollEl)}px) translateX(-50%)`;
 }
 
-function noteDuration(note, steps) {
+export function noteDuration(note, steps) {
   let duration = (note.endStep ?? note.step + 1) - note.step;
   if (duration <= 0) duration += steps;
   return Math.max(1, Math.min(steps, duration));

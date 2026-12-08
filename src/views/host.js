@@ -67,6 +67,7 @@ import {
 import { TouchPad, TouchPadRenderer } from '../ui/touch-pad.js';
 import { paintIconButton, chipIcon, setIconLabel } from '../ui/icons.js';
 import { renderNoteRoll, rollSelection, scrollRollToMidi, selectRollNotes, setRollPlayhead, setRollSelectMode, setRollUndoPreview, ROLL_KEY_PX, ROLL_RPAD_PX } from '../ui/note-roll.js';
+import { createRhythmStrip } from '../ui/rhythm-strip.js';
 import { createSampleGrid } from '../ui/sample-grid.js';
 import { createDrumGrid } from '../ui/drum-grid.js';
 import { pressable, setControlEnabled, bindHoldTap, bindHoldRepeat } from '../ui/quiet-touch.js';
@@ -157,8 +158,10 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     pad: document.getElementById('host-pad'),
     canvas: document.getElementById('host-pad-canvas'),
     label: document.getElementById('harmony-label'),
-    barLabel: document.getElementById('bar-label'),
-    beatDots: document.getElementById('beat-dots'),
+    nudgePrev: document.getElementById('host-nudge-prev'),
+    nudgeScope: document.getElementById('host-nudge-scope'),
+    nudgeNext: document.getElementById('host-nudge-next'),
+    snapEighths: document.getElementById('host-snap-eighths'),
     zones: document.getElementById('host-y-zones'),
     log: document.getElementById('host-log'),
     peers: document.getElementById('host-peers'),
@@ -549,7 +552,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     syncHintSeen();
     syncScaleGrid();
     syncPadPaused();
-    syncNudgeCapsule();
+    syncStrip();
   }
 
   /* ---------- Sequencer ---------- */
@@ -954,8 +957,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     if (!el.drumsSheet.hidden) drumGrid.setLit(step);
     const running = Boolean(audio?.engine.transportRunning);
     const shown = running && step >= 0 ? step % Math.max(1, state.noteSteps) : parkedLoopStep();
-    paintBar(shown);
     paintNotePlayhead(step);
+    strip?.tick({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps });
     syncPadPulse(running, step);
     renderer.setLitStep(running && step >= 0 ? step % Math.max(1, state.noteSteps) : -1);
   }
@@ -984,32 +987,6 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       void pad.offsetWidth;
       pad.classList.add('is-pulsing');
     }
-  }
-
-  function loopBarCount() {
-    return Math.max(1, Math.round(state.noteSteps / 16));
-  }
-
-  function formatBar(step) {
-    if (step == null || step < 0) return 'Bar —';
-    const total = loopBarCount();
-    return `Bar ${(Math.floor(step / 16) % total) + 1} / ${total}`;
-  }
-
-  function paintBeatDots(step) {
-    const beat = step == null || step < 0 ? -1 : Math.floor((Math.floor(step) % 16) / 4);
-    const dots = el.beatDots?.children;
-    if (!dots) return;
-    for (let i = 0; i < dots.length; i += 1) {
-      const on = i === beat;
-      if (dots[i].classList.contains('is-on') !== on) dots[i].classList.toggle('is-on', on);
-    }
-  }
-
-  function paintBar(step) {
-    const text = formatBar(step);
-    if (el.barLabel.textContent !== text) el.barLabel.textContent = text;
-    paintBeatDots(text === 'Bar —' ? null : step);
   }
 
   function transportAbsoluteStep() {
@@ -2472,38 +2449,35 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     else openHostClearPopover();
   });
 
-  /* ‹ Last ▾ › — the nudge capsule pinned over the pad's top-right corner.
-     A SIBLING of .pad, never a child: quiet-touch vetoes clicks inside the
-     pad and its overflow:hidden would clip the scope menu anyway. */
+  /* The docked 1D rhythm strip replaces the old ‹ Last ▾ › capsule: the
+     pad's recorded loop renders as draggable time clusters directly above
+     the pad; bulk ‹ › + Snap 1/8 moved into the Edit notes sheet. */
   const NUDGE_MERGE_MS = 1500;
-  const nudgeCap = document.createElement('div');
-  nudgeCap.className = 'pad-nudge';
-  nudgeCap.hidden = true;
-  const nudgePrev = pressable('pad-nudge__btn pad-nudge__prev');
-  nudgePrev.setAttribute('aria-label', 'Shift earlier — nudge the take back one 1/16');
-  nudgePrev.append(chipIcon('prev'));
-  const nudgeMenuBtn = pressable('pad-nudge__btn pad-nudge__menu');
-  nudgeMenuBtn.setAttribute('aria-haspopup', 'menu');
-  nudgeMenuBtn.setAttribute('aria-expanded', 'false');
-  const nudgeText = document.createElement('span');
-  nudgeText.className = 'pad-nudge__text';
-  nudgeText.textContent = 'Last';
-  const nudgeCaret = document.createElement('span');
-  nudgeCaret.className = 'pad-nudge__caret';
-  nudgeCaret.textContent = '▾';
-  nudgeCaret.setAttribute('aria-hidden', 'true');
-  nudgeMenuBtn.append(nudgeText, nudgeCaret);
-  const nudgeNext = pressable('pad-nudge__btn pad-nudge__next');
-  nudgeNext.setAttribute('aria-label', 'Shift later — nudge the take forward one 1/16');
-  nudgeNext.append(chipIcon('next'));
-  nudgeCap.append(nudgePrev, nudgeMenuBtn, nudgeNext);
-  el.pad.insertAdjacentElement('afterend', nudgeCap);
+  const strip = createRhythmStrip(el.pad.parentElement, {
+    hardLite: () => Boolean(lite?.coarseTouch),
+    onShift: (ids, delta, tag) => applyClusterShift('host', ids, delta, tag),
+    onResize: (ids, duration, tag) => applyClusterResize('host', ids, duration, tag),
+    onRemove: (ids) => applyClusterRemove('host', ids),
+  });
   let nudgePop = null;
 
+  /** The strip paints the host's own recorded notes for the current view. */
+  function syncStrip() {
+    const mode = state.padMode;
+    const recorder = recorderFor('host');
+    const instrument = mode === 'sampler' ? SAMPLER_INSTRUMENT : normalizeInstrument(state.instrument);
+    const notes =
+      mode === 'fx' || !recorder
+        ? []
+        : recorder.notes().filter((note) => storedInstrument(note.instrument) === instrument);
+    strip.setData({ notes, steps: state.noteSteps, mode, instrument });
+    syncNudgeRow();
+  }
+
   /**
-   * The capsule's effective scope. The stored pick is only a preference —
-   * when it points at nothing the live notes decide: an armed last take
-   * wins, else the current instrument layer, else the capsule hides.
+   * The bulk-timing row's effective scope. The stored pick is only a
+   * preference — when it points at nothing the live notes decide: an armed
+   * last take wins, else the current instrument layer, else the row idles.
    */
   function nudgeScopeState() {
     const recorder = recorderFor('host');
@@ -2516,19 +2490,21 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     return null;
   }
 
-  function syncNudgeCapsule() {
-    const st = state.audioReady && state.padMode === 'notes' ? nudgeScopeState() : null;
-    nudgeCap.hidden = !st;
-    el.pad.classList.toggle('has-nudge', Boolean(st));
+  function syncNudgeRow() {
+    const st = state.audioReady ? nudgeScopeState() : null;
+    el.nudgePrev.disabled = !st;
+    el.nudgeNext.disabled = !st;
+    el.snapEighths.disabled = !st;
+    el.nudgeScope.disabled = !st;
     if (!st) {
       nudgePop?.close();
+      el.nudgeScope.textContent = 'Last';
       return;
     }
-    const instLabel = clearTargetLabel(st.instrument);
-    nudgeText.textContent = st.scope === 'last' ? 'Last' : instLabel;
-    nudgeMenuBtn.setAttribute(
+    el.nudgeScope.textContent = st.scope === 'last' ? 'Last' : 'Layer';
+    el.nudgeScope.setAttribute(
       'aria-label',
-      st.scope === 'last' ? 'Nudge scope — last take' : `Nudge scope — whole ${instLabel} layer`,
+      st.scope === 'last' ? 'Nudge scope — last take' : `Nudge scope — whole ${clearTargetLabel(st.instrument)} layer`,
     );
   }
 
@@ -2577,13 +2553,68 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     log(`snapped ${scope === 'last' ? 'last take' : `${clearTargetLabel(inst)} layer`} to 1/8`, 'loop');
   }
 
+  /**
+   * Cluster ops always act on the editor's OWN recorder — a guest can never
+   * shift, resize, or remove another peer's (or the host's) voices: the
+   * recorder-level filters simply drop foreign ids.
+   */
+  const CLUSTER_MERGE_MS = 8000; // live drags fold every crossing into one undo entry
+  function mergeClusterEdit(editorId, snapshot, key) {
+    const now = performance.now();
+    const top = ownPast.get(editorId)?.at(-1);
+    if (top && top.mergeKey === key && now < top.mergeUntil) {
+      top.mergeUntil = now + CLUSTER_MERGE_MS;
+    } else {
+      const entry = pushEdit(editorId, snapshot);
+      entry.mergeKey = key;
+      entry.mergeUntil = now + CLUSTER_MERGE_MS;
+    }
+  }
+
+  function applyClusterShift(editorId, voiceIds, delta, dragTag) {
+    const recorder = recorderFor(editorId);
+    const steps = Math.max(-64, Math.min(64, Math.round(Number(delta) || 0)));
+    const ids = (Array.isArray(voiceIds) ? voiceIds : []).slice(0, 128).map(String);
+    if (!recorder || !steps || !ids.length) return;
+    const snapshot = snapshotOf([editorId]);
+    if (!recorder.shiftVoices(ids, steps)) return;
+    mergeClusterEdit(editorId, snapshot, `cluster|${editorId}|${dragTag || ids.join(',')}`);
+    markLoopDirty(editorId);
+    refreshLoops();
+  }
+
+  function applyClusterResize(editorId, voiceIds, duration, dragTag) {
+    const recorder = recorderFor(editorId);
+    const span = Math.round(Number(duration) || 0);
+    const ids = (Array.isArray(voiceIds) ? voiceIds : []).slice(0, 128).map(String);
+    if (!recorder || span < 1 || span > state.noteSteps - 1 || !ids.length) return;
+    const snapshot = snapshotOf([editorId]);
+    if (!recorder.resizeVoices(ids, span)) return;
+    mergeClusterEdit(editorId, snapshot, `cluster|${editorId}|${dragTag || ids.join(',')}`);
+    markLoopDirty(editorId);
+    refreshLoops();
+  }
+
+  function applyClusterRemove(editorId, voiceIds) {
+    const recorder = recorderFor(editorId);
+    const ids = (Array.isArray(voiceIds) ? voiceIds : []).slice(0, 128).map(String);
+    if (!recorder || !ids.length) return;
+    const snapshot = snapshotOf([editorId]);
+    if (!recorder.removeVoices(ids)) return;
+    pushEdit(editorId, snapshot);
+    markLoopDirty(editorId);
+    refreshLoops();
+    flushLoopPush();
+    log(`deleted a ${ids.length}-note cluster`, 'loop');
+  }
+
   function openNudgeMenu() {
     const st = nudgeScopeState();
     if (!st) return;
     const instLabel = clearTargetLabel(st.instrument);
     const pick = (scope) => () => {
       state.nudgeScope = scope;
-      syncNudgeCapsule();
+      syncNudgeRow();
     };
     const rows = [
       {
@@ -2600,27 +2631,25 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
         disabled: !st.layer,
         action: pick('layer'),
       },
-      {
-        id: 'snap',
-        label: 'Snap to 1/8',
-        summary: st.scope === 'last' ? 'Last take onto eighth notes' : `${instLabel} layer onto eighth notes`,
-        action: () => applySnapEighths('host', st.scope, st.instrument),
-      },
     ];
-    nudgePop = openClearPopover(nudgeMenuBtn, { mount: el.hostScreen, rows });
+    nudgePop = openClearPopover(el.nudgeScope, { mount: el.notesSheet, rows });
   }
 
-  nudgePrev.addEventListener('click', () => {
+  el.nudgePrev.addEventListener('click', () => {
     const st = nudgeScopeState();
     if (st) applyNudge('host', st.scope, st.instrument, -1);
   });
-  nudgeNext.addEventListener('click', () => {
+  el.nudgeNext.addEventListener('click', () => {
     const st = nudgeScopeState();
     if (st) applyNudge('host', st.scope, st.instrument, +1);
   });
-  nudgeMenuBtn.addEventListener('click', () => {
+  el.nudgeScope.addEventListener('click', () => {
     if (nudgePop?.isOpen) nudgePop.close();
     else openNudgeMenu();
+  });
+  el.snapEighths.addEventListener('click', () => {
+    const st = nudgeScopeState();
+    if (st) applySnapEighths('host', st.scope, st.instrument);
   });
 
   el.loopUndo.addEventListener('click', () => {
@@ -3018,7 +3047,13 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       if (copied) log('bars copied into the grown loop', 'loop');
     }
     setIconLabel(el.bars, barCountLabel(next));
-    paintBar(audio?.engine.transportRunning ? litStep % Math.max(1, next) : parkedLoopStep());
+    syncStrip();
+    strip?.tick({
+      step: (audio?.engine.transportRunning ? litStep % Math.max(1, next) : parkedLoopStep()) ?? 0,
+      running: Boolean(audio?.engine.transportRunning),
+      beatSeconds: beatSeconds(),
+      steps: next,
+    });
     if (!el.notesSheet.hidden) paintHostRoll();
     publishHarmony();
     markDirty();
@@ -3175,7 +3210,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     if (state.padMode === 'sampler') samplerUi.refreshErase();
     syncHostHistory();
     syncClearEnabled();
-    syncNudgeCapsule();
+    syncStrip();
     queueLoopPush();
   }
 
@@ -3393,7 +3428,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     setControlEnabled(el.autoBass, true);
     el.audioStatus.textContent = 'audio: on';
     el.audioStatus.dataset.state = 'online';
-    syncNudgeCapsule();
+    syncStrip();
   }
 
   function finishSplash() {
@@ -3535,7 +3570,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       // Deferred a tick so eleven wav fetches+decodes don't contend with the
       // rest of boot (applyMix, FX prime, first paint) on weak lite CPUs.
       setTimeout(() => partial.sampler.ensureLoaded(), 0);
-      paintBar(parkedLoopStep());
+      strip?.tick({ step: parkedLoopStep() ?? 0, running: false, beatSeconds: beatSeconds(), steps: state.noteSteps });
 
       el.drumSource.textContent = describeSamples(sampleState);
       el.drumSource.dataset.state = sampleState.usingSamples ? 'online' : 'error';
@@ -3837,7 +3872,12 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     syncModeChrome();
     for (const spec of SAMPLE_BANK) samplerUi.updateParam(spec.id);
     if (!el.notesSheet.hidden) paintHostRoll();
-    paintBar(audio?.engine.transportRunning ? litStep % Math.max(1, state.noteSteps) : parkedLoopStep());
+    strip?.tick({
+      step: (audio?.engine.transportRunning ? litStep % Math.max(1, state.noteSteps) : parkedLoopStep()) ?? 0,
+      running: Boolean(audio?.engine.transportRunning),
+      beatSeconds: beatSeconds(),
+      steps: state.noteSteps,
+    });
     paintTransport(Boolean(audio?.engine.transportRunning));
 
     // 7. Guests resync: harmony patch, drum grid, the full loop map, and a
@@ -4675,6 +4715,16 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     }
     if (data.snapEighths) {
       applySnapEighths(data.peerId, data.snapEighths.scope, data.snapEighths.instrument);
+    }
+    /* Cluster gestures from the strip — strictly the guest's own recorder. */
+    if (data.clusterShift && audio) {
+      applyClusterShift(data.peerId, data.clusterShift.voices, data.clusterShift.delta, `g|${data.peerId}|${data.clusterShift.drag ?? ''}`);
+    }
+    if (data.clusterResize && audio) {
+      applyClusterResize(data.peerId, data.clusterResize.voices, data.clusterResize.duration, `g|${data.peerId}|${data.clusterResize.drag ?? ''}`);
+    }
+    if (Array.isArray(data.clusterRemove) && data.clusterRemove.length && audio) {
+      applyClusterRemove(data.peerId, data.clusterRemove);
     }
     if (Array.isArray(data.moveGroup) && data.moveGroup.length && audio) {
       moveSharedGroup(data.peerId, data.moveGroup);

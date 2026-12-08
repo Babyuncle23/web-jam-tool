@@ -151,10 +151,10 @@ try {
   if (liteAudio.kick !== 'sample') errors.push('lite host: kick should play the 808 sample');
 
   // Regression (chat-8 bug #1): on the lean rig the transport UI must MOVE —
-  // bar label, beat dots, pad pulse and the note-roll playhead are all
-  // painted by highlightStep, which only runs through Tone.Draw on the live
-  // context. A Draw bound to the parked context freezes every one of them
-  // while the audio keeps playing.
+  // the strip's carrier playhead, the pad pulse and the note-roll playhead
+  // are all driven by highlightStep, which only runs through Tone.Draw on
+  // the live context. A Draw bound to the parked context freezes every one
+  // of them while the audio keeps playing.
   await lite.click('#btn-transport');
   await lite.click('#btn-notes');
   await sleep(300);
@@ -162,12 +162,14 @@ try {
     await pollExpr(
       lite,
       `(() => {
-        const bar = document.getElementById('bar-label')?.textContent ?? '';
-        const dots = [...(document.getElementById('beat-dots')?.children ?? [])].some((d) => d.classList.contains('is-on'));
+        const strip = document.querySelector('.rhythm-strip');
+        const carrier = strip?.querySelector('.rhythm-strip__carrier');
+        const cs = carrier ? getComputedStyle(carrier) : null;
         const head = document.querySelector('#host-note-tape .roll__playhead');
         const pulse = document.getElementById('host-pad')?.classList.contains('is-pulsing');
         const step = globalThis.__jam?.audio?.drums?.currentStep ?? -1;
-        return { ok: bar !== 'Bar —' && bar !== '' && step >= 0, bar, dots, headShown: head && !head.hidden, pulse, step };
+        const running = Boolean(strip?.classList.contains('is-running') && cs?.animationName === 'strip-loop');
+        return { ok: running && step >= 0, running, anim: cs?.animationName, headShown: head && !head.hidden, pulse, step };
       })()`,
       { timeout: 6000 },
     );
@@ -178,18 +180,18 @@ try {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const head = document.querySelector('#host-note-tape .roll__playhead');
     const t0 = head?.style.transform ?? '';
-    const bar0 = document.getElementById('bar-label')?.textContent ?? '';
     await sleep(450);
     const t1 = head?.style.transform ?? '';
-    const bar1 = document.getElementById('bar-label')?.textContent ?? '';
-    const dots = [...(document.getElementById('beat-dots')?.children ?? [])].some((d) => d.classList.contains('is-on'));
-    return { headShown: Boolean(head) && !head.hidden, t0, t1, bar0, bar1, dots, pulse: document.getElementById('host-pad')?.classList.contains('is-pulsing') };
+    const strip = document.querySelector('.rhythm-strip');
+    const carrier = strip?.querySelector('.rhythm-strip__carrier');
+    const cs = carrier ? getComputedStyle(carrier) : null;
+    return { headShown: Boolean(head) && !head.hidden, t0, t1, running: strip?.classList.contains('is-running'), anim: cs?.animationName, pulse: document.getElementById('host-pad')?.classList.contains('is-pulsing') };
   })()`);
   console.log('lite transport paint:', JSON.stringify(paintFlow));
   if (!paintFlow.headShown || paintFlow.t0 === paintFlow.t1) {
     errors.push(`lite host: note-roll playhead did not advance (${paintFlow.t0} → ${paintFlow.t1})`);
   }
-  if (!paintFlow.dots) errors.push('lite host: beat dots never lit');
+  if (!paintFlow.running || paintFlow.anim !== 'strip-loop') errors.push('lite host: strip carrier not animating');
   if (!paintFlow.pulse) errors.push('lite host: pad pulse never engaged');
   await lite.click('#host-notes-close');
 

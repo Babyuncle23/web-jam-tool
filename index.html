@@ -154,15 +154,6 @@
           <div id="host-pad" class="pad host-pad is-locked">
             <canvas id="host-pad-canvas" class="pad__canvas"></canvas>
             <div class="pad__pulse" aria-hidden="true"></div>
-            <div class="bar-readout">
-              <p id="bar-label" class="bar-label">Bar —</p>
-              <div id="beat-dots" class="beat-dots" aria-hidden="true">
-                <span class="beat-dot"></span>
-                <span class="beat-dot"></span>
-                <span class="beat-dot"></span>
-                <span class="beat-dot"></span>
-              </div>
-            </div>
             <p id="harmony-label" class="harmony-label" aria-live="polite">—</p>
             <div id="host-sampler" hidden></div>
             <div id="host-y-zones" class="y-zones" hidden>
@@ -385,6 +376,12 @@
           <div id="host-note-tape" class="roll" aria-label="Notes"></div>
           <div class="stage-bar">
             <button id="host-select-move" class="btn btn--ghost select-move" type="button" aria-pressed="false">select and move</button>
+            <div class="nudge-row" role="group" aria-label="Bulk timing">
+              <button id="host-nudge-prev" class="btn btn--ghost" type="button" aria-label="Shift earlier — nudge back one 1/16">‹</button>
+              <button id="host-nudge-scope" class="btn btn--ghost" type="button" aria-haspopup="menu" aria-expanded="false">Last</button>
+              <button id="host-nudge-next" class="btn btn--ghost" type="button" aria-label="Shift later — nudge forward one 1/16">›</button>
+              <button id="host-snap-eighths" class="btn btn--ghost" type="button">Snap 1/8</button>
+            </div>
             <button id="host-note-duplicate" class="btn btn--ghost" type="button" aria-label="Duplicate the selected notes" disabled>duplicate</button>
             <button id="host-undo" class="btn btn--ghost" type="button" disabled>Undo</button>
             <button id="host-undo-all" class="btn btn--ghost" type="button" disabled>Undo all</button>
@@ -555,15 +552,6 @@
         <div id="pad" class="pad is-locked">
           <canvas id="pad-canvas" class="pad__canvas"></canvas>
           <div class="pad__pulse" aria-hidden="true"></div>
-          <div class="bar-readout">
-            <p id="controller-bar-label" class="bar-label">Bar —</p>
-            <div id="controller-beat-dots" class="beat-dots" aria-hidden="true">
-              <span class="beat-dot"></span>
-              <span class="beat-dot"></span>
-              <span class="beat-dot"></span>
-              <span class="beat-dot"></span>
-            </div>
-          </div>
           <p id="controller-harmony-label" class="harmony-label" aria-live="polite">—</p>
           <div id="controller-sampler" hidden></div>
           <div id="controller-y-zones" class="y-zones" hidden>
@@ -666,6 +654,12 @@
           <div id="controller-note-tape" class="roll" aria-label="Notes"></div>
           <div class="stage-bar">
             <button id="controller-select-move" class="btn btn--ghost select-move" type="button" aria-pressed="false">select and move</button>
+            <div class="nudge-row" role="group" aria-label="Bulk timing">
+              <button id="controller-nudge-prev" class="btn btn--ghost" type="button" aria-label="Shift earlier — nudge back one 1/16">‹</button>
+              <button id="controller-nudge-scope" class="btn btn--ghost" type="button" aria-haspopup="menu" aria-expanded="false">Last</button>
+              <button id="controller-nudge-next" class="btn btn--ghost" type="button" aria-label="Shift later — nudge forward one 1/16">›</button>
+              <button id="controller-snap-eighths" class="btn btn--ghost" type="button">Snap 1/8</button>
+            </div>
             <button id="controller-note-duplicate" class="btn btn--ghost" type="button" aria-label="Duplicate the selected notes" disabled>duplicate</button>
             <button id="controller-undo" class="btn btn--ghost" type="button" disabled>Undo</button>
             <button id="controller-undo-all" class="btn btn--ghost" type="button" disabled>Undo all</button>

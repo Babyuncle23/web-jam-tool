@@ -1,7 +1,8 @@
 /**
  * Bar display check: host + one guest.
- * - "Bar —" idle label, "Bar X / N" while playing, beat dots lit.
- * - #btn-bars cycles 2 → 4 → 1 → 2 bars and the readout total follows.
+ * - The rhythm strip's ruler shows numbered bar compartments (1…N) and the
+ *   active bar lights on bar boundaries while the carrier playhead runs.
+ * - #btn-bars cycles 2 → 4 → 1 → 2 bars and the ruler follows.
  * - Drum ruler: one mark per bar, mirror marks labelled "N ← 1" under repeat.
  * - Note-roll ruler: bar numbers and bar lines land on every 16th step.
  * - Screenshots land in scripts/shots for eyeballing.
@@ -70,59 +71,71 @@ try {
   // it back so beginWake restarts the drum sequence.
   await host.bringToFront();
 
-  // 1. Parked readout: once audio boots the label parks on the transport
-  //    position — "Bar 1 / 2" with the first beat dot lit, "Bar —" only
-  //    pre-boot.
-  const idleLabel = await host.evaluate(`document.getElementById('bar-label').textContent`);
-  const idleDots = await host.evaluate(`document.querySelectorAll('#beat-dots .beat-dot.is-on').length`);
-  console.log('idle:', JSON.stringify({ idleLabel, idleDots }));
-  if (!/^Bar (—|1 \/ 2)$/.test(idleLabel)) throw new Error(`bad parked label "${idleLabel}"`);
-  if (idleDots > 1) throw new Error('at most one parked beat dot should be lit');
+  // 1. Parked readout: the strip parks its playhead at the transport
+  //    position (step 0) with a static transform and numbered bar cells.
+  const parked = await pollExpr(host, `(() => {
+    const strip = document.querySelector('.rhythm-strip');
+    const carrier = strip?.querySelector('.rhythm-strip__carrier');
+    if (!strip || !carrier) return { ok: false };
+    return {
+      ok: true,
+      running: strip.classList.contains('is-running'),
+      transform: carrier.style.transform || getComputedStyle(carrier).transform,
+      bars: [...strip.querySelectorAll('.strip-bar > span')].map((s) => s.textContent).join(','),
+    };
+  })()`);
+  console.log('idle:', JSON.stringify(parked));
+  if (parked.running) throw new Error('parked strip should not be running');
+  if (parked.bars !== '1,2') throw new Error(`expected bars 1,2 got "${parked.bars}"`);
 
   // 2. Bars button starts on "2 bars" and cycles 2 → 4 → 1 → 2.
   const barsLabel = await host.evaluate(`document.getElementById('btn-bars').textContent.trim()`);
   if (!/2\s*bars/i.test(barsLabel)) throw new Error(`bars button should read "2 bars", got "${barsLabel}"`);
 
-  // 3. Play: the readout counts Bar 1..2 / 2 and a beat dot is lit.
+  // 3. Play: the carrier animation runs and a bar compartment lights on
+  //    bar boundaries (the old Bar X/Y readout's replacement).
   await pollExpr(host, `({ ok: !document.getElementById('btn-transport').disabled })`);
   await host.evaluate(`document.getElementById('btn-transport').click()`);
   await pollExpr(host, `({ ok: Boolean(globalThis.__jam?.audio?.engine?.transportRunning) })`);
   const playing = await pollExpr(host, `(() => {
-    const text = document.getElementById('bar-label').textContent;
-    return { ok: /^Bar [12] \\/ 2$/.test(text), text };
+    const strip = document.querySelector('.rhythm-strip');
+    const carrier = strip?.querySelector('.rhythm-strip__carrier');
+    const cs = carrier ? getComputedStyle(carrier) : null;
+    return {
+      ok: Boolean(strip?.classList.contains('is-running') && cs?.animationName === 'strip-loop'),
+      anim: cs?.animationName,
+      barOn: Boolean(strip?.querySelector('.strip-bar.is-bar-on')),
+    };
   })()`);
-  console.log('playing readout:', JSON.stringify(playing));
-  const dotLit = await pollExpr(host, `({ ok: document.querySelectorAll('#beat-dots .beat-dot.is-on').length === 1,
-    n: document.querySelectorAll('#beat-dots .beat-dot.is-on').length })`);
-  console.log('beat dot lit:', JSON.stringify(dotLit));
+  console.log('playing strip:', JSON.stringify(playing));
   await host.screenshot({ path: `${OUT}/bars-host-pad.png` });
 
-  // The readout actually advances through the loop. The label repaints on a
-  // rAF behind the audio clock, so poll both the label and the drum step —
-  // the drum step advancing is the hard signal, the label catches up.
-  const seen = new Set();
+  // The transport actually advances — the drum step counter is the hard
+  // signal; the carrier's CSS animation sweeps on the compositor.
   let lastStep = -1;
   let stepAdvanced = false;
   for (let i = 0; i < 60; i += 1) {
-    const sample = await host.evaluate(`(() => ({
-      label: document.getElementById('bar-label').textContent,
-      cur: globalThis.__jam?.audio?.drums?.currentStep ?? -1,
-    }))()`);
-    seen.add(sample.label);
-    if (sample.cur >= 0 && lastStep >= 0 && sample.cur !== lastStep) stepAdvanced = true;
-    lastStep = sample.cur;
-    if (seen.size >= 2) break;
+    const cur = await host.evaluate(`globalThis.__jam?.audio?.drums?.currentStep ?? -1`);
+    if (cur >= 0 && lastStep >= 0 && cur !== lastStep) stepAdvanced = true;
+    lastStep = cur;
+    if (stepAdvanced) break;
     await sleep(100);
   }
-  console.log('readout values seen:', [...seen].join(' | '), '| stepAdvanced:', stepAdvanced);
-  if (!stepAdvanced && seen.size < 2) throw new Error('transport ticks but the bar readout is frozen');
+  console.log('stepAdvanced:', stepAdvanced);
+  if (!stepAdvanced) throw new Error('transport ticks but the drum step is frozen');
 
-  // 4. Guest mirrors the same readout via the pulse.
-  const guestLabel = await pollExpr(guest, `(() => {
-    const text = document.getElementById('controller-bar-label').textContent;
-    return { ok: /^Bar [12] \\/ 2$/.test(text), text };
+  // 4. Guest mirrors: its strip runs the same carrier from the pulse.
+  const guestStrip = await pollExpr(guest, `(() => {
+    const strip = document.querySelector('.rhythm-strip');
+    const carrier = strip?.querySelector('.rhythm-strip__carrier');
+    const cs = carrier ? getComputedStyle(carrier) : null;
+    return {
+      ok: Boolean(strip?.classList.contains('is-running') && cs?.animationName === 'strip-loop'),
+      anim: cs?.animationName,
+      bars: strip?.querySelectorAll('.strip-bar').length,
+    };
   })()`);
-  console.log('guest readout:', JSON.stringify(guestLabel));
+  console.log('guest strip:', JSON.stringify(guestStrip));
 
   // 5. Drum ruler: 2 bars with repeat 1 → marks "1" and "2 ← 1".
   await clickSelector(host, '#btn-drums');
@@ -169,7 +182,8 @@ try {
   await host.screenshot({ path: `${OUT}/bars-drums-4.png` });
   await clickSelector(host, '#host-drums-close');
 
-  // 7. Bars button now reads "4 bars"; one tap → "1 bar", readout total 1.
+  // 7. Bars button now reads "4 bars"; one tap → "1 bar" and the ruler
+  //    shows a single compartment.
   const afterGrow = await pollExpr(host, `(() => {
     const text = document.getElementById('btn-bars').textContent.trim();
     return { ok: /4\\s*bars/i.test(text), text };
@@ -177,15 +191,16 @@ try {
   await clickSelector(host, '#btn-bars');
   const oneBar = await pollExpr(host, `(() => {
     const btn = document.getElementById('btn-bars').textContent.trim();
-    const label = document.getElementById('bar-label').textContent;
-    return { ok: /1\\s*bar/i.test(btn) && /\\/ 1$/.test(label), btn, label };
+    const bars = document.querySelectorAll('.strip-bar').length;
+    const label = document.querySelector('.strip-bar > span')?.textContent;
+    return { ok: /1\\s*bar/i.test(btn) && bars === 1 && label === '1', btn, bars, label };
   })()`);
   console.log('1-bar state:', JSON.stringify(oneBar));
   await clickSelector(host, '#btn-bars');
   const backTwo = await pollExpr(host, `(() => {
     const btn = document.getElementById('btn-bars').textContent.trim();
-    const label = document.getElementById('bar-label').textContent;
-    return { ok: /2\\s*bars/i.test(btn) && /\\/ 2$/.test(label), btn, label };
+    const bars = document.querySelectorAll('.strip-bar').length;
+    return { ok: /2\\s*bars/i.test(btn) && bars === 2, btn, bars };
   })()`);
   console.log('back to 2 bars:', JSON.stringify(backTwo));
 
@@ -202,12 +217,15 @@ try {
   await host.screenshot({ path: `${OUT}/bars-roll.png` });
   await clickSelector(host, '#host-notes-close');
 
-  // 9. Stop: readout parks on a bar instead of staying live.
+  // 9. Stop: the carrier parks with a static transform at the start step.
   await clickSelector(host, '#btn-transport');
   await sleep(400);
-  const stopped = await host.evaluate(`document.getElementById('bar-label').textContent`);
-  const stoppedDots = await host.evaluate(`document.querySelectorAll('#beat-dots .beat-dot.is-on').length`);
-  console.log('stopped:', JSON.stringify({ stopped, stoppedDots }));
+  const stopped = await host.evaluate(`(() => {
+    const strip = document.querySelector('.rhythm-strip');
+    return { running: strip.classList.contains('is-running'), transform: strip.querySelector('.rhythm-strip__carrier').style.transform };
+  })()`);
+  console.log('stopped:', JSON.stringify(stopped));
+  if (stopped.running) throw new Error('stopped strip should not keep running');
 
   if (errors.length) throw new Error(errors.join('\n'));
   console.log('BARS OK');

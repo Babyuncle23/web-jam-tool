@@ -2747,6 +2747,72 @@ export class PerformanceRecorder {
     return this.#applyStepShifts(shifts);
   }
 
+  /**
+   * Time-shift whole voices on the 16th grid (mod loopSteps) — the rhythm
+   * strip's cluster move. `@@` segment ids resolve to their base voice so
+   * a slide always moves whole, never mid-voice; voices still open under
+   * a finger stay put.
+   */
+  shiftVoices(voiceIds, delta) {
+    const steps = Math.round(Number(delta) || 0);
+    if (!steps) return 0;
+    const open = this.#openVoiceIds();
+    const bases = new Set();
+    for (const id of voiceIds || []) {
+      const base = segmentVoice(id)?.base ?? String(id);
+      if (this.#byVoice.has(base) && !open.has(base)) bases.add(base);
+    }
+    if (!bases.size) return 0;
+    const shifts = new Map();
+    for (const event of this.#events) {
+      if (bases.has(event.voiceId)) shifts.set(event, steps);
+    }
+    return this.#applyStepShifts(shifts);
+  }
+
+  /**
+   * One duration across a cluster's resizable voices. Standalone voices
+   * take it directly; a split slide resizes only when the call lands on
+   * its FINAL `@@` segment (the note-off tail) — middle segments would
+   * squash neighbours; one-shot sampler hits are never resized.
+   */
+  resizeVoices(voiceIds, duration) {
+    const span = Math.max(1, Math.min(this.#loopSteps - 1, Math.round(Number(duration) || 1)));
+    const open = this.#openVoiceIds();
+    const done = new Set();
+    let changed = 0;
+    for (const id of voiceIds || []) {
+      const seg = segmentVoice(String(id));
+      const base = seg?.base ?? String(id);
+      if (done.has(base) || open.has(base)) continue;
+      done.add(base);
+      const entry = this.#byVoice.get(base);
+      const ons = entry?.ons ?? [];
+      if (!ons.length) continue;
+      if (storedInstrument(ons[0].instrument) === SAMPLER_INSTRUMENT && sampleMode(ons[0].sample) !== 'gate') {
+        continue;
+      }
+      if (ons.length > 1) {
+        // Split slide: only the final segment may carry a resize.
+        const last = ons[ons.length - 1];
+        if (seg && seg.step !== last.step) continue;
+        if (this.moveNote(`${base}@@${last.step}`, { step: last.step, duration: span })) changed += 1;
+      } else {
+        if (seg) continue;
+        const start = Math.min(...ons.map((event) => event.step));
+        if (this.moveNote(base, { step: start, duration: span })) changed += 1;
+      }
+    }
+    return changed;
+  }
+
+  /** Drop a batch of notes — raw or `@@` segment ids — in one call. */
+  removeVoices(voiceIds) {
+    let removed = 0;
+    for (const id of voiceIds || []) if (this.removeNote(String(id))) removed += 1;
+    return removed;
+  }
+
   clear() {
     this.#disarmLoop();
     this.#events = [];
