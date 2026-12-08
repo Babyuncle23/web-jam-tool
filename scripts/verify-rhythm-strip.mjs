@@ -114,7 +114,8 @@ try {
 
   check('host strip mounted', await host.evaluate(`Boolean(document.querySelector('.rhythm-strip'))`), true);
   check('host strip above pad', await host.evaluate(
-    `document.querySelector('.rhythm-strip').nextElementSibling === document.getElementById('host-pad')`,
+    `document.querySelector('.rhythm-strip').nextElementSibling?.classList.contains('fx-modes')
+      && document.getElementById('host-pad').previousElementSibling?.classList.contains('fx-playhead')`,
   ), true);
   check('old capsule gone', await host.evaluate(`!document.querySelector('.pad-nudge')`), true);
   check('old bar-readout gone', await host.evaluate(`!document.querySelector('.bar-readout')`), true);
@@ -197,6 +198,7 @@ try {
       belowStrip: Math.abs(r.top - (document.querySelector('.rhythm-strip').getBoundingClientRect().bottom + 4)) < 12,
       btnSize: Math.round(br.height),
       growShown: !cap.querySelector('[data-act="grow"]').hidden,
+      delSvg: Boolean(cap.querySelector('[data-act="del"] svg')),
     };
   })()`);
   console.log('capsule:', JSON.stringify(cap));
@@ -205,6 +207,7 @@ try {
   check('capsule docks below strip', cap.belowStrip, true);
   check('capsule buttons ≥44px', cap.btnSize >= 44, true);
   check('len controls shown for resizable', cap.growShown, true);
+  check('capsule del is svg (no emoji)', cap.delSvg, true);
 
   /* capsule ▶ shifts only the selected cluster +1/16 */
   const before = await host.evaluate(ownNotes);
@@ -231,8 +234,8 @@ try {
   const dragStep = Math.min(...dragFrom.map((n) => n.step));
   await host.evaluate(stripPointer, 'pointerdown', 1, (dragStep + 0.5) / 32, 0.5);
   await sleep(60);
-  /* dx = 3.5 steps ≈ 38px → round(38/14 damping px) = +3 steps */
-  await host.evaluate(stripPointer, 'pointermove', 1, (dragStep + 4.0) / 32, 0.5);
+  /* 1:1 pointer mapping: land the finger 3 whole steps right → +3 */
+  await host.evaluate(stripPointer, 'pointermove', 1, (dragStep + 3.6) / 32, 0.5);
   await sleep(120);
   const badge = await host.evaluate(`(() => {
     const b = document.querySelector('.strip-badge');
@@ -240,7 +243,7 @@ try {
   })()`);
   console.log('badge:', JSON.stringify(badge));
   check('drag badge shows step label', badge.shown && /\(\+3\)/.test(badge.text), true);
-  await host.evaluate(stripPointer, 'pointerup', 1, (dragStep + 4.0) / 32, 0.5);
+  await host.evaluate(stripPointer, 'pointerup', 1, (dragStep + 3.6) / 32, 0.5);
   await sleep(200);
   const dragged = await host.evaluate(ownNotes);
   const draggedIds = dragFrom.filter((n) => n.step === dragStep).map((n) => n.id);
@@ -303,6 +306,48 @@ try {
   check('sheet › nudges scope +1/16', postNudge.every((n, i) => n.step === (preNudge[i].step + 1) % 32), true);
   await host.evaluate(`document.getElementById('host-notes-close').click()`);
   await sleep(200);
+
+  /* ---------- 4-bar 2-row expander ---------- */
+  await host.evaluate(`document.getElementById('btn-bars').click()`);
+  await sleep(350);
+  const bars = await host.evaluate(`document.querySelector('.rhythm-strip').dataset.bars`);
+  check('loop grew to 4 bars', bars, '4');
+  check('expand handle visible at 4 bars', await host.evaluate(`!document.querySelector('.strip-expand').hidden`), true);
+  const tapExpand = `(() => {
+    const b = document.querySelector('.strip-expand');
+    b.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 9, bubbles: true }));
+    b.dispatchEvent(new PointerEvent('pointerup', { pointerId: 9, bubbles: true }));
+  })()`;
+  await host.evaluate(tapExpand);
+  await sleep(250);
+  const expanded = await host.evaluate(`(() => {
+    const s = document.querySelector('.rhythm-strip');
+    const r2 = document.querySelector('.strip-row2');
+    const r2c = r2.querySelector('.rhythm-strip__carrier');
+    return {
+      on: s.classList.contains('is-expanded'),
+      row2: !r2.hidden,
+      carriers: [s.querySelector('.rhythm-strip__carrier'), r2c].filter(Boolean).length,
+      label: document.querySelector('.strip-expand').getAttribute('aria-label'),
+    };
+  })()`);
+  console.log('expanded:', JSON.stringify(expanded));
+  check('⌄ expands to 2 rows', expanded.on && expanded.row2, true);
+  check('dual playhead carriers when expanded', expanded.carriers, 2);
+  check('handle becomes ⌃ collapse', expanded.label, 'Collapse to one row');
+  await host.evaluate(tapExpand);
+  await sleep(250);
+  check('⌃ collapses back', await host.evaluate(`!document.querySelector('.rhythm-strip').classList.contains('is-expanded')`), true);
+  /* Shared length propagates to guests — restore 2 bars so guest checks
+     keep their /32 step math. */
+  await host.evaluate(`(async () => {
+    for (let i = 0; i < 3 && document.querySelector('.rhythm-strip').dataset.bars !== '2'; i += 1) {
+      document.getElementById('btn-bars').click();
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  })()`);
+  await sleep(400);
+  check('loop restored to 2 bars', await host.evaluate(`document.querySelector('.rhythm-strip').dataset.bars`), '2');
 
   /* Landscape phone = touch device (pointer:coarse) + landscape viewport.
      `isMobile` emulation RELOADS the page (kills __jam.audio) → run the
@@ -397,6 +442,12 @@ try {
     return { ok: false };
   })()`);
   check('host recorder mirrors guest take', hostSees.step === guestCluster.step, true);
+  /* The peer's notes paint on the HOST strip but desaturated read-only —
+     drag/delete must not touch them. */
+  await sleep(300);
+  check('peer cluster readonly on host strip', await host.evaluate(
+    `Boolean(document.querySelector('.rhythm-strip__cluster.is-readonly'))`,
+  ), true);
 
   await guest.evaluate(stripPointer, 'pointerdown', 1, (guestCluster.step + 0.5) / 32, 0.5);
   await sleep(60);

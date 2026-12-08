@@ -31,7 +31,7 @@ export const PLAY_MODES = ['single', 'chords'];
  */
 const MODE_VELOCITY = {
   pad: { chords: 0.57, single: 1.18 },
-  kalimba: { single: 1.3 },
+  kalimba: { single: 1.3, chords: 0.68 },
   organ: { chords: 0.7 },
 };
 
@@ -637,7 +637,7 @@ function createMonoVoice(tone, SynthClass, options, destination) {
  * When the pool is truly exhausted, the newest attack steals a voice instead
  * of going silent. Voices are allocated once, never on instrument change.
  */
-function createPooledVoice(tone, SynthClass, options, destination, polyphony) {
+function createPooledVoice(tone, SynthClass, options, destination, polyphony, { strum = 0 } = {}) {
   const free = [];
   const pool = Array.from({ length: polyphony }, () => {
     const synth = new SynthClass(options).connect(destination);
@@ -718,7 +718,11 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony) {
       }
       slots = [];
       held.set(id, slots);
-      frequencies.forEach((frequency) => {
+      // Chord stacks fire every voice at one `when` — phase-aligned 1 ms
+      // transients clipped (probe: 9th peak 1.26). A tiny per-voice stagger
+      // spreads the onsets like a real tine strum; single notes stay at 0.
+      const stagger = frequencies.length > 1 ? strum : 0;
+      frequencies.forEach((frequency, index) => {
         // Over the cap a new note steals instead of growing the active set —
         // how lite thins polyphony on a live pool.
         const overCap = pool.length - free.length >= cap;
@@ -727,7 +731,7 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony) {
         // Source.start asserts each start is strictly later than the last;
         // the audio clock stays flat across a tick, so a same-tick retrigger
         // needs a nudge or the throw kills the rest of the chord.
-        const at = Math.max(when, (slot.at ?? 0) + 0.0001);
+        const at = Math.max(when + index * stagger, (slot.at ?? 0) + 0.0001);
         slot.at = at;
         slot.synth.triggerAttack(frequency, at, velocity);
         slot.on = true;
@@ -841,13 +845,14 @@ export class TouchSynth {
           harmonicity: 8,
           modulationIndex: 1.4,
           oscillator: { type: 'sine' },
-          envelope: { attack: 0.001, decay: 0.32, sustain: 0, release: 0.18 },
+          envelope: { attack: 0.004, decay: 0.32, sustain: 0, release: 0.18 },
           modulation: { type: 'triangle' },
-          modulationEnvelope: { attack: 0.001, decay: 0.14, sustain: 0, release: 0.1 },
+          modulationEnvelope: { attack: 0.002, decay: 0.14, sustain: 0, release: 0.1 },
           volume: 2.5,
         },
         inputs.kalimba,
         poly.kalimba,
+        { strum: 0.003 },
       ),
       synth: createPooledVoice(
         this.#tone,

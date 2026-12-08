@@ -60,6 +60,8 @@ import {
   instrumentFxSpecs,
   FX_FULL_LABELS,
   FX_PAD_DIVISIONS,
+  FX_DUB_DIVISIONS,
+  FX_MODES,
   masterCutoffHz,
   masterHipassHz,
   REPEAT_ORDER,
@@ -286,7 +288,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     octaves: defaultOctaves(),
     mute: { pad: false, bass: false, organ: false, kalimba: false, synth: false, drums: false },
     solo: { pad: false, bass: false, organ: false, kalimba: false, synth: false, drums: false },
-    masterFx: { division: '16n', cutoff: 0, hipass: 0, grit: 0, wah: 0, hold: false, volume: DEFAULT_MASTER_GAIN },
+    masterFx: { mode: 'roll', division: '16n', cutoff: 0, hipass: 0, grit: 0, wah: 0, wahSweep: 0, hold: false, dub: 0, dubDiv: '8n', volume: DEFAULT_MASTER_GAIN },
     padMode: 'notes',
     // Every voice id Auto ever wrote — undo can bring a rolled line back, so
     // the whole history is what a re-roll removes, not just the newest take.
@@ -421,12 +423,17 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       bpm: state.bpm,
       transport: Boolean(audio?.engine.transportRunning),
       masterFx: {
+        mode: state.masterFx.mode,
         division: state.masterFx.division,
         cutoff: state.masterFx.cutoff,
         hipass: state.masterFx.hipass,
         grit: state.masterFx.grit,
         wah: state.masterFx.wah,
+        wahSweep: state.masterFx.wahSweep,
         hold: Boolean(state.masterFx.hold),
+        dub: state.masterFx.dub,
+        dubDiv: state.masterFx.dubDiv,
+        liteFx: effLite(),
         volume: state.masterFx.volume,
       },
       sampler: {
@@ -535,13 +542,26 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     el.padMode?.querySelectorAll('[data-padmode]').forEach((chip) => {
       chip.classList.toggle('is-on', chip.dataset.padmode === state.padMode);
     });
+    // FX mode hands the strip slot to the Roll/Grit/Dub rail — on Lite the
+    // rail hides and a 4px playhead keeps the slot instead.
+    const fxLite = effLite();
+    strip.el.hidden = fxMode;
+    fxModes.hidden = !fxMode || fxLite;
+    fxPlayhead.hidden = !fxMode || !fxLite;
+    renderer.setFxMode(state.masterFx.mode);
+    syncFxModeChips();
     if (!el.hint) return;
     if (samplerMode) {
       el.hint.textContent = state.samplerEdit
         ? 'Tap a pad to edit it — the panel sliders set pitch, stretch, volume. ✕ wipes a sample’s hits. Rec is off.'
         : 'Tap pads to play. SOLO mutes everything else while held.';
     } else if (fxMode) {
-      el.hint.textContent = '— filters only. 1/4 → 1/32 holds stutter. Up cuts lows, down cuts highs.';
+      el.hint.textContent =
+        state.masterFx.mode === 'grit'
+          ? 'X is clean → grit. Y sweeps the resonant wah, up bright down dark.'
+          : state.masterFx.mode === 'dub'
+            ? '— filters only. 1/4 → 1/16 sends a dub delay. Up cuts lows, down cuts highs.'
+            : '— filters only. 1/4 → 1/32 holds stutter. Up cuts lows, down cuts highs.';
     } else if (bass) {
       el.hint.textContent = 'One scale step. Hold and slide.';
     } else if (state.mode === 'chords') {
@@ -959,6 +979,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     const shown = running && step >= 0 ? step % Math.max(1, state.noteSteps) : parkedLoopStep();
     paintNotePlayhead(step);
     strip?.tick({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps });
+    tickFxPlayhead({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps });
     syncPadPulse(running, step);
     renderer.setLitStep(running && step >= 0 ? step % Math.max(1, state.noteSteps) : -1);
   }
@@ -1186,10 +1207,14 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       fx.setDivision(state.masterFx.division);
       if (state.masterFx.hold) fx.setHold(true);
     }
+    fx.setMode(state.masterFx.mode);
     fx.setCutoff(state.masterFx.cutoff);
     fx.setHipass(state.masterFx.hipass);
     fx.setCrush(state.masterFx.grit);
     fx.setWah(state.masterFx.wah);
+    fx.setWahSweep(state.masterFx.wahSweep);
+    fx.setDubDivision(state.masterFx.dubDiv);
+    fx.setDub(state.masterFx.dub);
     audio.engine.setMasterVolume(state.masterFx.volume);
   }
 
@@ -1437,10 +1462,15 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   /** FX pad fingers, insertion-ordered — the newest finger drives the master. */
   const fxFingers = new Map();
 
+  const DUB_ZONE_LABELS = ['—', '1/4', '1/8', '3/16', '1/16'];
   function fxZone(point) {
-    const index = Math.min(FX_PAD_DIVISIONS.length - 1, Math.max(0, Math.floor(point.x * FX_PAD_DIVISIONS.length)));
-    const division = FX_PAD_DIVISIONS[index];
-    return { division, label: division ? `1/${division.replace('n', '')}` : '—' };
+    const divisions = state.masterFx.mode === 'dub' ? FX_DUB_DIVISIONS : FX_PAD_DIVISIONS;
+    const index = Math.min(divisions.length - 1, Math.max(0, Math.floor(point.x * divisions.length)));
+    const division = divisions[index];
+    const label = state.masterFx.mode === 'dub'
+      ? DUB_ZONE_LABELS[index]
+      : division ? `1/${division.replace('n', '')}` : '—';
+    return { division, label };
   }
 
   /** Filter amount above/below the Y middle. |y − 0.5| inside the dead band is Off. */
@@ -1461,7 +1491,23 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     };
   }
 
+  /** Grit mode's Y: a signed wah sweep — up opens bright, down sweeps dark. */
+  function fxWah(point) {
+    const t = point.y * 2 - 1;
+    const edge = FX_DEAD * 2;
+    const amount = Math.abs(t) <= edge ? 0 : clampFx((Math.abs(t) - edge) / (1 - edge));
+    const signed = amount === 0 ? 0 : Math.sign(t) * amount;
+    return {
+      wah: signed,
+      label: amount < 0.02 ? 'open' : `wah ${t > 0 ? '+' : '−'}${Math.round(amount * 100)}`,
+    };
+  }
+
   function fxCaption(point) {
+    if (state.masterFx.mode === 'grit') {
+      const grit = clampFx(point.x);
+      return `${grit < 0.02 ? 'clean' : `${Math.round(grit * 100)}%`} · ${fxWah(point).label}`;
+    }
     return `${fxZone(point).label} · ${fxFilter(point).label}`;
   }
 
@@ -1501,13 +1547,16 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     if (!patchTimer) patchTimer = setTimeout(flushPatch, 85);
   }
 
-  /** One finger on the FX pad: X = stutter division (held), Y = master cutoff. */
+  /** One finger on the FX pad. Roll: X = stutter division (held), Y = bipolar
+   * filter. Grit: X = 8-bit amount, Y = signed wah sweep. Dub: X = tempo-synced
+   * delay-send zone, Y = bipolar filter. */
   function driveFxPad() {
     const point = [...fxFingers.values()].pop();
+    const fx = audio?.engine.masterFx;
     if (!point) {
       // The engine may have released on its own (a thrown capture call) —
       // mirror that here so the state can't claim a hold that isn't real.
-      if (!audio?.engine.masterFx?.holding?.() && state.masterFx.hold) {
+      if (!fx?.holding?.() && state.masterFx.hold) {
         state.masterFx.hold = false;
         if (masterHolder) masterHolder = null;
       }
@@ -1516,21 +1565,62 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       if (owned) {
         masterHolder = null;
         state.masterFx.hold = false;
-        audio?.engine.masterFx?.setHold(false);
+        fx?.setHold(false);
       }
       if (owned || !masterHolder) {
         if (state.masterFx.cutoff !== 0) {
           state.masterFx.cutoff = 0;
-          audio?.engine.masterFx?.setCutoff(0);
+          fx?.setCutoff(0);
         }
         if (state.masterFx.hipass !== 0) {
           state.masterFx.hipass = 0;
-          audio?.engine.masterFx?.setHipass(0);
+          fx?.setHipass(0);
         }
         if (filterHolder === 'host') filterHolder = null;
       }
+      // Momentary per-mode FX always die with the finger.
+      if (state.masterFx.grit) { state.masterFx.grit = 0; fx?.setCrush(0); }
+      if (state.masterFx.wahSweep) { state.masterFx.wahSweep = 0; fx?.setWahSweep(0); }
+      if (state.masterFx.dub) { state.masterFx.dub = 0; fx?.setDub(0); }
       setLabel('—');
-      queuePatch({ masterFx: { cutoff: state.masterFx.cutoff, hipass: state.masterFx.hipass, hold: state.masterFx.hold } });
+      queuePatch({ masterFx: { cutoff: state.masterFx.cutoff, hipass: state.masterFx.hipass, grit: 0, wahSweep: 0, dub: 0, hold: state.masterFx.hold } });
+      return;
+    }
+    if (state.masterFx.mode === 'grit') {
+      const grit = clampFx(point.x) < 0.02 ? 0 : clampFx(point.x);
+      const { wah } = fxWah(point);
+      filterHolder = 'host';
+      state.masterFx.grit = grit;
+      state.masterFx.wahSweep = wah;
+      fx?.setCrush(grit);
+      fx?.setWahSweep(wah);
+      setLabel(fxCaption(point));
+      queuePatch({ masterFx: { grit, wahSweep: wah } });
+      return;
+    }
+    if (state.masterFx.mode === 'dub') {
+      const { division } = fxZone(point);
+      const { cutoff, hipass } = fxFilter(point);
+      filterHolder = 'host';
+      state.masterFx.cutoff = cutoff;
+      state.masterFx.hipass = hipass;
+      if (division) {
+        if (state.masterFx.dubDiv !== division) {
+          state.masterFx.dubDiv = division;
+          fx?.setDubDivision(division);
+        }
+        if (!state.masterFx.dub) {
+          state.masterFx.dub = 1;
+          fx?.setDub(1);
+        }
+      } else if (state.masterFx.dub) {
+        state.masterFx.dub = 0;
+        fx?.setDub(0);
+      }
+      fx?.setCutoff(cutoff);
+      fx?.setHipass(hipass);
+      setLabel(fxCaption(point));
+      queuePatch({ masterFx: { dub: state.masterFx.dub, dubDiv: state.masterFx.dubDiv, cutoff, hipass } });
       return;
     }
     const { division } = fxZone(point);
@@ -1613,7 +1703,15 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
         ? { full: 33, soft: 40, hard: 48 }[tier]
         : { full: 16, soft: 24, hard: 36 }[tier];
     hostPad.setThrottleMs(throttle);
-    hostPad.setZoneBypassCount(mode === 'fx' ? FX_PAD_DIVISIONS.length : 0);
+    hostPad.setZoneBypassCount(
+      mode === 'fx'
+        ? state.masterFx.mode === 'grit'
+          ? 0
+          : state.masterFx.mode === 'dub'
+            ? FX_DUB_DIVISIONS.length
+            : FX_PAD_DIVISIONS.length
+        : 0,
+    );
   }
 
   /**
@@ -2461,16 +2559,105 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   });
   let nudgePop = null;
 
-  /** The strip paints the host's own recorded notes for the current view. */
+  /** FX pad mode chips — the same 48px slot the rhythm strip owns; on Lite a
+   * 4px playhead takes the slot instead so the pad keeps its full height. */
+  const fxModes = document.createElement('div');
+  fxModes.className = 'fx-modes';
+  fxModes.hidden = true;
+  for (const mode of FX_MODES) {
+    const chip = pressable('fx-mode');
+    chip.type = 'button';
+    chip.dataset.fxmode = mode;
+    chip.textContent = { roll: 'Roll', grit: 'Grit', dub: 'Dub' }[mode];
+    fxModes.appendChild(chip);
+  }
+  fxModes.addEventListener('click', (event) => {
+    const chip = event.target.closest('.fx-mode');
+    if (chip) setFxMode(chip.dataset.fxmode);
+  });
+  el.pad.before(fxModes);
+  const fxPlayhead = document.createElement('div');
+  fxPlayhead.className = 'fx-playhead';
+  fxPlayhead.hidden = true;
+  const fxCarrier = document.createElement('i');
+  fxCarrier.className = 'fx-playhead__carrier';
+  fxPlayhead.appendChild(fxCarrier);
+  el.pad.before(fxPlayhead);
+  let fxCarrierState = { running: false, seconds: 1, steps: 16, anchorStep: 0, anchorAt: 0 };
+
+  function syncFxModeChips() {
+    fxModes.querySelectorAll('.fx-mode').forEach((chip) => {
+      chip.classList.toggle('is-picked', chip.dataset.fxmode === state.masterFx.mode);
+    });
+  }
+
+  function setFxMode(mode) {
+    const next = FX_MODES.includes(mode) ? mode : 'roll';
+    if (next === state.masterFx.mode) return;
+    fxFingers.clear();
+    audio?.engine.masterFx?.setMode(next);
+    state.masterFx.mode = next;
+    state.masterFx.cutoff = 0;
+    state.masterFx.hipass = 0;
+    state.masterFx.grit = 0;
+    state.masterFx.wahSweep = 0;
+    state.masterFx.dub = 0;
+    state.masterFx.hold = false;
+    if (masterHolder === 'host') masterHolder = null;
+    renderer.setFxMode(next);
+    applyPadTuning(state.padMode);
+    syncFxModeChips();
+    setLabel('—');
+    queuePatch({ masterFx: { mode: next, cutoff: 0, hipass: 0, grit: 0, wahSweep: 0, dub: 0, hold: false, liteFx: effLite() } });
+  }
+
+  /** The Lite playhead rides the same carrier math as the rhythm strip —
+   * retuned only on start/stop, tempo, steps, or >45ms drift. */
+  function tickFxPlayhead({ step, running, beatSeconds, steps }) {
+    if (fxPlayhead.hidden) return;
+    const n = Math.max(1, steps || state.noteSteps);
+    const loopS = Math.max(0.25, (n * beatSeconds) / 4);
+    if (running) {
+      const stepMs = (loopS / n) * 1000;
+      const now = performance.now();
+      const implied = fxCarrierState.anchorStep + (now - fxCarrierState.anchorAt) / stepMs;
+      const drift = Math.abs(implied - step) * stepMs;
+      if (!fxCarrierState.running || fxCarrierState.seconds !== loopS || fxCarrierState.steps !== n || drift > 45) {
+        fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: step, anchorAt: now };
+        fxCarrier.style.transform = '';
+        fxPlayhead.style.setProperty('--loop-seconds', `${loopS}s`);
+        fxPlayhead.style.setProperty('--loop-delay', `${(-step * loopS) / n}s`);
+        fxPlayhead.classList.add('is-running');
+      }
+    } else if (fxCarrierState.running) {
+      fxCarrierState = { ...fxCarrierState, running: false };
+      fxPlayhead.classList.remove('is-running');
+      fxCarrier.style.transform = `translateX(${((step % n) / n - 1) * 100}%)`;
+    }
+  }
+
+  /** The strip paints every recorder's notes for the current instrument —
+   * host + parked 'saved:N' layers editable, live 'peer:*' loops visible but
+   * read-only so the host can't yank a guest's notes mid-take. */
   function syncStrip() {
     const mode = state.padMode;
-    const recorder = recorderFor('host');
     const instrument = mode === 'sampler' ? SAMPLER_INSTRUMENT : normalizeInstrument(state.instrument);
-    const notes =
-      mode === 'fx' || !recorder
-        ? []
-        : recorder.notes().filter((note) => storedInstrument(note.instrument) === instrument);
-    strip.setData({ notes, steps: state.noteSteps, mode, instrument });
+    const notes = [];
+    if (mode !== 'fx' && audio) {
+      for (const recorder of audio.loops.values()) {
+        for (const note of recorder.notes()) {
+          if (storedInstrument(note.instrument) !== instrument) continue;
+          notes.push({ ...note, owner: recorder.playerId });
+        }
+      }
+    }
+    strip.setData({
+      notes,
+      steps: state.noteSteps,
+      mode,
+      instrument,
+      canEdit: (note) => note.owner === 'host' || String(note.owner).startsWith('saved:'),
+    });
     syncNudgeRow();
   }
 
@@ -2554,10 +2741,20 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   }
 
   /**
-   * Cluster ops always act on the editor's OWN recorder — a guest can never
-   * shift, resize, or remove another peer's (or the host's) voices: the
-   * recorder-level filters simply drop foreign ids.
+   * Cluster ops act on the editor's own recorder — the host additionally
+   * reaches parked 'saved:N' layers, so a cluster mixing host + saved voices
+   * moves atomically under one undo entry. A guest can never shift, resize,
+   * or remove another peer's (or the host's) voices: the recorder-level
+   * filters simply drop foreign ids, and the strip marks peer:* read-only.
    */
+  function stripOwners(editorId) {
+    if (!audio) return [];
+    if (editorId === 'host') {
+      return [...audio.loops.keys()].filter((id) => id === 'host' || id.startsWith('saved:'));
+    }
+    return [editorId];
+  }
+
   const CLUSTER_MERGE_MS = 8000; // live drags fold every crossing into one undo entry
   function mergeClusterEdit(editorId, snapshot, key) {
     const now = performance.now();
@@ -2572,37 +2769,43 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   }
 
   function applyClusterShift(editorId, voiceIds, delta, dragTag) {
-    const recorder = recorderFor(editorId);
     const steps = Math.max(-64, Math.min(64, Math.round(Number(delta) || 0)));
     const ids = (Array.isArray(voiceIds) ? voiceIds : []).slice(0, 128).map(String);
-    if (!recorder || !steps || !ids.length) return;
-    const snapshot = snapshotOf([editorId]);
-    if (!recorder.shiftVoices(ids, steps)) return;
+    const owners = stripOwners(editorId).map((id) => recorderFor(id)).filter(Boolean);
+    if (!owners.length || !steps || !ids.length) return;
+    const snapshot = snapshotOf(owners.map((r) => r.playerId));
+    let moved = false;
+    for (const recorder of owners) moved = recorder.shiftVoices(ids, steps) || moved;
+    if (!moved) return;
     mergeClusterEdit(editorId, snapshot, `cluster|${editorId}|${dragTag || ids.join(',')}`);
-    markLoopDirty(editorId);
+    for (const recorder of owners) markLoopDirty(recorder.playerId);
     refreshLoops();
   }
 
   function applyClusterResize(editorId, voiceIds, duration, dragTag) {
-    const recorder = recorderFor(editorId);
     const span = Math.round(Number(duration) || 0);
     const ids = (Array.isArray(voiceIds) ? voiceIds : []).slice(0, 128).map(String);
-    if (!recorder || span < 1 || span > state.noteSteps - 1 || !ids.length) return;
-    const snapshot = snapshotOf([editorId]);
-    if (!recorder.resizeVoices(ids, span)) return;
+    const owners = stripOwners(editorId).map((id) => recorderFor(id)).filter(Boolean);
+    if (!owners.length || span < 1 || span > state.noteSteps - 1 || !ids.length) return;
+    const snapshot = snapshotOf(owners.map((r) => r.playerId));
+    let moved = false;
+    for (const recorder of owners) moved = recorder.resizeVoices(ids, span) || moved;
+    if (!moved) return;
     mergeClusterEdit(editorId, snapshot, `cluster|${editorId}|${dragTag || ids.join(',')}`);
-    markLoopDirty(editorId);
+    for (const recorder of owners) markLoopDirty(recorder.playerId);
     refreshLoops();
   }
 
   function applyClusterRemove(editorId, voiceIds) {
-    const recorder = recorderFor(editorId);
     const ids = (Array.isArray(voiceIds) ? voiceIds : []).slice(0, 128).map(String);
-    if (!recorder || !ids.length) return;
-    const snapshot = snapshotOf([editorId]);
-    if (!recorder.removeVoices(ids)) return;
+    const owners = stripOwners(editorId).map((id) => recorderFor(id)).filter(Boolean);
+    if (!owners.length || !ids.length) return;
+    const snapshot = snapshotOf(owners.map((r) => r.playerId));
+    let moved = false;
+    for (const recorder of owners) moved = recorder.removeVoices(ids) || moved;
+    if (!moved) return;
     pushEdit(editorId, snapshot);
-    markLoopDirty(editorId);
+    for (const recorder of owners) markLoopDirty(recorder.playerId);
     refreshLoops();
     flushLoopPush();
     log(`deleted a ${ids.length}-note cluster`, 'loop');
@@ -3054,6 +3257,12 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       beatSeconds: beatSeconds(),
       steps: next,
     });
+    tickFxPlayhead({
+      step: (audio?.engine.transportRunning ? litStep % Math.max(1, next) : parkedLoopStep()) ?? 0,
+      running: Boolean(audio?.engine.transportRunning),
+      beatSeconds: beatSeconds(),
+      steps: next,
+    });
     if (!el.notesSheet.hidden) paintHostRoll();
     publishHarmony();
     markDirty();
@@ -3394,10 +3603,11 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     el.splashStart.hidden = phase === 'loading' || phase === 'warn';
     el.splashContinue.hidden = phase !== 'warn';
     if (phase === 'idle') {
-      el.splashTitle.textContent = 'Sound is off';
+      el.splashTitle.textContent = loadedTitle ? `“${loadedTitle}”` : 'Sound is off';
       el.splashDetail.textContent = loadedTitle
-        ? `Loaded “${loadedTitle}” — tap Start sound to play it.`
+        ? `Loaded “${loadedTitle}” — Tap to play`
         : 'Tap to warm up Tone.js and the drum samples. The pad stays quiet until the engine is ready.';
+      el.splashStart.textContent = loadedTitle ? 'Tap to play' : 'Start sound';
     }
     if (phase === 'loading') {
       el.splashTitle.textContent = 'Warming up';
@@ -3555,6 +3765,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
           const recorder = recorderFor(playerId);
           if (recorder) {
             recorder.clear();
+            recorder.setLoopSteps(state.noteSteps);
             recorder.restoreEvents(events);
           }
         }
@@ -3571,6 +3782,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       // rest of boot (applyMix, FX prime, first paint) on weak lite CPUs.
       setTimeout(() => partial.sampler.ensureLoaded(), 0);
       strip?.tick({ step: parkedLoopStep() ?? 0, running: false, beatSeconds: beatSeconds(), steps: state.noteSteps });
+      tickFxPlayhead({ step: parkedLoopStep() ?? 0, running: false, beatSeconds: beatSeconds(), steps: state.noteSteps });
 
       el.drumSource.textContent = describeSamples(sampleState);
       el.drumSource.dataset.state = sampleState.usingSamples ? 'online' : 'error';
@@ -3608,6 +3820,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       }
       unlockHost();
       finishSplash();
+      // A hydrated jam's splash is "Tap to play": the start tap drops the
+      // user straight into a running transport, not a silent session.
+      if (loadedTitle) ensureTransport();
     } catch (error) {
       if (error?.stalled) {
         // Activation expired (iOS-style): fall back to a tappable Start —
@@ -3640,6 +3855,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     if (!audio) return;
     unlockHost();
     finishSplash();
+    if (loadedTitle) ensureTransport();
   });
 
   function exportSnapshot() {
@@ -3815,7 +4031,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     state.effects = snap.effects;
     state.mute = snap.mute;
     state.solo = snap.solo;
-    state.masterFx = { ...snap.masterFx, hold: false };
+    state.masterFx = { mode: 'roll', dub: 0, dubDiv: '8n', wahSweep: 0, ...snap.masterFx, hold: false };
     state.sampleParams = snap.sampleParams;
     state.autoBassIds = new Set(snap.autoBassIds);
     // A next Auto roll replaces the loaded bass line instead of layering.
@@ -3878,6 +4094,12 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       beatSeconds: beatSeconds(),
       steps: state.noteSteps,
     });
+    tickFxPlayhead({
+      step: (audio?.engine.transportRunning ? litStep % Math.max(1, state.noteSteps) : parkedLoopStep()) ?? 0,
+      running: Boolean(audio?.engine.transportRunning),
+      beatSeconds: beatSeconds(),
+      steps: state.noteSteps,
+    });
     paintTransport(Boolean(audio?.engine.transportRunning));
 
     // 7. Guests resync: harmony patch, drum grid, the full loop map, and a
@@ -3913,8 +4135,11 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     for (const { playerId, events } of snap.players) {
       const recorder = recorderFor(playerId);
       // clear() resets the dropped-stash and take counters restoreEvents
-      // leaves alone, then the snapshot takes over.
+      // leaves alone, then the snapshot takes over. setLoopSteps MUST come
+      // before restoreEvents — a stale #loopSteps clamps longer jams into
+      // #dropped and parks shorter ones off-grid.
       recorder.clear();
+      recorder.setLoopSteps(state.noteSteps);
       recorder.restoreEvents(events);
     }
     // Audio graph follows the loaded session.
@@ -4590,7 +4815,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       else if (filterHolder === peerId) filterHolder = null;
     }
     const sent = {};
-    for (const key of ['cutoff', 'hipass', 'grit', 'wah', 'volume']) {
+    for (const key of ['cutoff', 'hipass', 'grit', 'wah', 'dub', 'volume']) {
       if (!Number.isFinite(Number(patch[key])) || masterDrag?.dataset?.master === key) continue;
       const value = clampFx(patch[key]);
       if (state.masterFx[key] !== value) {
@@ -4598,6 +4823,19 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
         sent[key] = value;
       }
     }
+    // The wah sweep is bipolar: clampFx would clip the dark half to 0.
+    if (Number.isFinite(Number(patch.wahSweep))) {
+      const value = Math.max(-1, Math.min(1, Number(patch.wahSweep)));
+      if (state.masterFx.wahSweep !== value) {
+        state.masterFx.wahSweep = value;
+        sent.wahSweep = value;
+      }
+    }
+    if (typeof patch.dubDiv === 'string' && FX_DUB_DIVISIONS.includes(patch.dubDiv) && state.masterFx.dubDiv !== patch.dubDiv) {
+      state.masterFx.dubDiv = patch.dubDiv;
+      sent.dubDiv = patch.dubDiv;
+    }
+    if (typeof patch.mode === 'string' && FX_MODES.includes(patch.mode)) setFxMode(patch.mode);
     if (!Object.keys(sent).length) return;
     applyMasterFx();
     syncMasterSliderInputs();

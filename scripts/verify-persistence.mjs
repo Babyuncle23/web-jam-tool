@@ -210,13 +210,14 @@ const browser = await puppeteer.launch({
   await fresh.setViewport({ width: 1280, height: 800 });
   fresh.on('pageerror', (error) => console.log(`  [pageerror] ${error.message}`));
   await fresh.goto(shareUrl, { waitUntil: 'networkidle2' });
-  await fresh.waitForSelector('#role-shared:not([hidden])', { timeout: 15000 });
-  const sharedText = await fresh.evaluate(() => document.getElementById('role-shared').textContent);
-  check('shared card offers open', /Open shared jam\?/.test(sharedText) && /Minor/.test(sharedText), true);
-  await fresh.evaluate(() => document.querySelector('#role-shared .btn--primary').click());
+  /* Bare #jam now goes straight to host — no role screen, no shared card. */
+  await fresh.waitForFunction(() => Boolean(window.__jam), { timeout: 30000 });
+  check('shared link opens host view', await fresh.evaluate(() => document.body.dataset.view), 'host');
+  check('shared splash idle (tappable)', await fresh.evaluate(() => document.getElementById('audio-splash').dataset.phase), 'idle');
+  check('shared jam hydrated pre-audio', await fresh.evaluate(() => window.__jam.harmony.scale), 'minor');
+  check('shared hash kept for reload', await fresh.evaluate(() => /#jam=v1\./.test(location.hash)), true);
+  await fresh.evaluate(() => document.getElementById('splash-start').click());
   await fresh.waitForFunction(() => Boolean(window.__jam?.audio), { timeout: 30000 });
-  check('shared hash consumed', await fresh.evaluate(() => location.hash), '');
-  check('shared jam restored', await fresh.evaluate(() => window.__jam.harmony.scale), 'minor');
   check('shared notes', await fresh.evaluate(loopTotal) >= 1, true);
   await fresh.close();
 
@@ -384,6 +385,57 @@ const browser = await puppeteer.launch({
   await deep.close();
 }
 
+/* ---------- 7b. bare #jam= link → straight to host; junk suffix tolerated ---------- */
+{
+  const snap = {
+    bpm: 88, root: 'F', scale: 'major', noteSteps: 16, drumSteps: 16,
+    players: [{ playerId: 'host', events: [
+      { voiceId: 'v', step: 0, type: 'on', x: 0.4, y: 0.5, mode: 'single', instrument: 'synth', direction: 'up', degree: 0 },
+      { voiceId: 'v', step: 8, type: 'up', x: 0.4, y: 0.5, mode: 'single', instrument: 'synth', direction: 'down', degree: 0 },
+    ] }],
+  };
+  const payload = await encodeJamUrl(snap);
+
+  // Bare #jam link (no ?role=) — the entry a shared messenger link produces.
+  const bare = await browser.newPage();
+  await bare.setViewport({ width: 390, height: 844 });
+  bare.on('pageerror', (error) => console.log(`  [pageerror] ${error.message}`));
+  await bare.goto(`${BASE_URL}/#jam=${payload}`, { waitUntil: 'networkidle2' });
+  await bare.waitForFunction(() => Boolean(window.__jam), { timeout: 30000 });
+  check('bare #jam: straight to host view', await bare.evaluate(() => document.body.dataset.view), 'host');
+  check('bare #jam: splash idle (no hang)', await bare.evaluate(() => document.getElementById('audio-splash').dataset.phase), 'idle');
+  check('bare #jam: hydrated (bpm 88, root F)', await bare.evaluate(() => window.__jam?.bpm === 88 && document.getElementById('root-name')?.textContent === 'F'), true);
+  check('bare #jam: no audio until tap', await bare.evaluate(() => Boolean(window.__jam?.audio)), false);
+  await bare.close();
+
+  // Messenger-appended junk after the payload must not kill the link — one
+  // page reloaded per suffix (fewer targets, same coverage).
+  const junk = await browser.newPage();
+  await junk.setViewport({ width: 390, height: 844 });
+  junk.on('pageerror', (error) => console.log(`  [pageerror] ${error.message}`));
+  for (const [tag, suffix] of [['utm', '&utm_source=chat'], ['2nd fragment', '#more'], ['trailing %20', '%20']]) {
+    await junk.goto(`${BASE_URL}/#jam=${payload}${suffix}`, { waitUntil: 'networkidle2' });
+    await junk.waitForFunction(() => Boolean(window.__jam) || document.body.dataset.view === 'role', { timeout: 30000 });
+    check(`bare #jam +${tag}: still opens host`, await junk.evaluate(() => document.body.dataset.view), 'host');
+    check(`bare #jam +${tag}: hydrated`, await junk.evaluate(() => window.__jam?.bpm === 88), true);
+  }
+  await junk.close();
+
+  // A truly broken link lands on a visible error, never a silent role screen.
+  const broke = await browser.newPage();
+  await broke.setViewport({ width: 390, height: 844 });
+  broke.on('pageerror', (error) => console.log(`  [pageerror] ${error.message}`));
+  await broke.goto(`${BASE_URL}/#jam=v1.corrupt-payload`, { waitUntil: 'networkidle2' });
+  await broke.waitForFunction(() => document.body.dataset.view, { timeout: 30000 });
+  const err = await broke.evaluate(() => ({
+    view: document.body.dataset.view,
+    text: document.getElementById('join-error')?.textContent ?? '',
+    visible: Boolean(document.getElementById('join-error')?.offsetParent) || getComputedStyle(document.getElementById('join-error') ?? document.body).display !== 'none',
+  }));
+  check('broken #jam: visible error, no hang', err.view === 'role' && err.text.length > 0 && err.visible, true);
+  await broke.close();
+}
+
 /* ---------- 8. autoplay stall → 3 s watchdog returns a tappable Start ---------- */
 {
   const stall = await browser.newPage();
@@ -399,10 +451,12 @@ const browser = await puppeteer.launch({
   });
   const payload = await encodeJamUrl({ bpm: 90, root: 'C', scale: 'major', players: [] });
   await stall.goto(`${BASE_URL}/#jam=${payload}`, { waitUntil: 'networkidle2' });
-  await stall.waitForSelector('#role-shared:not([hidden])', { timeout: 15000 });
-  // The card's Open is a real gesture path (autoStart) — with resume()
-  // stalled the watchdog must hand the splash back instead of hanging.
-  await stall.evaluate(() => document.querySelector('#role-shared .btn--primary').click());
+  /* Bare #jam goes straight to host — the splash Start tap is the real
+     gesture path; with resume() stalled the watchdog must hand the splash
+     back instead of hanging. */
+  await stall.waitForFunction(() => Boolean(window.__jam), { timeout: 30000 });
+  await stall.waitForFunction(() => document.getElementById('audio-splash').dataset.phase === 'idle', { timeout: 15000 });
+  await stall.evaluate(() => document.getElementById('splash-start').click());
   await sleep(4500); // > 3 s watchdog
   check('stall: splash back to idle', await stall.evaluate(() => document.getElementById('audio-splash').dataset.phase), 'idle');
   check('stall: Start re-enabled', await stall.evaluate(() => !document.getElementById('splash-start').hidden && !document.getElementById('splash-start').disabled), true);
@@ -436,21 +490,28 @@ const browser = await puppeteer.launch({
   await role.evaluate((p) => { location.hash = `#jam=${p}`; }, payload);
   await role.waitForSelector('#role-shared:not([hidden])', { timeout: 10000 });
   check('hashchange: card appears', /Dorian|88 BPM/.test(await role.evaluate(() => document.getElementById('role-shared').textContent)), true);
-  // ?role=host + bad link → host still opens, toast explains.
+  // ?role=host + bad link → honest error on the picker, never a hang.
   await role.close();
   const badDeep = await browser.newPage();
   badDeep.on('pageerror', (error) => console.log(`  [pageerror] ${error.message}`));
   await badDeep.goto(`${BASE_URL}/?role=host#jam=v1.zzz`, { waitUntil: 'networkidle2' });
-  await badDeep.waitForSelector('#host-screen:not([hidden])', { timeout: 20000 });
-  await badDeep.waitForFunction(() => /broken or truncated/.test(document.getElementById('host-toast')?.textContent || ''), { timeout: 15000 });
-  check('bad deep link: toast on host', true, true);
-  // A good link pasted over the running host hydrates in place.
-  const livePayload = await encodeJamUrl({ bpm: 140, root: 'G', scale: 'major', players: [] });
-  await badDeep.evaluate((p) => { location.hash = `#jam=${p}`; }, livePayload);
-  await badDeep.waitForFunction(() => window.__jam?.bpm === 140, { timeout: 10000 });
-  check('hashchange on host: hydrated', true, true);
-  check('hashchange on host: hash cleared', await badDeep.evaluate(() => location.hash), '');
+  await sleep(600);
+  check('bad deep link: role screen + visible error', await badDeep.evaluate(
+    () => document.body.dataset.view === 'role' && /broken or truncated/.test(document.getElementById('join-error')?.textContent || ''),
+  ), true);
+  check('bad deep link: hash cleared', await badDeep.evaluate(() => location.hash), '');
   await badDeep.close();
+  // A good link pasted over a RUNNING host hydrates in place.
+  const live = await browser.newPage();
+  live.on('pageerror', (error) => console.log(`  [pageerror] ${error.message}`));
+  await live.goto(`${BASE_URL}/?role=host`, { waitUntil: 'networkidle2' });
+  await live.waitForSelector('#host-screen:not([hidden])', { timeout: 20000 });
+  const livePayload = await encodeJamUrl({ bpm: 140, root: 'G', scale: 'major', players: [] });
+  await live.evaluate((p) => { location.hash = `#jam=${p}`; }, livePayload);
+  await live.waitForFunction(() => window.__jam?.bpm === 140, { timeout: 10000 });
+  check('hashchange on host: hydrated', true, true);
+  check('hashchange on host: hash cleared', await live.evaluate(() => location.hash), '');
+  await live.close();
 }
 
 /* ---------- 10. share panel: insecure context, CompressionStream, paste ---------- */

@@ -66,6 +66,8 @@ const PATHS = {
   loop: 'M12 2.2a9.8 9.8 0 1 1 0 19.6 9.8 9.8 0 1 1 0-19.6zM12 6.6a5.4 5.4 0 1 1 0 10.8 5.4 5.4 0 1 1 0-10.8z',
   erase:
     'M8.2 1.5h7.6v2.2H8.2zM3.6 4.2h16.8v2.4H3.6zM6.4 7.4h11.2l-.9 13.2H7.3zM9.2 10.2h1.8v7H9.2zM13 10.2h1.8v7H13z',
+  trash:
+    'M8.2 1.5h7.6v2.2H8.2zM3.6 4.2h16.8v2.4H3.6zM6.4 7.4h11.2l-.9 13.2H7.3zM9.2 10.2h1.8v7H9.2zM13 10.2h1.8v7H13z',
   xmark: 'M5.2 3.6 12 10.4l6.8-6.8 1.8 1.8L13.8 12l6.8 6.8-1.8 1.8L12 13.8l-6.8 6.8-1.8-1.8L10.2 12 3.4 5.4z',
   prev: 'M16 4 6 12l10 8v-3.9L11.4 12 16 7.9z',
   next: 'M8 4l10 8-10 8v-3.9L12.6 12 8 7.9z',
@@ -115,7 +117,7 @@ const PATHS = {
 /** The loop icon's center pip — its own node so .is-on can paint it red. */
 const LOOP_DOT = 'M12 9.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 1 1 0-5z';
 
-const EVENODD = new Set(['kick', 'cowbell', 'rimshot', 'bass', 'room', 'loop', 'erase', 'scissors', 'tap', 'hold', 'zoom', 'help']);
+const EVENODD = new Set(['kick', 'cowbell', 'rimshot', 'bass', 'room', 'loop', 'erase', 'trash', 'scissors', 'tap', 'hold', 'zoom', 'help']);
 const FILLED = new Set(Object.keys(PATHS));
 
 function svgEl(name) {

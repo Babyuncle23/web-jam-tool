@@ -596,6 +596,16 @@ const REPEAT_BEATS = { '4n': 1, '8n': 0.5, '16n': 0.25, '32n': 0.125 };
 export const REPEAT_ORDER = ['4n', '8n', '16n', '32n'];
 /** FX pad X zones, left → right: a filter-only lane, then the stutter divisions. */
 export const FX_PAD_DIVISIONS = [null, ...REPEAT_ORDER];
+/** Dual-axis FX pad modes. 'roll' = stutter × bipolar filter, 'grit' = crush ×
+ * resonant sweep, 'dub' = tempo-synced delay send × bipolar filter. */
+export const FX_MODES = ['roll', 'grit', 'dub'];
+/** Dub-mode X zones: off, 1/4, 1/8, dotted 3/16 ('8n.'), 1/16. */
+export const FX_DUB_DIVISIONS = [null, '4n', '8n', '8n.', '16n'];
+const DUB_BEATS = { '4n': 1, '8n': 0.5, '8n.': 0.75, '16n': 0.25 };
+/** Dub send ceiling + feedback cap (spec: feedback < 0.68 — 0.62 keeps a tail
+ * that decays musically without ever running away). */
+const DUB_SEND = 0.85;
+const DUB_FEEDBACK = 0.62;
 const CUTOFF_OPEN_HZ = 14000;
 const CUTOFF_DARK_HZ = 180;
 const HIPASS_OPEN_HZ = 24;
@@ -712,6 +722,33 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
   const wahIn = liteFx ? null : new tone.Gain(0);
   const wahLift = liteFx ? null : new tone.Gain(WAH_LIFT);
   const wah = liteFx ? null : new tone.Filter({ type: 'bandpass', frequency: 800, Q: 5, rolloff: -12 });
+  /**
+   * Dub delay (Full only) — plain native nodes, no Tone wrapper: a gated send
+   * into a delay line whose feedback passes a 250 Hz high-pass so the tail
+   * thins instead of mudding out. Wet stays open while engaged so releasing
+   * the send lets the recirculating tail decay naturally (no click).
+   */
+  const dubIn = liteFx ? null : rawContext.createGain();
+  const dubDelay = liteFx ? null : rawContext.createDelay(2);
+  const dubHp = liteFx ? null : rawContext.createBiquadFilter();
+  const dubFb = liteFx ? null : rawContext.createGain();
+  const dubWet = liteFx ? null : rawContext.createGain();
+  let dubSendAmt = 0;
+  if (!liteFx) {
+    dubIn.gain.value = 0;
+    dubDelay.delayTime.value = (60 / bpm) * 0.5;
+    dubHp.type = 'highpass';
+    dubHp.frequency.value = 250;
+    dubHp.Q.value = 0.7;
+    dubFb.gain.value = DUB_FEEDBACK;
+    dubWet.gain.value = 0;
+    dubIn.connect(dubDelay);
+    dubDelay.connect(dubHp);
+    dubHp.connect(dubFb);
+    dubFb.connect(dubDelay);
+    dubDelay.connect(dubWet);
+    dubWet.connect(output.input ?? output);
+  }
   /** Crusher curve cache — applyMasterFx re-enters setCrush on every patch. */
   let crushGrit = -1;
   /** Stored wah amount — setWah had no live state worth keeping until lite. */
@@ -719,6 +756,8 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
   /** Soft lite: crusher and wah park behind their silence gates while the
    * stutter and the bipolar filter keep running. */
   let dynLite = false;
+  /** Active dual-axis pad mode ('roll' | 'grit' | 'dub'). */
+  let fxMode = 'roll';
   /** Last ramped state per dry/wet gate — a 30 Hz FX-pad move must not re-arm
    * a ramp on a leg already where it should be; initial states match the
    * Gain constructor values above. */
@@ -767,6 +806,9 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
     wahLift.connect(wahWet);
     wahDry.connect(output);
     wahWet.connect(output);
+    // The dub send taps the fully-processed bus so filtered/gritted audio echoes.
+    wahDry.connect(dubIn);
+    wahWet.connect(dubIn);
   }
 
   let tempo = bpm;
@@ -828,7 +870,12 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
   const engage = () => {
     const now = tone.immediate();
     try {
-      const bank = active || bankA;
+      // A bank re-engaged within one slice of its own release only holds the
+      // few ms recorded since rearmRecording() — the roll would loop a ~50 ms
+      // metallic buzz (probe: 48 ms period on a 125 ms slice). The standby
+      // bank kept recording contiguous live input through the hold, so the
+      // warmest bank always wins.
+      const bank = active || (fillSlice(bankA, now) >= fillSlice(bankB, now) ? bankA : bankB);
       armBank(bank, fillSlice(bank, now), now);
       bank.grab.gain.cancelScheduledValues(now);
       bank.grab.gain.setValueAtTime(1, now);
@@ -991,6 +1038,57 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
       gate(wahDry, 'wahDry', !engaged);
       return engaged ? value : 0;
     },
+    /** Bipolar pad sweep, -1..1: up sweeps toward bright, down toward dark.
+     * Continuous through the geometric middle (~620 Hz) at the deadband edge. */
+    setWahSweep(bipolar) {
+      if (!wah) return 0;
+      const value = Math.max(-1, Math.min(1, Number(bipolar) || 0));
+      wahAmt = Math.abs(value);
+      const engaged = !dynLite && wahAmt >= 0.001;
+      if (engaged) {
+        const mid = Math.sqrt(160 * 2400);
+        smoothImmediate(tone, wah.frequency, mid * Math.pow((value > 0 ? 2400 : 160) / mid, wahAmt), 0.008);
+      }
+      gate(wahIn, 'wahIn', engaged);
+      gate(wahWet, 'wahWet', engaged);
+      gate(wahDry, 'wahDry', !engaged);
+      return engaged ? value : 0;
+    },
+    /** Dub send 0..1: gates new input into the delay line; the wet tap stays
+     * open so the recirculating tail decays on its own after release. */
+    setDub(amount) {
+      if (!dubIn) return 0;
+      const value = clampFx(amount);
+      dubSendAmt = value;
+      smoothImmediate(tone, dubIn.gain, value * DUB_SEND, 0.05);
+      if (value >= 0.001) smoothImmediate(tone, dubWet.gain, 1, 0.05);
+      return value;
+    },
+    /** Tempo-synced dub delay time ('4n' | '8n' | '8n.' | '16n'); unknown ids
+     * are ignored so a stale division never wedges the delay. */
+    setDubDivision(division) {
+      if (!dubDelay) return null;
+      const beats = DUB_BEATS[division];
+      if (!beats) return null;
+      smoothImmediate(tone, dubDelay.delayTime, (60 / bpm) * beats, 0.02);
+      return division;
+    },
+    /** FX pad mode: 'roll' (stutter×filter), 'grit' (crush×wah), 'dub'
+     * (delay-send×filter). Switching resets the previous mode's momentaries
+     * first so a held stutter or a parked send can't leak across modes. */
+    setMode(next) {
+      const name = FX_MODES.includes(next) ? next : 'roll';
+      if (name === fxMode) return fxMode;
+      fxMode = name;
+      if (held) release();
+      this.setCrush(0);
+      this.setWah(0);
+      this.setDub(0);
+      return fxMode;
+    },
+    mode() {
+      return fxMode;
+    },
     /** Soft lite: bypasses 8-bit and wah through their silence gates — the
      * stored amounts survive, so the return to Full restores them exactly. */
     setLite(on) {
@@ -999,6 +1097,7 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
       dynLite = next;
       this.setCrush(crushGrit < 0 ? 0 : crushGrit);
       this.setWah(wahAmt);
+      this.setDub(dynLite ? 0 : dubSendAmt);
       return dynLite;
     },
     /** Live gate levels for the verify probe — 8-bit/wah park behind these. */
@@ -1018,6 +1117,7 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
       for (const node of [input, output, live, post, cutDry, cutWet, cutoffIn, cutoff, hipassIn, hpWet, hipass, crushDry, crushWet, crushIn, crusher, wahDry, wahWet, wahIn, wahLift, wah]) {
         node?.dispose?.();
       }
+      for (const node of [dubIn, dubDelay, dubHp, dubFb, dubWet]) node?.disconnect?.();
     },
   };
 }

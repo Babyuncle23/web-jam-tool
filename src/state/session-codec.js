@@ -601,7 +601,10 @@ export async function encodeJamUrl(snapshot) {
  * not a jam link at all; throws CodecError when it is but will not decode.
  */
 export async function decodeJamUrl(hash) {
-  const match = /^#?jam=v1\.([A-Za-z0-9_-]+)$/.exec(String(hash || '').trim());
+  // Loose extraction: messengers append `&utm=…`, second fragments or stray
+  // whitespace after the payload — the charset boundary stops the capture,
+  // while a truncated/corrupt payload still throws below.
+  const match = /[#&?]?jam=v1\.([A-Za-z0-9_-]+)/.exec(String(hash || '').trim());
   if (!match) return null;
   const bytes = base64UrlToBytes(match[1]);
   const jsonBytes = await inflateRaw(bytes);

@@ -11,23 +11,30 @@
  *                                playhead. Retuned via --loop-delay.
  *       .rhythm-strip__cluster   full-width layer per start step; visible
  *                                .cluster__seg parts positioned inside
+ *     .strip-row2              expanded-only overlay row (bars 3-4) laid over
+ *                              the top of .pad — same inset, own ruler+track
+ *     .strip-expand            ⌄/⌃ handle, only when the loop is 4 bars
  *   .strip-overlay           pointer-events:none layer over the stage —
  *     .strip-capsule           mini action capsule (below the strip, unclipped)
  *     .strip-badge             floating drag tooltip
  *
  * Gesture grammar on the track (single PointerEvent controller):
- *   tap < 300 ms / < 6 px     select cluster → capsule (◀ ▶ − Len + 🗑)
- *   drag |dx| > 6 px          live shift on the grid, damped
- *                             (stepDragPx = max(stepPx, 14)), wrap seam
+ *   tap < 300 ms / < 6 px     select cluster → capsule (◀ ▶ − Len + trash)
+ *   drag |dx| > 6 px          live shift, 1:1 pointer→step mapping anchored at
+ *                             the grab point; outer 8 px edge-magnet snaps to
+ *                             the first/last step; wrap seam
  *   hold ≥ 320 ms             pulse + vibrate; then horizontal = duration
- *   hold + Δy < −36           swipe-delete (--danger trash on the cluster)
+ *   hold + Δy < −36           swipe-delete (danger trash on the cluster)
  *   tap empty / pad touch     dismiss selection, never creates notes
+ *   ⌄ handle or Δy > 14 px    expand 4-bar loop into 2 stacked rows
  *
- * Views feed own-player notes via setData() and drive the playhead with
- * tick() from the transport paint path. Hard-Lite writes zero DOM per
- * step — only the carrier animation runs on the compositor.
+ * Views feed own-player notes via setData(); `canEdit(note)` marks owners
+ * read-only (peer notes paint desaturated and skip the hit test). tick()
+ * drives the playhead from the transport paint path. Hard-Lite writes zero
+ * DOM per step — only the carrier animation runs on the compositor.
  */
 import { pressable } from './quiet-touch.js';
+import { chipIcon } from './icons.js';
 import { sampleMode } from '../audio/sampler.js';
 import { wrapSegments, noteDuration } from './note-roll.js';
 import { INSTRUMENT_COLORS, storedInstrument } from '../audio/synth.js';
@@ -37,13 +44,19 @@ const HOLD_MS = 320;
 const MOVE_SLOP = 6;
 const HOLD_SLOP = 8;
 const HIT_PX = 22;
-const STEP_DRAG_FLOOR = 14; // damping floor px/step (4 bars @ 320px ≈ 4.6px)
 const DELETE_DY = -36;
 const DELETE_CANCEL_DY = -20;
 const DRIFT_MS = 45;
-const SUBLANES = 2;
-const LANE_TOP = [15, 30];
-const LANE_H = 13;
+/** Single uniform band every cluster paints in. */
+const ROW_TOP = 15;
+const ROW_H = 18;
+/** Steps per row when a 4-bar loop expands into 2 stacked rows. */
+const ROW_STEPS = 32;
+/** Edge-magnet width: a finger parked in the outer margin pins the
+ * boundary step so edge drags reliably reach step 0 / steps-1. */
+const EDGE_PX = 8;
+/** Handle pull distance (px) that expands/collapses the 2-row view. */
+const EXPAND_DY = 14;
 
 function posLabel(step) {
   const bar = Math.floor(step / 16) + 1;
@@ -71,6 +84,33 @@ function noteResizable(notes, note) {
   return isTailSegment(notes, note);
 }
 
+/** Row-local runs of a (possibly wrapping) span. Expanded mode splits at the
+ * 31|32 row seam so each piece paints inside exactly one row. */
+function rowPieces(step, duration, steps, expanded) {
+  if (!expanded || steps <= ROW_STEPS) return null;
+  const pieces = [];
+  let row = -1;
+  let start = 0;
+  let len = 0;
+  for (let i = 0; i < duration; i += 1) {
+    const s = (step + i) % steps;
+    const r = Math.floor(s / ROW_STEPS);
+    if (r !== row) {
+      if (len) pieces.push({ row, start, len });
+      row = r;
+      start = s % ROW_STEPS;
+      len = 1;
+    } else {
+      len += 1;
+    }
+  }
+  if (len) pieces.push({ row, start, len });
+  pieces.forEach((piece, i) => {
+    piece.part = pieces.length === 1 ? 'head' : i === 0 ? 'head' : i === pieces.length - 1 ? 'tail' : 'body';
+  });
+  return pieces;
+}
+
 export function createRhythmStrip(stageEl, options = {}) {
   const opts = {
     hardLite: () => false,
@@ -85,16 +125,21 @@ export function createRhythmStrip(stageEl, options = {}) {
   strip.className = 'rhythm-strip';
   strip.setAttribute('role', 'group');
   strip.setAttribute('aria-label', 'Loop rhythm');
-  const ruler = document.createElement('div');
-  ruler.className = 'rhythm-strip__ruler';
-  ruler.setAttribute('aria-hidden', 'true');
-  const ticks16 = document.createElement('div');
-  ticks16.className = 'strip-ticks strip-ticks--16';
-  const ticks4 = document.createElement('div');
-  ticks4.className = 'strip-ticks strip-ticks--4';
-  const barsEl = document.createElement('div');
-  barsEl.className = 'strip-bars';
-  ruler.append(ticks16, ticks4, barsEl);
+  const makeRuler = () => {
+    const el = document.createElement('div');
+    el.className = 'rhythm-strip__ruler';
+    el.setAttribute('aria-hidden', 'true');
+    const ticks16 = document.createElement('div');
+    ticks16.className = 'strip-ticks strip-ticks--16';
+    const ticks4 = document.createElement('div');
+    ticks4.className = 'strip-ticks strip-ticks--4';
+    const bars = document.createElement('div');
+    bars.className = 'strip-bars';
+    el.append(ticks16, ticks4, bars);
+    return { el, bars };
+  };
+  const ruler1 = makeRuler();
+  const barsEl = ruler1.bars;
   const track = document.createElement('div');
   track.className = 'rhythm-strip__track';
   const carrierEl = document.createElement('div');
@@ -104,8 +149,27 @@ export function createRhythmStrip(stageEl, options = {}) {
   const hint = document.createElement('div');
   hint.className = 'rhythm-strip__hint';
   hint.setAttribute('aria-hidden', 'true');
-  hint.textContent = 'Tap Rec to record';
-  strip.append(ruler, track, hint);
+  hint.textContent = 'Press Rec & play';
+  /* Expanded-only second row: absolute overlay across the pad's top — the
+   * strip's own box never grows, so scrollH and .pad-mode never shift. */
+  const row2 = document.createElement('div');
+  row2.className = 'strip-row2';
+  row2.hidden = true;
+  const ruler2 = makeRuler();
+  const barsEl2 = ruler2.bars;
+  const track2 = document.createElement('div');
+  track2.className = 'rhythm-strip__track rhythm-strip__track--r2';
+  const carrierEl2 = document.createElement('div');
+  carrierEl2.className = 'rhythm-strip__carrier';
+  carrierEl2.setAttribute('aria-hidden', 'true');
+  track2.appendChild(carrierEl2);
+  row2.append(ruler2.el, track2);
+  const expand = pressable('strip-expand');
+  expand.type = 'button';
+  expand.hidden = true;
+  expand.setAttribute('aria-label', 'Expand the loop into two rows');
+  expand.textContent = '⌄';
+  strip.append(ruler1.el, track, hint, row2, expand);
   pad.before(strip);
 
   const overlay = document.createElement('div');
@@ -124,12 +188,13 @@ export function createRhythmStrip(stageEl, options = {}) {
   for (const [act, glyph, label] of [
     ['back', '◀', 'Shift cluster back one 1/16'],
     ['fwd', '▶', 'Shift cluster forward one 1/16'],
-    ['del', '🗑', 'Delete cluster'],
+    ['del', null, 'Delete cluster'],
   ]) {
     const btn = pressable('strip-cap-btn' + (act === 'del' ? ' strip-cap-btn--danger' : ''));
     btn.dataset.act = act;
     btn.setAttribute('aria-label', label);
-    btn.textContent = glyph;
+    if (act === 'del') btn.replaceChildren(chipIcon('trash'));
+    else btn.textContent = glyph;
     capsule.appendChild(btn);
   }
   capsule.insertBefore(capGrow, capsule.querySelector('[data-act="del"]'));
@@ -141,8 +206,8 @@ export function createRhythmStrip(stageEl, options = {}) {
   stageEl.appendChild(overlay);
 
   /* Pad state mirroring: locked (pre-audio), active (finger on pad) and
-     cue read-only all arrive as classes on `.pad` — observe instead of
-     wiring call sites. The strip itself always stays rendered (0 shift). */
+    cue read-only all arrive as classes on `.pad` — observe instead of
+    wiring call sites. The strip itself always stays rendered (0 shift). */
   const gate = { locked: true, padActive: false, readonly: false };
   const syncGate = () => {
     gate.locked = pad.classList.contains('is-locked');
@@ -151,16 +216,24 @@ export function createRhythmStrip(stageEl, options = {}) {
     strip.classList.toggle('is-locked', gate.locked);
     strip.classList.toggle('is-pad-active', gate.padActive);
     strip.classList.toggle('is-readonly', gate.readonly);
-    if (gate.padActive) dismiss();
+    expand.hidden = view.steps !== 64 || gate.readonly;
+    if (gate.padActive) {
+      dismiss();
+      setExpanded(false);
+    }
   };
   new MutationObserver(syncGate).observe(pad, {
     attributes: true,
     attributeFilter: ['class'],
   });
-  pad.addEventListener('pointerdown', () => dismiss(), true);
+  pad.addEventListener('pointerdown', () => {
+    dismiss();
+    setExpanded(false);
+  }, true);
 
-  let view = { notes: [], steps: 16, mode: 'notes', instrument: null };
+  let view = { notes: [], steps: 16, mode: 'notes', instrument: null, canEdit: null };
   let clusters = [];
+  let expanded = false;
   let selectedRef = null; // {key, ids}
   let drag = null;
   let pendingView = null;
@@ -168,30 +241,107 @@ export function createRhythmStrip(stageEl, options = {}) {
   let lastLitBar = null;
   let carrier = { running: false, seconds: 1, steps: 16, anchorStep: 0, anchorAt: 0, parked: -1 };
 
-  const stepPx = () => (track.clientWidth || 1) / Math.max(1, view.steps);
-  const dragPx = () => Math.max(stepPx(), STEP_DRAG_FLOOR);
+  /** Steps painted across one row's width. */
+  const span = () => (expanded ? ROW_STEPS : view.steps);
+  const stepPx = () => (track.clientWidth || 1) / Math.max(1, span());
   const vibrate = (ms) => navigator.vibrate?.(ms);
+  const rowOfY = (clientY) => {
+    if (!expanded) return 0;
+    const top = strip.getBoundingClientRect().top;
+    return clientY - strip.offsetHeight - top > 0 ? 1 : 0;
+  };
+
+  function setExpanded(next) {
+    const want = Boolean(next) && view.steps === 64;
+    if (want === expanded) return;
+    expanded = want;
+    strip.classList.toggle('is-expanded', expanded);
+    row2.hidden = !expanded;
+    expand.textContent = expanded ? '⌃' : '⌄';
+    expand.setAttribute('aria-label', expanded ? 'Collapse to one row' : 'Expand the loop into two rows');
+    carrier.parked = -1;
+    carrier.running = false;
+    strip.classList.remove('is-running');
+    render();
+  }
+
+  /* Expand handle: tap toggles, a pull beyond 14px expands/collapses. */
+  let expandDrag = null;
+  expand.addEventListener('pointerdown', (event) => {
+    event.stopPropagation();
+    try { expand.setPointerCapture(event.pointerId); } catch { /* synthetic pointers */ }
+    expandDrag = { y0: event.clientY, moved: false };
+  });
+  expand.addEventListener('pointermove', (event) => {
+    if (!expandDrag) return;
+    const dy = event.clientY - expandDrag.y0;
+    if (dy > EXPAND_DY) { setExpanded(true); expandDrag.moved = true; }
+    else if (dy < -EXPAND_DY) { setExpanded(false); expandDrag.moved = true; }
+  });
+  const endExpand = (event) => {
+    if (!expandDrag) return;
+    const moved = expandDrag.moved;
+    expandDrag = null;
+    if (!moved && event.type === 'pointerup') setExpanded(!expanded);
+  };
+  expand.addEventListener('pointerup', endExpand);
+  expand.addEventListener('pointercancel', endExpand);
+  expand.addEventListener('click', (event) => event.stopPropagation());
+
+  function eachEl(c, fn) {
+    for (const el of c.els) if (el) fn(el);
+  }
 
   /** One cluster's visible segments at (possibly temporary) step+duration. */
   function paintCluster(c, step = c.step, duration = c.duration) {
     const px = stepPx();
-    c.el.textContent = '';
-    for (const seg of wrapSegments({ step }, duration, view.steps)) {
-      const part = document.createElement('i');
-      part.className = `cluster__seg cluster__seg--${seg.part}`;
-      part.style.left = `${seg.start * px}px`;
-      part.style.width = `${Math.max(6, seg.len * px - 1)}px`;
-      c.el.appendChild(part);
+    const trash = (el) => {
+      let icon = el.querySelector('.cluster__trash');
+      if (!icon) {
+        icon = document.createElement('i');
+        icon.className = 'cluster__trash';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.appendChild(chipIcon('trash'));
+      }
+      return icon;
+    };
+    const pieces = rowPieces(step, duration, view.steps, expanded);
+    for (const part of c.els) {
+      if (!part) continue;
+      part.textContent = '';
+      part.style.top = `${ROW_TOP}px`;
+      part.style.height = `${ROW_H}px`;
+      if (pieces) {
+        // Expanded: paint only this row's run, in row-local coordinates.
+        const piece = pieces.find((p) => p.row === part._row);
+        if (!piece) { part.hidden = true; continue; }
+        part.hidden = false;
+        const seg = document.createElement('i');
+        seg.className = `cluster__seg cluster__seg--${piece.part}`;
+        seg.style.left = `${piece.start * px}px`;
+        seg.style.width = `${Math.max(6, piece.len * px - 1)}px`;
+        part.appendChild(seg);
+        part.style.setProperty('--hx', `${piece.start * px}px`);
+      } else {
+        for (const seg of wrapSegments({ step }, duration, view.steps)) {
+          const piece = document.createElement('i');
+          piece.className = `cluster__seg cluster__seg--${seg.part}`;
+          piece.style.left = `${seg.start * px}px`;
+          piece.style.width = `${Math.max(6, seg.len * px - 1)}px`;
+          part.appendChild(piece);
+        }
+        part.style.setProperty('--hx', `${step * px}px`);
+      }
+      part.appendChild(trash(part));
     }
-    c.el.style.setProperty('--hx', `${step * px}px`);
-    c.el.style.top = `${LANE_TOP[c.lane] ?? LANE_TOP[0]}px`;
-    c.el.style.height = `${LANE_H}px`;
   }
 
   /** Group notes into start-step clusters and (re)paint the track. */
   function render() {
     const { notes, steps } = view;
     strip.style.setProperty('--steps', String(steps));
+    // Expanded rows carry their own 32-step tick density.
+    ruler1.el.style.setProperty('--steps', expanded ? String(ROW_STEPS) : String(steps));
     const bars = Math.ceil(steps / 16);
     strip.dataset.bars = String(bars);
     if (barsEl.childElementCount !== bars) {
@@ -206,6 +356,24 @@ export function createRhythmStrip(stageEl, options = {}) {
       }
       lastLitBar = null;
     }
+    const rowBars = expanded ? 2 : 0;
+    if (barsEl2.childElementCount !== rowBars) {
+      barsEl2.textContent = '';
+      for (let b = 0; b < rowBars; b += 1) {
+        const el = document.createElement('div');
+        el.className = 'strip-bar';
+        const num = document.createElement('span');
+        num.textContent = String(b + 3);
+        el.appendChild(num);
+        barsEl2.appendChild(el);
+      }
+      lastLitBar = null;
+    }
+    // Expanded: the first row's ruler only labels bars 1-2 of the half width.
+    for (const [i, el] of [...barsEl.children].entries()) {
+      el.hidden = expanded && i >= 2;
+    }
+    const canEdit = view.canEdit || (() => true);
     const byStep = new Map();
     for (const note of notes) {
       if (!byStep.has(note.step)) byStep.set(note.step, []);
@@ -222,40 +390,40 @@ export function createRhythmStrip(stageEl, options = {}) {
           ids: at.map((n) => n.voiceId),
           resizeIds,
           resizable: resizeIds.length > 0,
+          readonly: !at.every((n) => canEdit(n)),
           key: `${step}|${at.map((n) => n.voiceId).sort().join(',')}`,
-          lane: 0,
+          els: [],
           el: null,
         };
       });
-    /* Sublanes: overlapping clusters stack, shorter ones paint on top. */
-    next.forEach((c, i) => {
-      const end = c.step + c.duration;
-      for (const other of next.slice(0, i)) {
-        if (c.step < other.step + other.duration && end > other.step) {
-          c.lane = Math.min(SUBLANES - 1, other.lane + 1);
-        }
-      }
-    });
     track.querySelectorAll('.rhythm-strip__cluster').forEach((el) => el.remove());
+    track2.querySelectorAll('.rhythm-strip__cluster').forEach((el) => el.remove());
     const color = INSTRUMENT_COLORS[view.instrument] || 'var(--sun)';
     for (const c of next) {
-      const el = document.createElement('div');
-      el.className = 'rhythm-strip__cluster';
-      el.dataset.step = String(c.step);
-      el.dataset.key = c.key;
-      el.style.setProperty('--strip-z', String(10 + Math.max(0, 64 - c.duration)));
-      el.style.setProperty('--cluster-color', color);
-      if (!c.resizable) el.classList.add('is-fixed');
-      c.el = el;
+      const rows = expanded ? [...new Set(rowPieces(c.step, c.duration, view.steps, true).map((p) => p.row))] : [0];
+      for (const row of rows.length ? rows : [0]) {
+        const el = document.createElement('div');
+        el.className = 'rhythm-strip__cluster';
+        el.dataset.step = String(c.step);
+        el.dataset.key = c.key;
+        el._row = row;
+        el.style.setProperty('--strip-z', String(10 + Math.max(0, 64 - c.duration)));
+        el.style.setProperty('--cluster-color', color);
+        if (!c.resizable) el.classList.add('is-fixed');
+        if (c.readonly) el.classList.add('is-readonly');
+        c.els[row] = el;
+        (row ? track2 : track).appendChild(el);
+      }
+      c.el = c.els.find(Boolean) ?? null;
       paintCluster(c);
-      track.appendChild(el);
     }
     clusters = next;
     hint.hidden = clusters.length > 0 || view.mode === 'fx';
+    expand.hidden = view.steps !== 64 || gate.readonly;
     if (selectedRef) {
       const found = clusters.find((c) => c.ids.some((id) => selectedRef.ids.includes(id)));
       selectedRef = found ? { key: found.key, ids: found.ids } : null;
-      for (const c of clusters) c.el.classList.toggle('is-selected', c.key === selectedRef?.key);
+      for (const c of clusters) eachEl(c, (el) => el.classList.toggle('is-selected', c.key === selectedRef?.key));
       syncCapsule();
     }
     lastLitCluster = null;
@@ -267,7 +435,7 @@ export function createRhythmStrip(stageEl, options = {}) {
 
   function select(c) {
     selectedRef = c ? { key: c.key, ids: c.ids } : null;
-    for (const k of clusters) k.el.classList.toggle('is-selected', k === c);
+    for (const k of clusters) eachEl(k, (el) => el.classList.toggle('is-selected', k === c));
     syncCapsule();
   }
 
@@ -283,8 +451,9 @@ export function createRhythmStrip(stageEl, options = {}) {
     capGrow.hidden = !c.resizable;
     const px = stepPx();
     const w = capsule.offsetWidth || 230;
-    const cx = c.step * px + (Math.min(c.duration, 4) * px) / 2;
-    capsule.style.left = `${Math.min(Math.max(0, cx - w / 2), Math.max(0, track.clientWidth - w))}px`;
+    const cx = (c.step % span()) * px + (Math.min(c.duration, 4) * px) / 2;
+    capsule.style.left = `${Math.min(Math.max(0, cx - w / 2), Math.max(0, track.clientWidth - w)) + track.offsetLeft}px`;
+    capsule.classList.toggle('strip-capsule--row2', expanded && c.step >= span());
   }
 
   function showBadge(text, x) {
@@ -293,13 +462,13 @@ export function createRhythmStrip(stageEl, options = {}) {
     const w = badge.offsetWidth || 80;
     const max = overlay.clientWidth - w;
     badge.style.left = `${Math.min(Math.max(0, x - w / 2), Math.max(0, max))}px`;
-    badge.style.top = '2px';
+    badge.style.top = expanded ? `${strip.offsetHeight + 4}px` : '2px';
   }
 
   capsule.addEventListener('click', (event) => {
     const btn = event.target.closest('.strip-cap-btn');
     const c = selected();
-    if (!btn || !c) return;
+    if (!btn || !c || c.readonly) return;
     const tag = `cap|${c.ids.join(',')}`;
     if (btn.dataset.act === 'back') opts.onShift(c.ids, -1, tag);
     else if (btn.dataset.act === 'fwd') opts.onShift(c.ids, +1, tag);
@@ -316,18 +485,35 @@ export function createRhythmStrip(stageEl, options = {}) {
 
   /* ---------- gesture state machine ---------- */
 
-  /** Nearest-cluster hit test within ±22px; shorter clusters win ties. */
-  function hitTest(x) {
+  /** Nearest-cluster hit test within ±22px; shorter clusters win ties.
+   * Read-only (peer) clusters paint but never grab the pointer. */
+  function hitTest(x, row = 0) {
     const px = stepPx();
     let best = null;
     let bestD = HIT_PX;
     for (const c of clusters) {
-      const start = c.step * px;
-      const end = start + c.duration * px;
-      const d = x < start ? start - x : x > end ? x - end : 0;
-      if (d < bestD || (d === bestD && best && c.duration < best.duration)) {
-        best = c;
-        bestD = d;
+      if (c.readonly) continue;
+      const pieces = rowPieces(c.step, c.duration, view.steps, expanded);
+      if (pieces) {
+        for (const piece of pieces) {
+          if (piece.row !== row) continue;
+          const start = piece.start * px;
+          const end = start + piece.len * px;
+          const d = x < start ? start - x : x > end ? x - end : 0;
+          if (d < bestD || (d === bestD && best && c.duration < best.duration)) {
+            best = c;
+            bestD = d;
+          }
+        }
+      } else {
+        if (row !== 0) continue;
+        const start = c.step * px;
+        const end = start + c.duration * px;
+        const d = x < start ? start - x : x > end ? x - end : 0;
+        if (d < bestD || (d === bestD && best && c.duration < best.duration)) {
+          best = c;
+          bestD = d;
+        }
       }
     }
     return best;
@@ -336,12 +522,27 @@ export function createRhythmStrip(stageEl, options = {}) {
   const shownStep = (d) => (d.baseStep + d.applied + view.steps * 4) % view.steps;
   const shownDur = (d) => Math.max(1, Math.min(view.steps - 1, d.baseDur + d.resizeApplied));
 
-  track.addEventListener('pointerdown', (event) => {
+  /** Pointer→step, 1:1 anchored at the grab point (no damping floor), with a
+   * soft 8px edge-magnet so boundary steps stay reachable. */
+  function stepFromPoint(d, event) {
+    const rect = track.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const px = stepPx();
+    const row = rowOfY(event.clientY);
+    let local = x;
+    if (local <= EDGE_PX) return row * span();
+    if (local >= rect.width - EDGE_PX) return row * span() + span() - 1;
+    return Math.max(0, Math.min(view.steps - 1, Math.round(x / px - d.grab) + row * span()));
+  }
+
+  strip.addEventListener('pointerdown', (event) => {
     if (gate.locked || gate.padActive || gate.readonly) return;
+    if (event.target.closest('.strip-expand')) return;
     if (event.button != null && event.button !== 0) return;
     const rect = track.getBoundingClientRect();
-    const cluster = hitTest(event.clientX - rect.left);
-    track.setPointerCapture(event.pointerId);
+    const row = rowOfY(event.clientY);
+    const cluster = hitTest(event.clientX - rect.left, row);
+    try { strip.setPointerCapture(event.pointerId); } catch { /* synthetic pointers */ }
     drag = {
       id: `d${event.pointerId}t${Math.round(event.timeStamp)}`,
       pointerId: event.pointerId,
@@ -354,32 +555,36 @@ export function createRhythmStrip(stageEl, options = {}) {
       resizeApplied: 0,
       baseStep: cluster?.step ?? 0,
       baseDur: cluster?.duration ?? 1,
+      /* Grab point inside the cluster, in step units — keeps the block glued
+       * 1:1 to the finger instead of re-anchoring to its start edge. */
+      grab: cluster ? Math.max(0, Math.min(cluster.duration, (event.clientX - rect.left) / stepPx() - (cluster.step % span()))) : 0,
       holdTimer: null,
     };
     if (cluster) {
       drag.holdTimer = setTimeout(() => {
         if (drag?.phase !== 'pending') return;
         drag.phase = 'hold';
-        cluster.el.classList.add('is-held');
+        eachEl(drag.cluster, (el) => el.classList.add('is-held'));
         vibrate(15);
-        showBadge(posLabel(shownStep(drag)), cluster.step * stepPx());
+        showBadge(posLabel(shownStep(drag)), event.clientX - rect.left);
       }, HOLD_MS);
     }
   });
 
-  track.addEventListener('pointermove', (event) => {
+  strip.addEventListener('pointermove', (event) => {
     if (!drag || event.pointerId !== drag.pointerId) return;
     const d = drag;
     const dx = event.clientX - d.x0;
     const dy = event.clientY - d.y0;
-    const px = dragPx();
-    const trackX = event.clientX - track.getBoundingClientRect().left;
+    const px = stepPx();
+    const rect = track.getBoundingClientRect();
+    const trackX = event.clientX - rect.left;
 
     if (d.phase === 'pending') {
       if (Math.abs(dx) > MOVE_SLOP && d.cluster) {
         clearTimeout(d.holdTimer);
         d.phase = 'move';
-        d.cluster.el.classList.add('is-dragging');
+        eachEl(d.cluster, (el) => el.classList.add('is-dragging'));
         strip.classList.add('is-dragging');
         select(d.cluster);
       } else if (Math.abs(dx) > HOLD_SLOP || Math.abs(dy) > HOLD_SLOP) {
@@ -389,7 +594,7 @@ export function createRhythmStrip(stageEl, options = {}) {
       }
     }
     if (d.phase === 'move') {
-      const want = Math.round(dx / px);
+      const want = stepFromPoint(d, event) - d.baseStep;
       const delta = want - d.applied;
       if (delta) {
         d.applied = want;
@@ -405,10 +610,10 @@ export function createRhythmStrip(stageEl, options = {}) {
     if (d.phase === 'swipe-delete') {
       if (dy > DELETE_CANCEL_DY) {
         d.phase = 'hold';
-        d.cluster.el.classList.remove('is-danger');
+        eachEl(d.cluster, (el) => el.classList.remove('is-danger'));
         showBadge(posLabel(shownStep(d)), trackX);
       } else {
-        d.cluster.el.classList.add('is-danger');
+        eachEl(d.cluster, (el) => el.classList.add('is-danger'));
         showBadge('Release to delete', trackX);
         return;
       }
@@ -438,7 +643,7 @@ export function createRhythmStrip(stageEl, options = {}) {
     strip.classList.remove('is-dragging');
     badge.hidden = true;
     if (d.cluster) {
-      d.cluster.el.classList.remove('is-dragging', 'is-held', 'is-danger');
+      eachEl(d.cluster, (el) => el.classList.remove('is-dragging', 'is-held', 'is-danger'));
       if (d.phase === 'swipe-delete') {
         opts.onRemove(d.cluster.ids);
         select(null);
@@ -458,8 +663,8 @@ export function createRhythmStrip(stageEl, options = {}) {
       setData(next);
     }
   }
-  track.addEventListener('pointerup', endDrag);
-  track.addEventListener('pointercancel', endDrag);
+  strip.addEventListener('pointerup', endDrag);
+  strip.addEventListener('pointercancel', endDrag);
 
   /* ---------- data + playhead ---------- */
 
@@ -474,6 +679,7 @@ export function createRhythmStrip(stageEl, options = {}) {
       selectedRef = null;
       capsule.hidden = true;
     }
+    if (view.steps !== 64) setExpanded(false);
     render();
   }
 
@@ -481,8 +687,9 @@ export function createRhythmStrip(stageEl, options = {}) {
    * Called from the transport paint path every sixteenth. The carrier is
    * the only compositor leaf: --loop-seconds/--loop-delay are rewritten
    * only on start/stop, tempo change, steps change, or >45ms phase drift.
-   * Full/Soft-Lite additionally flash the attacked cluster + active bar;
-   * Hard-Lite writes nothing per step.
+   * Expanded mode runs a second carrier whose keyframes only sweep during
+   * the loop's second half. Full/Soft-Lite flash the attacked cluster +
+   * active bar; Hard-Lite writes nothing per step.
    */
   function tick({ step, running, beatSeconds, steps }) {
     const n = Math.max(1, steps || view.steps);
@@ -495,6 +702,7 @@ export function createRhythmStrip(stageEl, options = {}) {
       if (!carrier.running || carrier.seconds !== loopS || carrier.steps !== n || drift > DRIFT_MS) {
         carrier = { running: true, seconds: loopS, steps: n, anchorStep: step, anchorAt: now, parked: -1 };
         carrierEl.style.transform = '';
+        carrierEl2.style.transform = '';
         strip.style.setProperty('--loop-seconds', `${loopS}s`);
         strip.style.setProperty('--loop-delay', `${(-step * loopS) / n}s`);
         strip.classList.add('is-running');
@@ -503,12 +711,14 @@ export function createRhythmStrip(stageEl, options = {}) {
         const local = step % n;
         const hit = clusters.find((c) => c.step === local) ?? null;
         if (hit !== lastLitCluster) {
-          lastLitCluster?.el.classList.remove('is-playing');
-          hit?.el.classList.add('is-playing');
+          if (lastLitCluster) eachEl(lastLitCluster, (el) => el.classList.remove('is-playing'));
+          if (hit) eachEl(hit, (el) => el.classList.add('is-playing'));
           lastLitCluster = hit;
         }
         if (local % 16 === 0) {
-          const bar = barsEl.children[Math.floor(local / 16)] ?? null;
+          const bar = expanded && local >= 32
+            ? barsEl2.children[Math.floor(local / 16) - 2] ?? null
+            : barsEl.children[Math.floor(local / 16)] ?? null;
           if (bar !== lastLitBar) {
             lastLitBar?.classList.remove('is-bar-on');
             bar?.classList.add('is-bar-on');
@@ -519,7 +729,11 @@ export function createRhythmStrip(stageEl, options = {}) {
     } else if (carrier.running || carrier.parked !== step) {
       carrier = { ...carrier, running: false, parked: step };
       strip.classList.remove('is-running');
-      carrierEl.style.transform = `translateX(${((step / n) - 1) * 100}%)`;
+      const local = step % n;
+      const row = expanded ? Math.floor(local / span()) : 0;
+      const pos = `translateX(${(((local % span()) / span()) - 1) * 100}%)`;
+      carrierEl.style.transform = expanded ? (row === 0 ? pos : 'translateX(-101%)') : pos;
+      carrierEl2.style.transform = expanded && row === 1 ? pos : 'translateX(-101%)';
     }
   }
 
@@ -534,11 +748,15 @@ export function createRhythmStrip(stageEl, options = {}) {
     el: strip,
     overlay,
     setData,
+    setExpanded,
     tick,
     dismiss,
     destroy,
     get clusters() {
       return clusters;
+    },
+    get expanded() {
+      return expanded;
     },
   };
 }

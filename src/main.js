@@ -455,23 +455,28 @@ if (liteCheck) {
    Page-load entries NEVER auto-start audio — tone.start() hangs without
    a user gesture, so the splash offers a tappable "Start sound" with the
    loaded jam's title on it. Card taps keep autoStart (real activation). */
-const jamHash = /^#?jam=v1\./.test(location.hash) ? location.hash : null;
+const jamHash = /[#&?]?jam=v1\./.test(location.hash) ? location.hash : null;
+const joining = ['controller', 'join'].includes(params.get('role'));
 
-if (params.get('role') === 'host') {
-  if (jamHash) {
-    decodeJamUrl(jamHash)
-      .then((snapshot) => {
-        if (!snapshot) throw new Error('broken jam link');
-        enterHost(liteCheck?.checked, { hydrate: snapshot, autoStart: false });
-      })
-      .catch(async () => {
-        clearJamHash();
-        const ok = await enterHost(liteCheck?.checked);
-        if (ok) activeView?.notify('That jam link is broken or truncated — starting a fresh jam.');
-      });
-  } else {
-    enterHost(liteCheck?.checked);
-  }
+if (jamHash && !joining) {
+  /* Direct entry: a shared link opens straight into host view — no role
+     screen, no shared card. autoStart stays false (tone.start() needs a real
+     gesture); the splash reads "<jam>" — Tap to play and its Start tap
+     runs the transport. A malformed link lands on the picker with a visible
+     error instead of a silent hang. */
+  decodeJamUrl(jamHash)
+    .then((snapshot) => {
+      if (!snapshot) throw new Error('broken jam link');
+      return enterHost(liteCheck?.checked, { hydrate: snapshot, autoStart: false });
+    })
+    .catch(() => {
+      clearJamHash();
+      showBrokenLink();
+      joinError.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      renderRoleCards();
+    });
+} else if (params.get('role') === 'host') {
+  enterHost(liteCheck?.checked);
 } else {
   if (jamHash) {
     decodeJamUrl(jamHash)
@@ -483,6 +488,7 @@ if (params.get('role') === 'host') {
       .catch(() => {
         clearJamHash();
         showBrokenLink();
+        joinError.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
       });
   }
   renderRoleCards();

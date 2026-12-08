@@ -2793,9 +2793,11 @@ input[type='range'] {
   opacity: 0.55;
 }
 
+/* 12px side insets: the whole grid (ruler + track) steps off the OS
+   edge-swipe zone, and the drag's edge-magnet still reaches step 0/63. */
 .rhythm-strip__ruler {
   position: absolute;
-  inset: 0;
+  inset: 0 12px;
   pointer-events: none;
   z-index: 1;
 }
@@ -2858,7 +2860,7 @@ input[type='range'] {
 
 .rhythm-strip__track {
   position: absolute;
-  inset: 0;
+  inset: 0 12px;
   overflow: hidden;
   z-index: 2;
   touch-action: none;
@@ -2926,6 +2928,14 @@ input[type='range'] {
 .cluster__seg--head {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
+  /* 2px background edge marks the attack boundary between neighbors. */
+  border-left: 2px solid var(--bg-panel);
+}
+
+/* Parked layers the host can't edit (live peer loops): visible but dimmed. */
+.rhythm-strip__cluster.is-readonly .cluster__seg {
+  opacity: 0.42;
+  filter: saturate(0.45);
 }
 
 .cluster__seg--tail {
@@ -2967,13 +2977,26 @@ input[type='range'] {
   background: var(--danger);
 }
 
-.rhythm-strip__cluster.is-danger::after {
-  content: '🗑';
+/* Swipe-delete glyph: the same crisp SVG trash as the capsule button. */
+.cluster__trash {
+  display: none;
   position: absolute;
   left: var(--hx, 0);
-  top: -1px;
-  font-size: 12px;
-  line-height: 1;
+  top: -2px;
+  width: 16px;
+  height: 16px;
+  color: #fff6e4;
+  pointer-events: none;
+}
+
+.cluster__trash svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.rhythm-strip__cluster.is-danger .cluster__trash {
+  display: block;
 }
 
 .strip-bar.is-bar-on > span {
@@ -3067,6 +3090,182 @@ input[type='range'] {
 
 .strip-badge[hidden] {
   display: none;
+}
+
+/* 4-bar expander: ⌄ handle centered on the strip's bottom edge. */
+.strip-expand {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  z-index: 4;
+  width: 64px;
+  height: 20px;
+  border: none;
+  border-radius: 10px 10px 0 0;
+  background: rgb(var(--ink-rgb) / 0.18);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+  touch-action: none;
+}
+
+.strip-expand[hidden] {
+  display: none;
+}
+
+/* Expanded second row: an overlay copy of the strip laid across the top of
+   .pad — the strip's own box never grows, so scrollH never shifts. */
+.rhythm-strip.is-expanded {
+  overflow: visible;
+}
+
+.strip-row2 {
+  position: absolute;
+  top: 100%;
+  left: -4px;
+  right: -4px;
+  height: 100%;
+  z-index: 5;
+  background: var(--bg-panel);
+  border: 4px solid var(--ink);
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.35);
+  border-radius: 0 0 20px 20px;
+  --steps: 32;
+}
+
+.strip-row2[hidden] {
+  display: none;
+}
+
+/* Expanded playheads: each row's carrier sweeps only its half of the loop,
+   then parks off-screen while the other row's half plays. */
+.rhythm-strip.is-expanded.is-running .rhythm-strip__track .rhythm-strip__carrier {
+  animation-name: strip-sweep-row1;
+}
+
+.rhythm-strip.is-expanded.is-running .rhythm-strip__track--r2 .rhythm-strip__carrier {
+  animation-name: strip-sweep-row2;
+}
+
+@keyframes strip-sweep-row1 {
+  0% {
+    transform: translateX(-100%);
+  }
+  49.999% {
+    transform: translateX(0);
+  }
+  50%,
+  100% {
+    transform: translateX(-101%);
+  }
+}
+
+@keyframes strip-sweep-row2 {
+  0%,
+  49.999% {
+    transform: translateX(-101%);
+  }
+  50% {
+    transform: translateX(-100%);
+  }
+  99.999%,
+  100% {
+    transform: translateX(0);
+  }
+}
+
+/* In the 2-row view the capsule docks under the second row instead. */
+.strip-capsule--row2 {
+  top: calc(var(--strip-h, 48px) * 2 + 4px);
+}
+
+.strip-cap-btn svg {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+
+/* FX pad mode rail — the same card chrome + slot the rhythm strip owns. */
+.fx-modes {
+  position: relative;
+  flex: 0 0 var(--strip-h, 48px);
+  height: var(--strip-h, 48px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 12px;
+  border: 4px solid var(--ink);
+  border-bottom: none;
+  border-radius: 20px 20px 0 0;
+  background:
+    linear-gradient(180deg, rgb(var(--plant-rgb) / 0.22) 0%, transparent 65%),
+    var(--bg-panel);
+}
+
+.fx-modes[hidden] {
+  display: none;
+}
+
+.fx-mode {
+  flex: 0 0 auto;
+  min-width: 68px;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.4);
+  border-radius: 999px;
+  background: rgb(var(--ink-rgb) / 0.08);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.fx-mode.is-picked {
+  background: var(--sun);
+  border-color: var(--ink);
+  color: #241a08;
+}
+
+/* Lite FX playhead: a 4px bar in the strip slot — the pad keeps its room. */
+.fx-playhead {
+  position: relative;
+  flex: 0 0 4px;
+  height: 4px;
+  overflow: hidden;
+  background: rgb(var(--ink-rgb) / 0.14);
+}
+
+.fx-playhead[hidden] {
+  display: none;
+}
+
+.fx-playhead__carrier {
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  will-change: transform;
+  pointer-events: none;
+}
+
+.fx-playhead.is-running .fx-playhead__carrier {
+  animation: strip-loop var(--loop-seconds, 2s) linear var(--loop-delay, 0s)
+    infinite;
+}
+
+.fx-playhead__carrier::after {
+  content: '';
+  position: absolute;
+  right: -7px;
+  top: 0;
+  bottom: 0;
+  width: 14px;
+  border-radius: 999px;
+  background: var(--sun);
+  box-shadow: 0 0 6px rgb(var(--sun-rgb) / 0.8);
 }
 
 /* Bulk timing row inside the Edit notes .stage-bar — a full-width flex

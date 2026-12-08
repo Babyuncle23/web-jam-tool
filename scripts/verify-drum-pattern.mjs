@@ -101,7 +101,10 @@ try {
   ok('hydrated pattern: rimshot step 2 + triplet at step 18', pre.state.rimshot === '00100000000000000030000000000000', pre.state.rimshot);
 
   /* ---------- 1. Fresh-pattern playback capture ---------- */
-  await page.evaluate(() => document.getElementById('btn-transport').click());
+  // The splash tap auto-starts the transport — only click if it isn't running.
+  await page.evaluate(() => {
+    if (!globalThis.__jam?.audio?.engine?.transportRunning) document.getElementById('btn-transport').click();
+  });
   await page.waitForFunction(() => globalThis.__jam?.audio?.engine?.transportRunning, { timeout: 10000 });
   const cap = await captureHits(page, 4800);
   // Expected on-steps per track (triplet cells count once here — timing is what matters).

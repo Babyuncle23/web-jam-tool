@@ -8,7 +8,7 @@ import { TouchPad, TouchPadRenderer } from '../ui/touch-pad.js';
 import { INSTRUMENT_COLORS, INSTRUMENT_IDS, INSTRUMENTS, LOOP_STEPS, NOTE_NAMES, SCALE_LABELS, SCALES, SAMPLER_INSTRUMENT, defaultOctaves, extensionFromY, instrumentHomeMidi, midiInScale, midiToFrequency, normalizeInstrument, padNoteMarks, padScaleColumns, pitchChoice, resolveGesture, storedInstrument } from '../audio/synth.js';
 import { SAMPLE_BANK, clampSampleVolume, defaultSampleParams, sampleMode } from '../audio/sampler.js';
 import { createCueClock, createCueSynth, noteSpanSteps } from '../audio/cue-synth.js';
-import { FX_COLORS, FX_FULL_LABELS, FX_PAD_DIVISIONS, clampFx, defaultFxState, defaultLevels, instrumentFxSpecs, masterCutoffHz, masterHipassHz, REPEAT_ORDER } from '../audio/effects.js';
+import { FX_COLORS, FX_FULL_LABELS, FX_PAD_DIVISIONS, FX_DUB_DIVISIONS, FX_MODES, clampFx, defaultFxState, defaultLevels, instrumentFxSpecs, masterCutoffHz, masterHipassHz, REPEAT_ORDER } from '../audio/effects.js';
 import { DEFAULT_MASTER_GAIN } from '../audio/engine.js';
 import { TRACKS, DRUM_PRESETS, STEPS as DRUM_STEPS, tileCells, repeatTargets, repeatSpanSteps } from '../audio/drums.js';
 import { JamSocket, EVENTS } from '../network/socket.js';
@@ -126,7 +126,7 @@ export async function createControllerView({ code, name } = {}) {
     marks: [],
     noteSteps: LOOP_STEPS,
     bpm: 120,
-    masterFx: { division: '16n', cutoff: 0, hipass: 0, grit: 0, wah: 0, hold: false, volume: DEFAULT_MASTER_GAIN },
+    masterFx: { mode: 'roll', division: '16n', cutoff: 0, hipass: 0, grit: 0, wah: 0, wahSweep: 0, hold: false, dub: 0, dubDiv: '8n', volume: DEFAULT_MASTER_GAIN },
     padMode: 'notes',
     /** '' | 'edit' — the pad grid's tune/erase layer while in SMP mode. */
     samplerEdit: '',
@@ -218,6 +218,13 @@ export async function createControllerView({ code, name } = {}) {
     el.padMode?.querySelectorAll('[data-padmode]').forEach((chip) => {
       chip.classList.toggle('is-on', chip.dataset.padmode === state.padMode);
     });
+    // The FX rail takes the strip slot; on a lite host the 4px playhead
+    // stands in instead (state.lite is the host-advertised flag).
+    strip.el.hidden = fxMode;
+    fxModes.hidden = !fxMode || state.lite;
+    fxPlayhead.hidden = !fxMode || !state.lite;
+    renderer.setFxMode(state.masterFx.mode);
+    syncFxModeChips();
     el.instruments.querySelectorAll('[data-instrument]').forEach((chip) => {
       const id = chip.dataset.instrument;
       chip.classList.add('has-swatch');
@@ -240,7 +247,11 @@ export async function createControllerView({ code, name } = {}) {
         ? 'Tap a pad to edit it — the panel sliders set pitch, stretch, volume. ✕ wipes a sample’s hits. Rec is off.'
         : 'Tap pads to play. SOLO mutes everything else while held.'
       : fxMode
-        ? '— filters only. 1/4 → 1/32 holds stutter. Up cuts lows, down cuts highs.'
+        ? state.masterFx.mode === 'grit'
+          ? 'X is clean → grit. Y sweeps the resonant wah, up bright down dark.'
+          : state.masterFx.mode === 'dub'
+            ? '— filters only. 1/4 → 1/16 sends a dub delay. Up cuts lows, down cuts highs.'
+            : '— filters only. 1/4 → 1/32 holds stutter. Up cuts lows, down cuts highs.'
         : bass
           ? 'One scale step. Hold and slide.'
           : chords
@@ -1175,6 +1186,12 @@ export async function createControllerView({ code, name } = {}) {
       beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)),
       steps: Math.max(1, state.noteSteps || 16),
     });
+    tickFxPlayhead({
+      step: Math.max(0, step),
+      running: on,
+      beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)),
+      steps: Math.max(1, state.noteSteps || 16),
+    });
     renderer.setLitStep(running ? step % Math.max(1, state.noteSteps) : -1);
     // Recorded hits flash the pads they fire on — the same cue the host gets.
     // Gate hits stay lit for their real (fractional) hold length.
@@ -1301,10 +1318,15 @@ export async function createControllerView({ code, name } = {}) {
   /** FX pad fingers, insertion-ordered — the newest finger drives the master. */
   const fxFingers = new Map();
 
+  const DUB_ZONE_LABELS = ['—', '1/4', '1/8', '3/16', '1/16'];
   function fxZone(point) {
-    const index = Math.min(FX_PAD_DIVISIONS.length - 1, Math.max(0, Math.floor(point.x * FX_PAD_DIVISIONS.length)));
-    const division = FX_PAD_DIVISIONS[index];
-    return { division, label: division ? `1/${division.replace('n', '')}` : '—' };
+    const divisions = state.masterFx.mode === 'dub' ? FX_DUB_DIVISIONS : FX_PAD_DIVISIONS;
+    const index = Math.min(divisions.length - 1, Math.max(0, Math.floor(point.x * divisions.length)));
+    const division = divisions[index];
+    const label = state.masterFx.mode === 'dub'
+      ? DUB_ZONE_LABELS[index]
+      : division ? `1/${division.replace('n', '')}` : '—';
+    return { division, label };
   }
 
   /** Filter amount above/below the Y middle. |y − 0.5| inside the dead band is Off. */
@@ -1325,7 +1347,23 @@ export async function createControllerView({ code, name } = {}) {
     };
   }
 
+  /** Grit mode's Y: a signed wah sweep — up opens bright, down sweeps dark. */
+  function fxWah(point) {
+    const t = point.y * 2 - 1;
+    const edge = FX_DEAD * 2;
+    const amount = Math.abs(t) <= edge ? 0 : clampFx((Math.abs(t) - edge) / (1 - edge));
+    const signed = amount === 0 ? 0 : Math.sign(t) * amount;
+    return {
+      wah: signed,
+      label: amount < 0.02 ? 'open' : `wah ${t > 0 ? '+' : '−'}${Math.round(amount * 100)}`,
+    };
+  }
+
   function fxCaption(point) {
+    if (state.masterFx.mode === 'grit') {
+      const grit = clampFx(point.x);
+      return `${grit < 0.02 ? 'clean' : `${Math.round(grit * 100)}%`} · ${fxWah(point).label}`;
+    }
     return `${fxZone(point).label} · ${fxFilter(point).label}`;
   }
 
@@ -1340,12 +1378,40 @@ export async function createControllerView({ code, name } = {}) {
       state.masterFx.hold = false;
       state.masterFx.cutoff = 0;
       state.masterFx.hipass = 0;
+      state.masterFx.grit = 0;
+      state.masterFx.wahSweep = 0;
+      state.masterFx.dub = 0;
       setLabel('—');
       // Both releases are final values and ride the reliable channel: a
       // dropped volatile here left the host filter clamped after the finger
       // was already gone. sendControl also drops any queued move value.
       socket.sendControl({ masterHold: { hold: false } });
-      socket.sendControl({ masterFx: { cutoff: 0, hipass: 0 } });
+      socket.sendControl({ masterFx: { cutoff: 0, hipass: 0, grit: 0, wahSweep: 0, dub: 0 } });
+      return;
+    }
+    if (state.masterFx.mode === 'grit') {
+      const grit = clampFx(point.x) < 0.02 ? 0 : clampFx(point.x);
+      const { wah } = fxWah(point);
+      state.masterFx.grit = grit;
+      state.masterFx.wahSweep = wah;
+      socket.sendControlThrottled({ masterFx: { grit, wahSweep: wah } }, { ms: 12 });
+      setLabel(fxCaption(point));
+      return;
+    }
+    if (state.masterFx.mode === 'dub') {
+      const { division } = fxZone(point);
+      const { cutoff, hipass } = fxFilter(point);
+      const dub = division ? 1 : 0;
+      const edge = dub !== state.masterFx.dub || (dub && state.masterFx.dubDiv !== division);
+      if (division) state.masterFx.dubDiv = division;
+      state.masterFx.dub = dub;
+      state.masterFx.cutoff = cutoff;
+      state.masterFx.hipass = hipass;
+      // The delay-send edge is discrete and stays reliable; only the bipolar
+      // filter rides the throttled volatile path.
+      if (edge) socket.sendControl({ masterFx: { dub, dubDiv: state.masterFx.dubDiv } });
+      socket.sendControlThrottled({ masterFx: { cutoff, hipass } }, { ms: 12 });
+      setLabel(fxCaption(point));
       return;
     }
     const { division } = fxZone(point);
@@ -1407,7 +1473,15 @@ export async function createControllerView({ code, name } = {}) {
         ? { full: 33, soft: 40 }[tier]
         : { full: 16, soft: 24 }[tier];
     pad.setThrottleMs(throttle);
-    pad.setZoneBypassCount(mode === 'fx' ? FX_PAD_DIVISIONS.length : 0);
+    pad.setZoneBypassCount(
+      mode === 'fx'
+        ? state.masterFx.mode === 'grit'
+          ? 0
+          : state.masterFx.mode === 'dub'
+            ? FX_DUB_DIVISIONS.length
+            : FX_PAD_DIVISIONS.length
+        : 0,
+    );
   }
 
   function setPadMode(next) {
@@ -1547,10 +1621,19 @@ export async function createControllerView({ code, name } = {}) {
       if (typeof next.hold === 'boolean' && (!fxFingers.size || next.hold === false)) {
         state.masterFx.hold = next.hold;
       }
-      for (const key of ['cutoff', 'hipass', 'grit', 'wah', 'volume']) {
+      for (const key of ['cutoff', 'hipass', 'grit', 'wah', 'dub', 'volume']) {
         if (!Number.isFinite(Number(next[key])) || dragKey === key) continue;
         if ((key === 'cutoff' || key === 'hipass') && fxFingers.size) continue;
         state.masterFx[key] = clampFx(next[key]);
+      }
+      if (Number.isFinite(Number(next.wahSweep)) && !fxFingers.size) {
+        state.masterFx.wahSweep = Math.max(-1, Math.min(1, Number(next.wahSweep)));
+      }
+      if (typeof next.dubDiv === 'string' && FX_DUB_DIVISIONS.includes(next.dubDiv) && !fxFingers.size) {
+        state.masterFx.dubDiv = next.dubDiv;
+      }
+      if (typeof next.mode === 'string' && FX_MODES.includes(next.mode) && !fxFingers.size) {
+        setFxMode(next.mode, { local: true });
       }
       syncGuestMasterSliders();
     }
@@ -1620,6 +1703,7 @@ export async function createControllerView({ code, name } = {}) {
       state.noteSteps = Number(payload.loopBars);
       if (guestStep != null) {
         strip?.tick({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps) });
+        tickFxPlayhead({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps) });
       }
     }
     if (payload?.loopNotes && typeof payload.loopNotes === 'object') {
@@ -1628,6 +1712,7 @@ export async function createControllerView({ code, name } = {}) {
         state.noteSteps = Number(pack.noteSteps);
         if (guestStep != null) {
           strip?.tick({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps) });
+          tickFxPlayhead({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps) });
         }
       }
       const players = pack.players && typeof pack.players === 'object' ? pack.players : {};
@@ -2285,6 +2370,81 @@ export async function createControllerView({ code, name } = {}) {
     onRemove: (ids) => guestClusterRemove(ids),
   });
   let nudgePop = null;
+
+  /** Roll/Grit/Dub rail — mirrors the host's FX mode, and a tap re-requests
+   * it back over the control channel (host rebroadcasts for everyone). */
+  const fxModes = document.createElement('div');
+  fxModes.className = 'fx-modes';
+  fxModes.hidden = true;
+  for (const mode of FX_MODES) {
+    const chip = pressable('fx-mode');
+    chip.type = 'button';
+    chip.dataset.fxmode = mode;
+    chip.textContent = { roll: 'Roll', grit: 'Grit', dub: 'Dub' }[mode];
+    fxModes.appendChild(chip);
+  }
+  fxModes.addEventListener('click', (event) => {
+    const chip = event.target.closest('.fx-mode');
+    if (chip) setFxMode(chip.dataset.fxmode);
+  });
+  el.pad.before(fxModes);
+  const fxPlayhead = document.createElement('div');
+  fxPlayhead.className = 'fx-playhead';
+  fxPlayhead.hidden = true;
+  const fxCarrier = document.createElement('i');
+  fxCarrier.className = 'fx-playhead__carrier';
+  fxPlayhead.appendChild(fxCarrier);
+  el.pad.before(fxPlayhead);
+  let fxCarrierState = { running: false, seconds: 1, steps: 16, anchorStep: 0, anchorAt: 0 };
+
+  function syncFxModeChips() {
+    fxModes.querySelectorAll('.fx-mode').forEach((chip) => {
+      chip.classList.toggle('is-picked', chip.dataset.fxmode === state.masterFx.mode);
+    });
+  }
+
+  function setFxMode(mode, { local = false } = {}) {
+    const next = FX_MODES.includes(mode) ? mode : 'roll';
+    if (next === state.masterFx.mode) return;
+    fxFingers.clear();
+    state.masterFx.mode = next;
+    state.masterFx.cutoff = 0;
+    state.masterFx.hipass = 0;
+    state.masterFx.grit = 0;
+    state.masterFx.wahSweep = 0;
+    state.masterFx.dub = 0;
+    state.masterFx.hold = false;
+    renderer.setFxMode(next);
+    applyPadTuning(state.padMode);
+    syncFxModeChips();
+    setLabel('—');
+    if (!local) socket.sendControl({ masterFx: { mode: next } });
+  }
+
+  /** Same carrier math as the host's Lite playhead — retuned on
+   * start/stop, tempo, steps, or >45ms drift only. */
+  function tickFxPlayhead({ step, running, beatSeconds, steps }) {
+    if (fxPlayhead.hidden) return;
+    const n = Math.max(1, steps || state.noteSteps);
+    const loopS = Math.max(0.25, (n * beatSeconds) / 4);
+    if (running) {
+      const stepMs = (loopS / n) * 1000;
+      const now = performance.now();
+      const implied = fxCarrierState.anchorStep + (now - fxCarrierState.anchorAt) / stepMs;
+      const drift = Math.abs(implied - step) * stepMs;
+      if (!fxCarrierState.running || fxCarrierState.seconds !== loopS || fxCarrierState.steps !== n || drift > 45) {
+        fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: step, anchorAt: now };
+        fxCarrier.style.transform = '';
+        fxPlayhead.style.setProperty('--loop-seconds', `${loopS}s`);
+        fxPlayhead.style.setProperty('--loop-delay', `${(-step * loopS) / n}s`);
+        fxPlayhead.classList.add('is-running');
+      }
+    } else if (fxCarrierState.running) {
+      fxCarrierState = { ...fxCarrierState, running: false };
+      fxPlayhead.classList.remove('is-running');
+      fxCarrier.style.transform = `translateX(${((step % n) / n - 1) * 100}%)`;
+    }
+  }
 
   /** Echo flicker guard: a shareLoop pack built before our final send can
      land after pointerup with pre-drag positions — for ~250ms re-pin those

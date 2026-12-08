@@ -5,7 +5,7 @@
  */
 
 import { CHORD_ZONE_EDGES } from '../audio/synth.js';
-import { FX_PAD_DIVISIONS } from '../audio/effects.js';
+import { FX_PAD_DIVISIONS, FX_DUB_DIVISIONS } from '../audio/effects.js';
 
 /** ~45 Hz is the cap: finer than the ear or the eye needs, far cheaper than 60. */
 const THROTTLE_MS = 22;
@@ -290,6 +290,8 @@ export class TouchPadRenderer {
   #previewDegrees = null;
   #columns;
   #mode = 'single';
+  /** FX pad sub-mode: 'roll' (stutter×filter), 'grit' (crush×wah), 'dub'. */
+  #fxMode = 'roll';
   #frame = null;
   #glow = null;
   /** Cue mode repaints the finger warmth cyan — private practice reads
@@ -350,6 +352,15 @@ export class TouchPadRenderer {
     const next = mode === 'chords' || mode === 'fx' ? mode : 'single';
     if (next === this.#mode) return;
     this.#mode = next;
+    this.#buildGrid();
+    this.#schedule();
+  }
+
+  /** Which FX mapping the pad draws while #mode === 'fx'. */
+  setFxMode(mode) {
+    const next = ['grit', 'dub'].includes(mode) ? mode : 'roll';
+    if (next === this.#fxMode) return;
+    this.#fxMode = next;
     this.#buildGrid();
     this.#schedule();
   }
@@ -616,7 +627,31 @@ export class TouchPadRenderer {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    const zones = FX_PAD_DIVISIONS.length;
+    if (this.#fxMode === 'grit') {
+      // Continuous X: a clean→grit ramp instead of zone lines.
+      const ramp = ctx.createLinearGradient(0, 0, width, 0);
+      ramp.addColorStop(0, 'rgba(242, 193, 75, 0)');
+      ramp.addColorStop(1, 'rgba(242, 193, 75, 0.2)');
+      ctx.fillStyle = ramp;
+      ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = 'rgba(214, 205, 176, 0.78)';
+      ctx.font = '800 16px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('clean', 12, height - 62);
+      ctx.textAlign = 'right';
+      ctx.fillText('grit', width - 12, height - 62);
+      ctx.fillStyle = 'rgba(214, 205, 176, 0.5)';
+      ctx.font = '700 11px system-ui, sans-serif';
+      ctx.fillText('wah +', width - 10, 16);
+      ctx.fillText('open', width - 10, mid - 6);
+      ctx.fillText('wah −', width - 10, height - 14);
+      return;
+    }
+
+    const divisions = this.#fxMode === 'dub' ? FX_DUB_DIVISIONS : FX_PAD_DIVISIONS;
+    const labels = this.#fxMode === 'dub' ? ['—', '1/4', '1/8', '3/16', '1/16'] : null;
+    const zones = divisions.length;
     const zoneWidth = width / zones;
     for (let z = 0; z < zones; z += 1) {
       const left = zoneWidth * z;
@@ -628,9 +663,9 @@ export class TouchPadRenderer {
         ctx.lineTo(left, height);
         ctx.stroke();
       }
-      // Zone 0 has no slices — it is the filter-only lane. The rest get
+      // Zone 0 has no slices — it is the filter-only lane. Roll zones get
       // 1, 2, 4, 8 slices: the right edge reads as the fastest cut.
-      const slices = z === 0 ? 0 : 2 ** (z - 1);
+      const slices = this.#fxMode === 'dub' || z === 0 ? 0 : 2 ** (z - 1);
       ctx.strokeStyle = 'rgba(214, 205, 176, 0.16)';
       ctx.lineWidth = 1;
       for (let i = 1; i < slices; i += 1) {
@@ -644,7 +679,7 @@ export class TouchPadRenderer {
       ctx.font = '800 16px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      const label = z === 0 ? '—' : `1/${FX_PAD_DIVISIONS[z].replace('n', '')}`;
+      const label = labels ? labels[z] : `1/${divisions[z].replace('n', '')}`;
       ctx.fillText(label, left + zoneWidth / 2, height - 62);
     }
 
@@ -722,10 +757,17 @@ export class TouchPadRenderer {
     const zoneBounds = [0, ...CHORD_ZONE_EDGES, 1];
     for (const point of this.#points.values()) {
       if (this.#mode === 'fx') {
-        const zones = FX_PAD_DIVISIONS.length;
-        const zone = Math.min(zones - 1, Math.max(0, Math.floor(point.x * zones)));
-        ctx.fillStyle = 'rgba(242, 193, 75, 0.24)';
-        ctx.fillRect(zone * (width / zones), 0, width / zones, height);
+        const divisions = this.#fxMode === 'dub' ? FX_DUB_DIVISIONS : FX_PAD_DIVISIONS;
+        if (this.#fxMode === 'grit') {
+          // Continuous X: the finger's position is the amount — a soft line.
+          ctx.fillStyle = 'rgba(242, 193, 75, 0.34)';
+          ctx.fillRect(point.x * width - 2, 0, 4, height);
+        } else {
+          const zones = divisions.length;
+          const zone = Math.min(zones - 1, Math.max(0, Math.floor(point.x * zones)));
+          ctx.fillStyle = 'rgba(242, 193, 75, 0.24)';
+          ctx.fillRect(zone * (width / zones), 0, width / zones, height);
+        }
         const fingerY = (1 - point.y) * height;
         if (fingerY > height / 2) {
           ctx.fillStyle = 'rgba(28, 20, 12, 0.14)';
