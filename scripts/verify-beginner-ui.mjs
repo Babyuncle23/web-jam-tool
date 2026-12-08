@@ -60,15 +60,17 @@ try {
   await pollExpr(guest, '({ ok: document.getElementById("controller-splash").hidden })');
 
   // 1. Foreground: pad, mode chips, instrument cards, Rec, undo/redo/clr.
-  //    FX controls live behind each card's MORE sheet; Master FX sits at the
-  //    end of the foot column.
+  //    Each card carries its own inline .inst-ctl sliders; the legacy More
+  //    sheet stays mounted but hidden outside the coarse-landscape rail.
   const foreground = await guest.evaluate(`(() => ({
     pad: !document.getElementById('pad').hidden,
     modes: document.querySelectorAll('#controller-screen [data-mode]').length === 2,
     inst: Boolean(document.getElementById('controller-instruments')),
     chips: document.querySelectorAll('#controller-instruments [data-instrument]').length === 5,
     cards: document.querySelectorAll('#controller-cards .inst-card').length === 5,
-    moreButtons: document.querySelectorAll('#controller-cards [data-more]').length === 5,
+    ctls: document.querySelectorAll('#controller-cards .inst-ctl').length === 5,
+    ctlShown: getComputedStyle(document.querySelector('#controller-cards .inst-card.is-on .inst-ctl')).display !== 'none',
+    moreHidden: getComputedStyle(document.querySelector('#controller-cards .inst-card.is-on [data-more]')).display === 'none',
     rec: Boolean(document.getElementById('controller-loop')),
     undo: Boolean(document.getElementById('controller-loop-undo')),
     redo: Boolean(document.getElementById('controller-loop-redo')),
@@ -83,15 +85,14 @@ try {
   if (!foreground.pad || !foreground.modes || !foreground.inst || !foreground.chips || !foreground.cards || !foreground.rec)
     throw new Error('foreground control missing');
   if (!foreground.undo || !foreground.redo || !foreground.clr) throw new Error('undo/redo/clr missing');
-  if (!foreground.fxSheetHidden || !foreground.moreButtons || !foreground.masterInFoot || !foreground.oldAdvancedGone)
-    throw new Error('sections/MORE/master layout wrong');
+  if (!foreground.fxSheetHidden || !foreground.ctls || !foreground.ctlShown || !foreground.moreHidden || !foreground.masterInFoot || !foreground.oldAdvancedGone)
+    throw new Error('sections/inst-ctl/master layout wrong');
   if (foreground.guestScalePicker) throw new Error('guest must not pick key/scale');
   const clrLabel = await guest.evaluate(`document.getElementById('controller-loop-clear').textContent.trim()`);
   if (clrLabel) throw new Error(`clr all should be icon-only, got "${clrLabel}"`);
 
-  // 2. Instrument card MORE opens the FX sheet for that card; section heads
-  //    collapse/expand their bodies. Narrow screens start the instruments
-  //    section on the carousel — expand it before tapping a card's MORE.
+  // 2. Picking a card fills its inline .inst-ctl — no sheet opens outside
+  //    the landscape rail. Section heads still collapse/expand their bodies.
   const instOpened = await guest.evaluate(`(() => {
     const sec = document.getElementById('sec-guest-instruments');
     if (sec.classList.contains('is-open')) return true;
@@ -100,12 +101,19 @@ try {
   })()`);
   if (!instOpened) throw new Error('instruments section did not expand');
   await clickSelector(guest, '#controller-instruments [data-instrument="bass"]');
-  await clickSelector(guest, '#controller-cards [data-more="bass"]');
-  await pollExpr(guest, `({ ok: !document.getElementById('controller-fx-sheet').hidden })`);
-  const fxTitle = await guest.evaluate(`document.getElementById('controller-fx-title').textContent`);
-  if (!/bass/i.test(fxTitle)) throw new Error(`fx sheet title should name bass, got "${fxTitle}"`);
-  await clickSelector(guest, '#controller-fx-close');
-  await pollExpr(guest, `({ ok: document.getElementById('controller-fx-sheet').hidden })`);
+  await sleep(300);
+  const ctl = await guest.evaluate(`(() => {
+    const box = document.querySelector('#controller-cards .inst-card.is-on .inst-ctl');
+    return {
+      card: document.querySelector('#controller-cards .inst-card.is-on')?.dataset.card,
+      sliders: box ? box.querySelectorAll('input[type="range"]').length : -1,
+      octave: Boolean(box?.querySelector('.fx-slider--octave input')),
+      sheetHidden: document.getElementById('controller-fx-sheet').hidden,
+    };
+  })()`);
+  console.log('guest inst-ctl:', JSON.stringify(ctl));
+  if (ctl.card !== 'bass' || ctl.sliders < 2 || !ctl.octave) throw new Error('inst-ctl did not render bass sliders');
+  if (!ctl.sheetHidden) throw new Error('fx sheet opened — inst-ctl should be inline');
   // Section collapse: tapping the head hides the body, chevron state flips.
   await clickSelector(guest, '#sec-guest-drums .tool-sec__head');
   const secState = await guest.evaluate(`(() => ({

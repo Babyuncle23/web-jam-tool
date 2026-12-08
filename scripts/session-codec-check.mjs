@@ -162,6 +162,16 @@ function fixture({ noteSteps = 32 } = {}) {
   assert.equal(back.bpm, snap.bpm);
 }
 
+// ---------- solo wins over mute on load ----------
+{
+  // A legacy doc can carry both flags — sanitize resolves solo-wins so the
+  // voice actually plays.
+  const dirty = decodeSession(JSON.stringify({ v: 1, mute: { pad: true, bass: true }, solo: { pad: true } }));
+  assert.equal(dirty.solo.pad, true);
+  assert.equal(dirty.mute.pad, false, 'solo wins over a stale mute flag');
+  assert.equal(dirty.mute.bass, true, 'unsoloed mute survives');
+}
+
 // ---------- 4-bar (64-step) loop round-trip ----------
 {
   const snap = fixture({ noteSteps: 64 });

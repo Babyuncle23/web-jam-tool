@@ -41,7 +41,7 @@ await new Promise((r) => setTimeout(r, 300));
 await page.screenshot({ path: `${OUT}/fx-host-fxmode.png` });
 const padMode = await page.evaluate(() => ({
   activeChip: document.querySelector('#host-pad-mode .chip.is-on')?.dataset.padmode,
-  hint: document.getElementById('host-pad-hint')?.textContent,
+  hintGone: !document.getElementById('host-pad-hint'),
 }));
 console.log('padMode:', JSON.stringify(padMode));
 

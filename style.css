@@ -1507,6 +1507,10 @@ input[type='range'] {
   border-top: 1px solid rgb(var(--ink-rgb) / 0.28);
   padding: 10px;
   min-width: 0;
+  /* The rail is overflow-y:auto — children must scroll, not shrink. An
+     overflow:hidden child (ctrl-bar) computes min-height:auto = 0 and
+     otherwise collapses under the next section's head. */
+  flex-shrink: 0;
 }
 
 .host-tools > :first-child {
@@ -2736,6 +2740,9 @@ input[type='range'] {
   border-top: 1px solid rgb(var(--ink-rgb) / 0.28);
   padding-top: 10px;
   padding-bottom: 10px;
+  /* Same overflow-y:auto column trap as .host-tools — keep children at
+     content height so the column scrolls instead of collapsing them. */
+  flex-shrink: 0;
 }
 
 .pad-wrap {
@@ -2846,36 +2853,6 @@ input[type='range'] {
   84% { opacity: 0.16; transform: translate(-50%, -50%) scale(1.04); }
   95% { opacity: 0; transform: translate(-50%, -50%) scale(1.1); }
   100% { opacity: 0; transform: translate(-50%, -50%) scale(1.1); }
-}
-
-/* Centered pill parked above the 20px scale-label rail: legible until the
-   first touch, then it fades for the rest of the session (is-hint-seen). */
-.pad__hint {
-  position: absolute;
-  left: 50%;
-  right: auto;
-  bottom: 30px;
-  transform: translateX(-50%);
-  z-index: 2;
-  margin: 0;
-  width: fit-content;
-  max-width: calc(100% - 88px);
-  padding: 4px 12px;
-  border-radius: 999px;
-  background: rgba(18, 24, 14, 0.72);
-  border: 1px solid rgba(242, 236, 216, 0.16);
-  text-align: center;
-  color: var(--ink);
-  font-size: 13px;
-  line-height: 1.2;
-  pointer-events: none;
-  transition: opacity 0.2s ease;
-}
-
-.pad.is-active .pad__hint,
-.pad.is-locked .pad__hint,
-.pad.is-hint-seen .pad__hint {
-  opacity: 0;
 }
 
 .pad.is-locked {
@@ -3056,6 +3033,22 @@ input[type='range'] {
   opacity: 0.85;
 }
 
+/* Desktop ew-resize grip on a seg's tail edge (painted only on resizable
+   pieces ≥14px so a tiny seg can't swallow a drag). The cluster layer is
+   pointer-events:none — the grip re-arms its own hit test so the strip's
+   pointerdown handler sees it as event.target. */
+.cluster__grip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 8px;
+  border-radius: 0 3px 3px 0;
+  border-right: 2px solid rgb(var(--ink-rgb) / 0.6);
+  cursor: ew-resize;
+  pointer-events: auto;
+}
+
 .rhythm-strip__cluster.is-selected .cluster__seg {
   box-shadow:
     0 0 0 2px rgb(var(--ink-rgb) / 0.9),
@@ -3114,24 +3107,6 @@ input[type='range'] {
 .strip-bar.is-bar-on > span {
   color: var(--sun);
   text-shadow: 0 0 8px rgb(var(--sun-rgb) / 0.8);
-}
-
-.rhythm-strip__hint {
-  position: absolute;
-  inset: 0;
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--text-dim);
-  pointer-events: none;
-}
-
-.rhythm-strip__hint[hidden] {
-  display: none;
 }
 
 /* The overlay hosts the floating capsule + drag badge — a sibling layer
@@ -3380,19 +3355,37 @@ input[type='range'] {
   box-shadow: 0 0 6px rgb(var(--sun-rgb) / 0.8);
 }
 
-/* Bulk timing row inside the Edit notes .stage-bar — a full-width flex
-   group so the ‹ scope › + Snap controls wrap cleanly at 320px and in the
-   landscape rail. */
-.nudge-row {
+/* Snap-grid row inside the Edit notes .stage-bar — a full-width flex group
+   so the 1/16 | 1/8 | 1/4 chips + Snap apply wrap cleanly at 320px and in
+   the landscape rail. The tempo sheet's labelled variant shares it. */
+.snap-row {
   flex: 1 1 100%;
   display: flex;
   gap: 6px;
+  align-items: center;
 }
 
-.nudge-row .btn {
+.snap-row .chip {
+  flex: 0 0 auto;
+  min-height: 44px;
+}
+
+.snap-row > .btn {
   flex: 1 1 0;
   min-width: 0;
   min-height: 44px;
+}
+
+.snap-row__label {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.tempo-sheet__snap {
+  margin-top: 8px;
 }
 
 /* Narrow phones (≤380px ≈ 320px handsets): strip to 44px. */
@@ -3880,23 +3873,6 @@ input[type='range'] {
   display: none;
 }
 
-/* The hint parks over the sampler grid's pinned top lane — lifted above the
-   pads (z 4) so it stays legible, and the grid's fixed padding keeps the
-   first row clear whether or not the pill is showing (no layout shift). */
-.pad.is-sampler .pad__hint {
-  inset: 6px auto auto 50%;
-  z-index: 4;
-  max-width: calc(100% - 16px);
-  font-size: 12px;
-}
-
-/* FX pad: the 1/4…1/32 lane labels are painted into the canvas ~54–70px from
-   the bottom edge, so the hint rides higher than in notes mode. */
-.pad.is-fx .pad__hint {
-  bottom: 82px;
-  max-width: calc(100% - 16px);
-}
-
 /* Lane rows in the note roll: pad names instead of pitch labels. */
 .roll__key--lane {
   justify-content: center;
@@ -4077,9 +4053,68 @@ input[type='range'] {
   min-width: 0;
 }
 
+/* More stays mounted but hidden on desktop + portrait phones — the card's
+   own .inst-ctl sliders take its place there. The coarse-landscape rail
+   flips them back (its 240px cards can't host sliders). */
 .inst-cards .inst-card__more {
   flex: 1 1 90px;
   width: auto;
+  display: none;
+}
+
+/* The card's inline controls: compact fx-slider rows — inline label+value
+   and a 44px range, four of them fit the card's own footprint. */
+.inst-ctl {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.inst-ctl .fx-slider {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.inst-ctl .fx-slider > span {
+  flex: 0 0 64px;
+  min-width: 0;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inst-ctl .fx-slider input[type='range'] {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 44px;
+}
+
+.inst-ctl .fx-slider input[type='range']::-webkit-slider-runnable-track {
+  height: 20px;
+}
+
+.inst-ctl .fx-slider input[type='range']::-webkit-slider-thumb {
+  width: 28px;
+  height: 28px;
+  margin-top: -7px;
+}
+
+.inst-ctl .fx-slider--octave input[type='range'] {
+  height: 44px;
+}
+
+.inst-ctl .fx-slider--octave input[type='range']::-webkit-slider-runnable-track {
+  height: 20px;
+}
+
+.inst-ctl .fx-slider--octave input[type='range']::-webkit-slider-thumb {
+  width: 28px;
+  height: 28px;
+  margin-top: -7px;
 }
 
 .inst-cards .inst-card__auto {
@@ -4197,6 +4232,16 @@ input[type='range'] {
 .mix-flag.is-on[data-mix='mute'] {
   background: #c4512c;
   color: var(--text-on-color);
+}
+
+/* Any solo dims the unsoloed voices — the chip strip, the active card and
+   the drums row paint .is-silenced so the mix reads at a glance. S/M stay
+   tappable: only the paint dims, never the pointer. */
+.inst-chips .chip.is-silenced,
+.inst-cards .inst-card.is-silenced,
+#sec-drums.is-silenced .drum-sec__row {
+  opacity: 0.45;
+  filter: saturate(0.5);
 }
 
 .fx-slider--master span {
@@ -5066,6 +5111,16 @@ input[type='range'] {
   .host-app .inst-chips > .chip,
   .screen--controller .inst-chips > .chip {
     padding: 4px 2px;
+  }
+
+  /* The 240px rail cards can't host sliders — More + the bottom sheet take
+     the controls back (the JS keys off the same media query). */
+  .inst-cards .inst-ctl {
+    display: none;
+  }
+
+  .inst-cards .inst-card__more {
+    display: block;
   }
 
   .host-app .inst-chips .chip-label,

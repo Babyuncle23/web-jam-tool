@@ -103,6 +103,7 @@ try {
     drumFx: [...document.querySelectorAll('#host-drum-fx .fx-slider')].length,
     moreVisible: [...document.querySelectorAll('#instrument-cards .inst-card__more')]
       .filter((b) => b.getClientRects().length > 0).length,
+    ctlSliders: [...document.querySelectorAll('#instrument-cards .inst-card.is-on .inst-ctl .fx-slider')].length,
     masterSliders: (() => {
       document.getElementById('btn-master')?.click();
       const n = document.querySelectorAll('#host-master-sliders .fx-slider').length;
@@ -128,7 +129,8 @@ try {
   if (liteUi.masterSliders !== 1) {
     errors.push(`lite host: expected only the volume master slider, got ${liteUi.masterSliders}`);
   }
-  if (liteUi.moreVisible !== 1) errors.push(`lite host: active card MORE must stay for volume/octave, got ${liteUi.moreVisible}`);
+  if (liteUi.moreVisible !== 0) errors.push(`lite host: portrait MORE must stay hidden (inline ctls own the card), got ${liteUi.moreVisible}`);
+  if (liteUi.ctlSliders !== 2) errors.push(`lite host: active card must carry volume+octave inline, got ${liteUi.ctlSliders}`);
   // Kalimba must lose the ScriptProcessor reverse entirely.
   const kalimbaFx = await hostFx(lite, 'kalimba');
   console.log('lite kalimba fx sliders:', JSON.stringify(kalimbaFx));
@@ -216,6 +218,7 @@ try {
       isLite: document.getElementById('controller-screen')?.classList.contains('is-lite'),
       moreVisible: [...document.querySelectorAll('#controller-cards .inst-card__more')]
         .filter((b) => b.getClientRects().length > 0).length,
+      ctlSliders: [...document.querySelectorAll('#controller-cards .inst-card.is-on .inst-ctl .fx-slider')].length,
       masterSliders: (() => {
         document.getElementById('controller-master')?.click();
         const n = document.querySelectorAll('#controller-master-sliders .fx-slider').length;
@@ -232,7 +235,8 @@ try {
     errors.push(`guest on lite host: expected volume+octave sliders in the sheet, got ${guestFx.sliders}`);
   }
   if (guestFx.isLite !== true) errors.push('guest on lite host: missing .is-lite');
-  if (guestFx.moreVisible !== 1) errors.push(`guest on lite host: active card MORE must stay for volume/octave, got ${guestFx.moreVisible}`);
+  if (guestFx.moreVisible !== 0) errors.push(`guest on lite host: portrait MORE must stay hidden, got ${guestFx.moreVisible}`);
+  if (guestFx.ctlSliders !== 2) errors.push(`guest on lite host: active card must carry volume+octave inline, got ${guestFx.ctlSliders}`);
   if (guestFx.masterSliders !== 1) errors.push(`guest on lite host: expected only the volume master slider, got ${guestFx.masterSliders}`);
   await guest.close();
   await lite.close();

@@ -406,94 +406,41 @@ await clickSel('#host-pad-mode [data-padmode="sampler"]');
 await sleep(250);
 const smp = await hostEval(() => {
   const pad = document.getElementById('host-pad');
-  const hint = document.getElementById('host-pad-hint');
-  const pads = [...document.querySelectorAll('#host-sampler .sampler-pad')];
-  const hintR = hint.getBoundingClientRect();
-  const firstTop = Math.min(...pads.map((p) => p.getBoundingClientRect().top));
-  const padRect = pads[0]?.getBoundingClientRect();
+  const padRect = document.querySelector('#host-sampler .sampler-pad')?.getBoundingClientRect();
   return {
     isSampler: pad.classList.contains('is-sampler'),
-    seen: pad.classList.contains('is-hint-seen'),
-    opacity: getComputedStyle(hint).opacity,
-    hintTop: Math.round(hintR.top),
-    padTop: Math.round(pad.getBoundingClientRect().top),
-    events: getComputedStyle(hint).pointerEvents,
-    z: getComputedStyle(hint).zIndex,
+    hintGone: !document.getElementById('host-pad-hint'),
     padY: padRect ? Math.round(padRect.y) : -1,
   };
 });
-console.log('  smp hint:', JSON.stringify(smp));
+console.log('  smp:', JSON.stringify(smp));
 check(smp.isSampler, 'pad wears is-sampler in SMP');
-check(smp.opacity === '1', 'SMP hint visible on first entry');
-check(Number(smp.z) >= 4, `hint paints above the grid (z ${smp.z})`);
-// The full-bleed grid leaves no hint lane — the pill overlays the top pads as
-// a pass-through float pinned to the pad's top edge.
-check(smp.hintTop - smp.padTop <= 14, `hint parked at the pad top edge (${smp.hintTop - smp.padTop}px)`);
-check(smp.events === 'none', 'hint overlay never steals a pad tap');
+check(smp.hintGone, 'pad-hint element removed');
 
-/* zero layout shift when the hint fades */
+/* zero layout shift on the first SMP tap */
 const firstPad = await rectOf('#host-sampler .sampler-pad');
 await host.mouse.click(firstPad.x + firstPad.width / 2, firstPad.y + firstPad.height / 2);
 await sleep(450);
 const smp2 = await hostEval(() => {
-  const pad = document.getElementById('host-pad');
-  const hint = document.getElementById('host-pad-hint');
   const padRect = document.querySelector('#host-sampler .sampler-pad')?.getBoundingClientRect();
-  return {
-    seen: pad.classList.contains('is-hint-seen'),
-    opacity: getComputedStyle(hint).opacity,
-    padY: padRect ? Math.round(padRect.y) : -1,
-  };
+  return { padY: padRect ? Math.round(padRect.y) : -1 };
 });
-check(smp2.seen && smp2.opacity === '0', 'first SMP tap fades the hint');
 check(smp2.padY === smp.padY, `zero layout shift (pad y ${smp.padY} -> ${smp2.padY})`);
 
-/* FX: hint back (per-mode) and parked above the lane labels */
 await clickSel('#host-pad-mode [data-padmode="fx"]');
 await sleep(250);
 const fx = await hostEval(() => {
   const pad = document.getElementById('host-pad');
-  const hint = document.getElementById('host-pad-hint');
-  const padR = pad.getBoundingClientRect();
-  const hintR = hint.getBoundingClientRect();
-  return {
-    isFx: pad.classList.contains('is-fx'),
-    isSampler: pad.classList.contains('is-sampler'),
-    seen: pad.classList.contains('is-hint-seen'),
-    opacity: getComputedStyle(hint).opacity,
-    gap: Math.round(padR.bottom - hintR.bottom),
-  };
+  return { isFx: pad.classList.contains('is-fx'), isSampler: pad.classList.contains('is-sampler') };
 });
-console.log('  fx hint:', JSON.stringify(fx));
 check(fx.isFx && !fx.isSampler, 'pad wears is-fx in FX');
-check(fx.opacity === '1', 'FX hint still shows — per-mode memory');
-check(Math.abs(fx.gap - 82) <= 4, `hint rides above the lane labels (bottom gap ${fx.gap}px)`);
-await host.screenshot({ path: `${OUT}/pad-hint-fx.png` });
-const padBox = await rectOf('#host-pad');
-await host.mouse.click(padBox.x + padBox.width * 0.5, padBox.y + padBox.height * 0.4);
-await sleep(400);
-check(await hostEval(() => document.getElementById('host-pad').classList.contains('is-hint-seen')), 'first FX touch fades its hint');
+await host.screenshot({ path: `${OUT}/pad-fx.png` });
 
-/* back to SMP — hint stays seen; Edit opens its own hint */
+/* SMP roundtrip + sample-edit smoke (the hint pill is gone). */
 await clickSel('#host-pad-mode [data-padmode="sampler"]');
 await sleep(250);
-const smp3 = await hostEval(() => ({
-  opacity: getComputedStyle(document.getElementById('host-pad-hint')).opacity,
-}));
-check(smp3.opacity === '0', 'SMP hint stays gone after the FX roundtrip');
 await clickSel('#host-sample-edit');
 await sleep(250);
-const edit1 = await hostEval(() => ({
-  text: document.getElementById('host-pad-hint').textContent,
-  opacity: getComputedStyle(document.getElementById('host-pad-hint')).opacity,
-}));
-check(edit1.opacity === '1' && /edit/i.test(edit1.text), 'edit mode shows its own hint');
-await host.mouse.click(firstPad.x + firstPad.width / 2, firstPad.y + firstPad.height / 2);
-await sleep(400);
-const edit2 = await hostEval(() => ({
-  opacity: getComputedStyle(document.getElementById('host-pad-hint')).opacity,
-}));
-check(edit2.opacity === '0', 'first edit action fades the edit hint');
 await clickSel('#host-sample-edit'); // leave edit mode
 await clickSel('#host-pad-mode [data-padmode="notes"]');
 await sleep(200);

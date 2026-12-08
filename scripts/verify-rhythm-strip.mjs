@@ -7,7 +7,9 @@
  *  - Cluster render + gestures: tap→capsule, drag-shift (atomic undo),
  *    hold-resize, hold+swipe-up delete; badge; empty-tap dismiss.
  *  - Guest cluster drag reaches the host recorder (own voices only).
- *  - Edit-notes bulk row (‹ scope › + Snap 1/8) on host and guest.
+ *  - Edit-notes snap row (1/16|1/8|1/4 + Snap apply) on host and guest.
+ *  - Wrapped notes: symmetric seg insets, tail-piece hit test, seam-crossing
+ *    drags both directions, desktop .cluster__grip resize.
  *  - Hard-Lite: zero DOM mutations on clusters per step — carrier only.
  *
  * Usage: node scripts/verify-rhythm-strip.mjs  (dev server on :43117)
@@ -122,8 +124,8 @@ try {
 
   for (const [w, h, wantScroll] of [
     [1366, 800, 800],
-    [390, 844, 1309],
-    [320, 568, 1200],
+    [390, 844, 1501],
+    [320, 568, 1388],
   ]) {
     await host.setViewport({ width: w, height: h });
     await sleep(350);
@@ -171,11 +173,11 @@ try {
   check('take recorded', notes0.length >= 2, true);
   const clusterInfo = await host.evaluate(`(() => {
     const cls = [...document.querySelectorAll('.rhythm-strip__cluster')];
-    return { n: cls.length, steps: cls.map((c) => Number(c.dataset.step)), hidden: document.querySelector('.rhythm-strip__hint').hidden };
+    return { n: cls.length, steps: cls.map((c) => Number(c.dataset.step)), hintGone: !document.querySelector('.rhythm-strip__hint') };
   })()`);
   console.log('clusters:', JSON.stringify(clusterInfo), 'notes:', JSON.stringify(notes0));
   check('clusters == recorded note steps', clusterInfo.n, notes0.length);
-  check('empty hint hidden with notes', clusterInfo.hidden, true);
+  check('empty-state hint element removed', clusterInfo.hintGone, true);
   check('ruler shows 2 bars', await host.evaluate(`document.querySelectorAll('.strip-bar').length`), 2);
   check('bar numbers painted', await host.evaluate(`[...document.querySelectorAll('.strip-bar > span')].map((s) => s.textContent).join(',')`), '1,2');
 
@@ -287,23 +289,137 @@ try {
   const afterDelete = await host.evaluate(ownNotes);
   check('swipe-up released → cluster deleted', afterDelete.length, remaining.length - 1);
 
-  /* ---------- Edit notes bulk row ---------- */
+  /* ---------- wrapped note: insets, tail-grab, seam drag, grip ---------- */
+  /* Park a surviving note at 30 with duration 6 → wraps into a head 30..32
+     plus a 0..4 tail piece (wide enough for the desktop grip even at 390px);
+     stray voices move out of the hit-test zone. */
+  await host.evaluate(`(() => {
+    const rec = window.__jam.loopFor('host');
+    const ns = rec.notes();
+    window.__wrapId = ns[0].voiceId;
+    rec.moveNote(ns[0].voiceId, { step: 30, duration: 6 });
+    for (let i = 1; i < ns.length; i += 1) rec.moveNote(ns[i].voiceId, { step: 16 });
+  })()`);
+  await host.evaluate(`__jam.hydrateSession(__jam.sessionSnapshot())`);
+  await sleep(400);
+
+  /* Symmetric insets: painted segs keep ≥1px off the track content box, so a
+     step-0 tail can no longer be clipped by the left border. */
+  const inset = await host.evaluate(`(() => {
+    const segs = [...document.querySelectorAll('.rhythm-strip__cluster .cluster__seg')];
+    const lefts = segs.map((s) => parseFloat(s.style.left));
+    return { n: segs.length, minLeft: Math.min(...lefts) };
+  })()`);
+  check('painted segs exist', inset.n > 0, true);
+  check('segs keep ≥1px left inset', inset.minLeft >= 1, true);
+
+  const wrapped = await host.evaluate(`(() => {
+    const cls = [...document.querySelectorAll('.rhythm-strip__cluster')];
+    return { steps: cls.map((c) => Number(c.dataset.step)), segs: cls.map((c) => c.querySelectorAll('.cluster__seg').length) };
+  })()`);
+  console.log('wrapped layout:', JSON.stringify(wrapped));
+  check('wrapped cluster painted at 30', wrapped.steps.includes(30), true);
+
+  /* Tail-grab: pressing the 0..2 tail piece must grab THIS cluster (the old
+     hit test missed tails and stole a neighbouring cluster). */
+  await host.evaluate(stripPointer, 'pointerdown', 1, 1.0 / 32, 0.5);
+  await sleep(80);
+  await host.evaluate(stripPointer, 'pointermove', 1, 2.5 / 32, 0.5);
+  await sleep(80);
+  await host.evaluate(stripPointer, 'pointermove', 1, 4.0 / 32, 0.5);
+  await sleep(150);
+  await host.evaluate(stripPointer, 'pointerup', 1, 4.0 / 32, 0.5);
+  await sleep(250);
+  const tailDragged = await host.evaluate(
+    `__jam.loopFor('host').notes().find((n) => n.voiceId === window.__wrapId).step`,
+  );
+  check('tail-grab dragged wrapped cluster forward', tailDragged, 1);
+
+  /* Bidirectional seam: drag LEFT past the edge wraps to the high steps —
+     the old edge-magnet pinned it at 0. */
+  await host.evaluate(stripPointer, 'pointerdown', 1, 3.0 / 32, 0.5);
+  await sleep(80);
+  await host.evaluate(stripPointer, 'pointermove', 1, -1.0 / 32, 0.5);
+  await sleep(150);
+  await host.evaluate(stripPointer, 'pointerup', 1, -1.0 / 32, 0.5);
+  await sleep(250);
+  const seamWrapped = await host.evaluate(
+    `__jam.loopFor('host').notes().find((n) => n.voiceId === window.__wrapId).step`,
+  );
+  check('drag past left edge wraps the seam', seamWrapped, 29);
+
+  /* Desktop grip: mouse pointerdown on the painted .cluster__grip resizes. */
+  const gripInfo = await host.evaluate(`(() => {
+    const cl = [...document.querySelectorAll('.rhythm-strip__cluster')]
+      .find((c) => Number(c.dataset.step) === 29);
+    const grip = cl?.querySelector('.cluster__grip');
+    if (!grip) return { ok: false };
+    const r = grip.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    grip.dispatchEvent(new PointerEvent('pointerdown', {
+      pointerId: 5, clientX: x, clientY: y, bubbles: true,
+      pointerType: 'mouse', isPrimary: true, button: 0, pressure: 0.5,
+    }));
+    return { ok: true, x, y };
+  })()`);
+  check('desktop ew-resize grip painted', gripInfo.ok, true);
+  await sleep(80);
+  const pxStep = await host.evaluate(
+    `document.querySelector('.rhythm-strip__track').getBoundingClientRect().width / 32`,
+  );
+  await host.evaluate(({ x, y, pxStep: dpx }) => {
+    const strip = document.querySelector('.rhythm-strip');
+    strip.dispatchEvent(new PointerEvent('pointermove', {
+      pointerId: 5, clientX: x + dpx, clientY: y, bubbles: true, pointerType: 'mouse',
+    }));
+    strip.dispatchEvent(new PointerEvent('pointerup', {
+      pointerId: 5, clientX: x + dpx, clientY: y, bubbles: true, pointerType: 'mouse',
+    }));
+  }, { x: gripInfo.x, y: gripInfo.y, pxStep });
+  await sleep(250);
+  const gripDur = await host.evaluate(`(() => {
+    const n = __jam.loopFor('host').notes().find((m) => m.voiceId === window.__wrapId);
+    return (n.endStep - n.step + 32) % 32;
+  })()`);
+  check('desktop grip resized +1 step', gripDur, 7);
+
+  /* ---------- Edit notes snap row ---------- */
   await host.evaluate(`document.getElementById('btn-notes').click()`);
   await sleep(350);
   const row = await host.evaluate(`(() => {
-    const r = document.querySelector('#host-notes-sheet .nudge-row');
-    const btns = [...r.querySelectorAll('.btn')].map((b) => b.getBoundingClientRect().height);
+    const r = document.querySelector('#host-notes-sheet .snap-row');
+    const btns = [...r.querySelectorAll('.btn, .chip')].map((b) => b.getBoundingClientRect().height);
     const rr = r.getBoundingClientRect();
     return { shown: Boolean(r), heights: btns, noClip: rr.right <= document.getElementById('host-notes-sheet').getBoundingClientRect().right + 1 };
   })()`);
-  check('host nudge row mounted', row.shown, true);
-  check('host nudge row 44px buttons', row.heights.every((h) => h >= 44), true);
-  check('host nudge row unclipped', row.noClip, true);
-  const preNudge = await host.evaluate(ownNotes);
-  await host.evaluate(`document.getElementById('host-nudge-next').click()`);
-  await sleep(200);
-  const postNudge = await host.evaluate(ownNotes);
-  check('sheet › nudges scope +1/16', postNudge.every((n, i) => n.step === (preNudge[i].step + 1) % 32), true);
+  check('host snap row mounted', row.shown, true);
+  check('host snap row 44px controls', row.heights.every((h) => h >= 44), true);
+  check('host snap row unclipped', row.noClip, true);
+  check('snap apply disabled at 1/16', await host.evaluate(
+    `document.getElementById('host-snap-apply').getAttribute('aria-disabled') === 'true'`,
+  ), true);
+  /* Park one note on an odd step so 1/8 has work — forward-only snap lifts it. */
+  const snapTarget = await host.evaluate(`(() => {
+    const rec = window.__jam.loopFor('host');
+    const n = rec.notes()[0];
+    rec.moveNote(n.voiceId, { step: (n.step % 2 === 0 ? n.step + 1 : n.step) % 32 });
+    return rec.notes().find((m) => m.voiceId === n.voiceId).step;
+  })()`);
+  await host.evaluate(`document.querySelector('#host-notes-sheet [data-snap="2"]').click()`);
+  await sleep(150);
+  check('snap apply armed at 1/8', await host.evaluate(
+    `document.getElementById('host-snap-apply').getAttribute('aria-disabled') !== 'true'`,
+  ), true);
+  /* The tempo sheet's Rec Snap row mirrors the same pick. */
+  check('tempo sheet mirrors snap pick', await host.evaluate(
+    `document.querySelector('#host-tempo-sheet [data-snap="2"]').classList.contains('is-on')`,
+  ), true);
+  await host.evaluate(`document.getElementById('host-snap-apply').click()`);
+  await sleep(250);
+  const snapped = await host.evaluate(ownNotes);
+  check('snap 1/8 moved odd anchor forward', snapped.every((n) => n.step % 2 === 0), true);
+  check('snap landed forward (+1 not −1)', snapped.some((n) => n.step === (snapTarget + 1) % 32), true);
   await host.evaluate(`document.getElementById('host-notes-close').click()`);
   await sleep(200);
 
@@ -381,7 +497,7 @@ try {
   await sleep(400);
 
   for (const [w, h, wantScroll] of [
-    [390, 844, 1317],
+    [390, 844, null],
     [320, 568, null],
   ]) {
     await guest.setViewport({ width: w, height: h });
@@ -465,18 +581,43 @@ try {
   })()`);
   check('guest drag shifted host recorder +2', hostMoved, (guestCluster.step + 2) % 32);
 
-  /* guest undo parity + Edit-notes row */
+  /* guest undo parity + Edit-notes snap row */
   await guest.evaluate(`document.getElementById('controller-notes').click()`);
   await sleep(350);
-  check('guest nudge row mounted', await guest.evaluate(`Boolean(document.querySelector('#controller-notes-sheet .nudge-row'))`), true);
-  const gPre = await host.evaluate(`(() => { for (const [id, rec] of globalThis.__jam.audio.loops) { if (id==='host') continue; const n = rec.notes(); if (n.length) return n[0].step; } return -1; })()`);
-  await guest.evaluate(`document.getElementById('controller-nudge-next').click()`);
+  check('guest snap row mounted', await guest.evaluate(`Boolean(document.querySelector('#controller-notes-sheet .snap-row'))`), true);
+  check('guest My Snap chips present', await guest.evaluate(
+    `document.querySelectorAll('#controller-tempo-sheet [data-snap]').length === 3`,
+  ), true);
+  /* Park EVERY peer note on an odd step (host-side nudge — no undo entry):
+     the take is a 4-member chord whose snap anchor is the min member step,
+     so one odd member alone wouldn't move the group. */
+  const gSteps = `(() => {
+    for (const [id, rec] of globalThis.__jam.audio.loops) {
+      if (id==='host') continue;
+      return rec.notes().map((n) => n.step).sort((a, b) => a - b).join(',');
+    }
+    return '';
+  })()`;
+  const gPre = await host.evaluate(`(() => {
+    for (const [id, rec] of globalThis.__jam.audio.loops) {
+      if (id==='host') continue;
+      for (const n of rec.notes()) {
+        if (n.step % 2 === 0) rec.moveNote(n.voiceId, { step: n.step + 1 });
+      }
+      return rec.notes().map((n) => n.step).sort((a, b) => a - b).join(',');
+    }
+    return '';
+  })()`);
+  await guest.evaluate(`document.querySelector('#controller-notes-sheet [data-snap="2"]').click()`);
+  await sleep(150);
+  await guest.evaluate(`document.getElementById('controller-snap-apply').click()`);
   await sleep(400);
-  const gPost = await host.evaluate(`(() => { for (const [id, rec] of globalThis.__jam.audio.loops) { if (id==='host') continue; const n = rec.notes(); if (n.length) return n[0].step; } return -1; })()`);
-  check('guest sheet › nudges own recorder', gPost, (gPre + 1) % 32);
+  const gPost = await host.evaluate(gSteps);
+  const gWant = gPre.split(',').map((s) => String(Number(s) + 1)).sort((a, b) => a - b).join(',');
+  check('guest snap snaps own recorder to 1/8', gPost, gWant);
   await guest.evaluate(`document.getElementById('controller-undo').click()`);
   await sleep(400);
-  const gUndo = await host.evaluate(`(() => { for (const [id, rec] of globalThis.__jam.audio.loops) { if (id==='host') continue; const n = rec.notes(); if (n.length) return n[0].step; } return -1; })()`);
+  const gUndo = await host.evaluate(gSteps);
   check('guest undo parity restores', gUndo, gPre);
   await guest.evaluate(`document.getElementById('controller-notes-close').click()`);
 

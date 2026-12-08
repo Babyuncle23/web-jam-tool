@@ -164,7 +164,6 @@
               <span>sus</span>
               <span>triad</span>
             </div>
-            <p class="pad__hint" id="host-pad-hint">Slide on Pad or Bass to move the note.</p>
           </div>
           <div class="pad-mode" id="host-pad-mode">
             <div class="pad-mode__chips" role="group" aria-label="Pad mode">
@@ -217,6 +216,7 @@
                     <button class="mix-flag" type="button" data-mix="solo" data-voice="pad" aria-pressed="false">S</button>
                     <button class="mix-flag" type="button" data-mix="mute" data-voice="pad" aria-pressed="false">M</button>
                   </div>
+                  <div class="inst-ctl" data-ctl="pad"></div>
                   <button class="btn btn--ghost inst-card__more" type="button" data-more="pad">More</button>
                 </div>
                 <div class="inst-card" data-card="bass">
@@ -226,6 +226,7 @@
                     <button class="mix-flag" type="button" data-mix="solo" data-voice="bass" aria-pressed="false">S</button>
                     <button class="mix-flag" type="button" data-mix="mute" data-voice="bass" aria-pressed="false">M</button>
                   </div>
+                  <div class="inst-ctl" data-ctl="bass"></div>
                   <button class="btn btn--ghost inst-card__more" type="button" data-more="bass">More</button>
                   <button id="btn-auto-bass" class="btn btn--ghost inst-card__auto" type="button" disabled title="Roll a bass line into the loop from the chords everyone plays — tap again to re-roll">Auto</button>
                 </div>
@@ -236,6 +237,7 @@
                     <button class="mix-flag" type="button" data-mix="solo" data-voice="organ" aria-pressed="false">S</button>
                     <button class="mix-flag" type="button" data-mix="mute" data-voice="organ" aria-pressed="false">M</button>
                   </div>
+                  <div class="inst-ctl" data-ctl="organ"></div>
                   <button class="btn btn--ghost inst-card__more" type="button" data-more="organ">More</button>
                 </div>
                 <div class="inst-card" data-card="kalimba">
@@ -245,6 +247,7 @@
                     <button class="mix-flag" type="button" data-mix="solo" data-voice="kalimba" aria-pressed="false">S</button>
                     <button class="mix-flag" type="button" data-mix="mute" data-voice="kalimba" aria-pressed="false">M</button>
                   </div>
+                  <div class="inst-ctl" data-ctl="kalimba"></div>
                   <button class="btn btn--ghost inst-card__more" type="button" data-more="kalimba">More</button>
                 </div>
                 <div class="inst-card" data-card="synth">
@@ -254,6 +257,7 @@
                     <button class="mix-flag" type="button" data-mix="solo" data-voice="synth" aria-pressed="false">S</button>
                     <button class="mix-flag" type="button" data-mix="mute" data-voice="synth" aria-pressed="false">M</button>
                   </div>
+                  <div class="inst-ctl" data-ctl="synth"></div>
                   <button class="btn btn--ghost inst-card__more" type="button" data-more="synth">More</button>
                 </div>
               </div>
@@ -360,11 +364,11 @@
           <div id="host-note-tape" class="roll" aria-label="Notes"></div>
           <div class="stage-bar">
             <button id="host-select-move" class="btn btn--ghost select-move" type="button" aria-pressed="false">select and move</button>
-            <div class="nudge-row" role="group" aria-label="Bulk timing">
-              <button id="host-nudge-prev" class="btn btn--ghost" type="button" aria-label="Shift earlier — nudge back one 1/16">‹</button>
-              <button id="host-nudge-scope" class="btn btn--ghost" type="button" aria-haspopup="menu" aria-expanded="false">Last</button>
-              <button id="host-nudge-next" class="btn btn--ghost" type="button" aria-label="Shift later — nudge forward one 1/16">›</button>
-              <button id="host-snap-eighths" class="btn btn--ghost" type="button">Snap 1/8</button>
+            <div class="snap-row" role="group" aria-label="Snap notes to grid">
+              <button class="chip is-on" type="button" data-snap="1" aria-label="Snap grid 1/16">1/16</button>
+              <button class="chip" type="button" data-snap="2" aria-label="Snap grid 1/8">1/8</button>
+              <button class="chip" type="button" data-snap="4" aria-label="Snap grid 1/4">1/4</button>
+              <button id="host-snap-apply" class="btn btn--ghost" type="button" disabled>Snap</button>
             </div>
             <button id="host-note-duplicate" class="btn btn--ghost" type="button" aria-label="Duplicate the selected notes" disabled>duplicate</button>
             <button id="host-undo" class="btn btn--ghost" type="button" disabled>Undo</button>
@@ -478,6 +482,12 @@
             <button class="chip" type="button" data-tempo="140">140</button>
             <button class="chip" type="button" data-tempo="174">174</button>
           </div>
+          <div class="snap-row tempo-sheet__snap" role="group" aria-label="Recording snap — applies only to your notes">
+            <span class="snap-row__label">Rec Snap (yours)</span>
+            <button class="chip is-on" type="button" data-snap="1" aria-label="Recording snap 1/16">1/16</button>
+            <button class="chip" type="button" data-snap="2" aria-label="Recording snap 1/8">1/8</button>
+            <button class="chip" type="button" data-snap="4" aria-label="Recording snap 1/4">1/4</button>
+          </div>
         </div>
       </div>
 
@@ -577,7 +587,6 @@
             <span>sus</span>
             <span>triad</span>
           </div>
-          <p class="pad__hint" id="pad-hint">X is one note in the host key.</p>
         </div>
         <div class="pad-mode" id="controller-pad-mode">
           <div class="pad-mode__chips" role="group" aria-label="Pad mode">
@@ -608,26 +617,31 @@
               <div class="inst-card is-on" data-card="pad">
                 <button class="chip is-on has-swatch inst-card__pick" type="button" data-instrument="pad">Pad</button>
 
+                <div class="inst-ctl" data-ctl="pad"></div>
                 <button class="btn btn--ghost inst-card__more" type="button" data-more="pad">More</button>
               </div>
               <div class="inst-card" data-card="bass">
                 <button class="chip has-swatch inst-card__pick" type="button" data-instrument="bass">Bass</button>
 
+                <div class="inst-ctl" data-ctl="bass"></div>
                 <button class="btn btn--ghost inst-card__more" type="button" data-more="bass">More</button>
               </div>
               <div class="inst-card" data-card="organ">
                 <button class="chip has-swatch inst-card__pick" type="button" data-instrument="organ">Organ</button>
 
+                <div class="inst-ctl" data-ctl="organ"></div>
                 <button class="btn btn--ghost inst-card__more" type="button" data-more="organ">More</button>
               </div>
               <div class="inst-card" data-card="kalimba">
                 <button class="chip has-swatch inst-card__pick" type="button" data-instrument="kalimba">Kalimba</button>
 
+                <div class="inst-ctl" data-ctl="kalimba"></div>
                 <button class="btn btn--ghost inst-card__more" type="button" data-more="kalimba">More</button>
               </div>
               <div class="inst-card" data-card="synth">
                 <button class="chip has-swatch inst-card__pick" type="button" data-instrument="synth">Synth</button>
 
+                <div class="inst-ctl" data-ctl="synth"></div>
                 <button class="btn btn--ghost inst-card__more" type="button" data-more="synth">More</button>
               </div>
             </div>
@@ -673,11 +687,11 @@
           <div id="controller-note-tape" class="roll" aria-label="Notes"></div>
           <div class="stage-bar">
             <button id="controller-select-move" class="btn btn--ghost select-move" type="button" aria-pressed="false">select and move</button>
-            <div class="nudge-row" role="group" aria-label="Bulk timing">
-              <button id="controller-nudge-prev" class="btn btn--ghost" type="button" aria-label="Shift earlier — nudge back one 1/16">‹</button>
-              <button id="controller-nudge-scope" class="btn btn--ghost" type="button" aria-haspopup="menu" aria-expanded="false">Last</button>
-              <button id="controller-nudge-next" class="btn btn--ghost" type="button" aria-label="Shift later — nudge forward one 1/16">›</button>
-              <button id="controller-snap-eighths" class="btn btn--ghost" type="button">Snap 1/8</button>
+            <div class="snap-row" role="group" aria-label="Snap notes to grid">
+              <button class="chip is-on" type="button" data-snap="1" aria-label="Snap grid 1/16">1/16</button>
+              <button class="chip" type="button" data-snap="2" aria-label="Snap grid 1/8">1/8</button>
+              <button class="chip" type="button" data-snap="4" aria-label="Snap grid 1/4">1/4</button>
+              <button id="controller-snap-apply" class="btn btn--ghost" type="button" disabled>Snap</button>
             </div>
             <button id="controller-note-duplicate" class="btn btn--ghost" type="button" aria-label="Duplicate the selected notes" disabled>duplicate</button>
             <button id="controller-undo" class="btn btn--ghost" type="button" disabled>Undo</button>
@@ -780,6 +794,12 @@
             <button class="chip" type="button" data-tempo="128">128</button>
             <button class="chip" type="button" data-tempo="140">140</button>
             <button class="chip" type="button" data-tempo="174">174</button>
+          </div>
+          <div class="snap-row tempo-sheet__snap" role="group" aria-label="Recording snap — applies only to your notes">
+            <span class="snap-row__label">My Snap</span>
+            <button class="chip is-on" type="button" data-snap="1" aria-label="Recording snap 1/16">1/16</button>
+            <button class="chip" type="button" data-snap="2" aria-label="Recording snap 1/8">1/8</button>
+            <button class="chip" type="button" data-snap="4" aria-label="Recording snap 1/4">1/4</button>
           </div>
         </div>
       </div>

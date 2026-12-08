@@ -103,23 +103,17 @@ async function newHostPage(width, height, mobile = false) {
 async function checkPadLayout(page, padId, hintId, zonesId, tag) {
   const r = await page.evaluate((padId, hintId, zonesId) => {
     const pad = document.getElementById(padId).getBoundingClientRect();
-    const hint = document.getElementById(hintId)?.getBoundingClientRect();
     const zones = document.getElementById(zonesId);
     const triad = zones && !zones.hidden ? zones.lastElementChild.getBoundingClientRect() : null;
-    const hintStyle = document.getElementById(hintId) ? getComputedStyle(document.getElementById(hintId)) : null;
     return {
       pad: { bottom: pad.bottom, width: pad.width, height: pad.height },
-      hint: hint && { top: hint.top, bottom: hint.bottom, left: hint.left, right: hint.right, opacity: Number(hintStyle.opacity) },
+      hintGone: !document.getElementById(hintId),
       triad: triad && { top: triad.top, bottom: triad.bottom, left: triad.left, right: triad.right },
     };
   }, padId, hintId, zonesId);
   const railTop = r.pad.bottom - 24;
   if (r.triad) ok(`${tag}: TRIAD clears 24px rail`, r.triad.bottom <= railTop + 0.5, `triad.bottom=${r.triad.bottom.toFixed(1)} railTop=${railTop.toFixed(1)}`);
-  ok(`${tag}: hint clears 24px rail`, r.hint.bottom <= railTop + 0.5, `hint.bottom=${r.hint.bottom.toFixed(1)} railTop=${railTop.toFixed(1)}`);
-  if (r.triad) {
-    const overlap = r.hint.right > r.triad.left && r.hint.left < r.triad.right && r.hint.bottom > r.triad.top && r.hint.top < r.triad.bottom;
-    ok(`${tag}: hint and TRIAD don't overlap`, !overlap);
-  }
+  ok(`${tag}: hint pill removed`, r.hintGone);
   return r;
 }
 
@@ -146,33 +140,20 @@ async function checkPadLayout(page, padId, hintId, zonesId, tag) {
   await page.mouse.up();
   await sleep(400);
 
-  let hintOpacity = await page.evaluate(() => Number(getComputedStyle(document.getElementById('host-pad-hint')).opacity));
-  ok('host: hint hidden after first touch', hintOpacity === 0, `opacity=${hintOpacity}`);
-
-  // FX: labels layer gone, hint text visible again.
+  // FX: labels layer gone.
   await page.evaluate(() => document.querySelector('#host-pad-mode [data-padmode="fx"]').click());
   await sleep(350);
   p = await page.evaluate(`(${RAIL_FN})('host-pad-canvas')`);
   ok('host: no gold labels in FX', p.gold === 0, `gold=${p.gold}`);
   ok('host: no tonic tint in FX', p.tintDelta <= 8, `delta=${p.tintDelta}`);
-  hintOpacity = await page.evaluate(() => Number(getComputedStyle(document.getElementById('host-pad-hint')).opacity));
-  ok('host: hint visible again in FX', hintOpacity > 0.9, `opacity=${hintOpacity}`);
 
-  // SMP: canvas covered, hint pill pinned to the top.
+  // SMP roundtrip keeps the labels layer intact back in Notes.
   await page.evaluate(() => document.querySelector('#host-pad-mode [data-padmode="sampler"]').click());
   await sleep(350);
-  const smp = await page.evaluate(() => {
-    const hint = document.getElementById('host-pad-hint').getBoundingClientRect();
-    const pad = document.getElementById('host-pad').getBoundingClientRect();
-    return { top: hint.top - pad.top, opacity: Number(getComputedStyle(document.getElementById('host-pad-hint')).opacity) };
-  });
-  ok('host: SMP hint at top, visible', smp.top < 30 && smp.opacity > 0.9, JSON.stringify(smp));
-
-  // Back to notes; hint stays hidden (hintSeen survives the round-trip).
   await page.evaluate(() => document.querySelector('#host-pad-mode [data-padmode="notes"]').click());
   await sleep(350);
-  hintOpacity = await page.evaluate(() => Number(getComputedStyle(document.getElementById('host-pad-hint')).opacity));
-  ok('host: hint still hidden back in Notes', hintOpacity === 0, `opacity=${hintOpacity}`);
+  p = await page.evaluate(`(${RAIL_FN})('host-pad-canvas')`);
+  ok('host: labels back after SMP roundtrip', p.gold > 30, `gold=${p.gold}`);
 
   // Root change re-bakes labels.
   const before = await page.evaluate(`(${RAIL_FN})('host-pad-canvas').hash`);
@@ -181,20 +162,19 @@ async function checkPadLayout(page, padId, hintId, zonesId, tag) {
   const after = await page.evaluate(`(${RAIL_FN})('host-pad-canvas').hash`);
   ok('host: rail repaints on root change', before !== after, `${before} -> ${after}`);
 
-  // Octave slider (More sheet) re-bakes labels too.
-  await page.evaluate(() => document.querySelector('#instrument-cards [data-more="pad"]').click());
-  await sleep(300);
-  await page.evaluate(() => {
-    const slider = document.querySelector('#host-fx-sheet .fx-slider--octave input');
+  // Octave slider (the card's inline inst-ctl) re-bakes labels too.
+  const octSel = '#instrument-cards .inst-card.is-on .inst-ctl .fx-slider--octave input';
+  ok('host: inst-ctl octave slider inline', await page.evaluate(`Boolean(document.querySelector(${JSON.stringify(octSel)}))`));
+  await page.evaluate((sel) => {
+    const slider = document.querySelector(sel);
     slider.value = '5';
     slider.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  }, octSel);
   await sleep(300);
   const afterOct = await page.evaluate(`(${RAIL_FN})('host-pad-canvas').hash`);
   ok('host: rail repaints on octave change', after !== afterOct, `${after} -> ${afterOct}`);
 
   // Help has the new section.
-  await page.evaluate(() => document.getElementById('host-fx-close').click());
   await page.evaluate(() => document.querySelector('#host-screen [data-action="help"]').click());
   await sleep(250);
   const helpTitles = await page.evaluate(() => [...document.querySelectorAll('#help-body .help-sec__title')].map((t) => t.textContent));
@@ -227,15 +207,13 @@ async function checkPadLayout(page, padId, hintId, zonesId, tag) {
   let p = await guest.evaluate(`(${RAIL_FN})('pad-canvas')`);
   ok('guest: tonic tint + gold labels', p.tintDelta > 8 && p.gold > 20, `delta=${p.tintDelta} gold=${p.gold}`);
 
-  // First tap hides the hint on the guest too.
+  // First tap on the guest pad still plays (no hint pill to fade anymore).
   const padRect = await guest.evaluate(() => {
     const r = document.getElementById('pad').getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   });
   await guest.touchscreen.tap(padRect.x, padRect.y);
   await sleep(500);
-  const gOpacity = await guest.evaluate(() => Number(getComputedStyle(document.getElementById('pad-hint')).opacity));
-  ok('guest: hint hidden after first touch', gOpacity === 0, `opacity=${gOpacity}`);
 
   // Host root change repaints the guest rail (host:state → syncScaleGrid).
   const gBefore = await guest.evaluate(`(${RAIL_FN})('pad-canvas').hash`);
@@ -244,24 +222,21 @@ async function checkPadLayout(page, padId, hintId, zonesId, tag) {
   const gAfter = await guest.evaluate(`(${RAIL_FN})('pad-canvas').hash`);
   ok('guest: rail follows host root change', gBefore !== gAfter, `${gBefore} -> ${gAfter}`);
 
-  // Guest octave slider re-bakes its own rail.
-  await guest.evaluate(() => document.querySelector('#controller-cards [data-more="pad"]').click());
-  await sleep(300);
-  await guest.evaluate(() => {
-    const slider = document.querySelector('#controller-fx-sheet .fx-slider--octave input');
+  // Guest octave slider (inline inst-ctl) re-bakes its own rail.
+  const gOctSel = '#controller-cards .inst-card.is-on .inst-ctl .fx-slider--octave input';
+  ok('guest: inst-ctl octave slider inline', await guest.evaluate(`Boolean(document.querySelector(${JSON.stringify(gOctSel)}))`));
+  await guest.evaluate((sel) => {
+    const slider = document.querySelector(sel);
     slider.value = '5';
     slider.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  }, gOctSel);
   await sleep(400);
   const gAfterOct = await guest.evaluate(`(${RAIL_FN})('pad-canvas').hash`);
   ok('guest: rail repaints on local octave change', gAfter !== gAfterOct, `${gAfter} -> ${gAfterOct}`);
-  await guest.evaluate(() => document.getElementById('controller-fx-close').click());
 
-  // Guest FX + hint back, then Notes keeps it hidden.
+  // Guest FX: no labels, then Notes restores them.
   await guest.evaluate(() => document.querySelector('#controller-pad-mode [data-padmode="fx"]').click());
   await sleep(350);
-  const fxOpacity = await guest.evaluate(() => Number(getComputedStyle(document.getElementById('pad-hint')).opacity));
-  ok('guest: hint visible again in FX', fxOpacity > 0.9, `opacity=${fxOpacity}`);
   p = await guest.evaluate(`(${RAIL_FN})('pad-canvas')`);
   ok('guest: no gold labels in FX', p.gold === 0, `gold=${p.gold}`);
   await guest.evaluate(() => document.querySelector('#controller-pad-mode [data-padmode="notes"]').click());
@@ -314,8 +289,16 @@ async function checkPadLayout(page, padId, hintId, zonesId, tag) {
   });
   await page.touchscreen.tap(padRect.x, padRect.y);
   await sleep(500);
-  const o = await page.evaluate(() => Number(getComputedStyle(document.getElementById('host-pad-hint')).opacity));
-  ok('landscape: hint hidden after first touch', o === 0, `opacity=${o}`);
+  /* Landscape rail: inline inst-ctl is hidden, More + the sheet take over. */
+  const land = await page.evaluate(() => {
+    const ctl = document.querySelector('#instrument-cards .inst-card.is-on .inst-ctl');
+    const more = document.querySelector('#instrument-cards .inst-card.is-on [data-more]');
+    return {
+      ctlHidden: !ctl || getComputedStyle(ctl).display === 'none',
+      moreShown: Boolean(more) && getComputedStyle(more).display !== 'none',
+    };
+  });
+  ok('landscape: inst-ctl hidden, More takes over', land.ctlHidden && land.moreShown, JSON.stringify(land));
   await shot(page, 'host-landscape');
   await page.close();
 }

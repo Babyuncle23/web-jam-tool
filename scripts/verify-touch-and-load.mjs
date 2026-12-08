@@ -236,12 +236,23 @@ ok(!!cardPoint, 'found a bare-card point on kalimba card');
 await guest.touchscreen.tap(cardPoint.x, cardPoint.y);
 await sleep(250);
 ok(await guest.evaluate(() => document.querySelector('#controller-cards .inst-card.is-on')?.dataset.card === 'kalimba'), 'bare card tap changes nothing (guest)');
-// guest More still works
-await touchTap(guest, '#controller-cards .inst-card[data-card="kalimba"] [data-more]');
+// guest portrait: the card's inline inst-ctl replaces the More sheet
+const gCtl = await guest.evaluate(() => ({
+  sliders: document.querySelectorAll('#controller-cards .inst-card.is-on .inst-ctl input[type="range"]').length,
+  sheetHidden: document.getElementById('controller-fx-sheet')?.hidden,
+  moreHidden: getComputedStyle(document.querySelector('#controller-cards .inst-card.is-on [data-more]')).display === 'none',
+}));
+ok(gCtl.sliders >= 2 && gCtl.sheetHidden && gCtl.moreHidden, `guest inst-ctl inline (sliders=${gCtl.sliders}, sheet=${gCtl.sheetHidden})`);
+// a tap on an inst-ctl slider is NOT a card-pick dead zone — it's a control
+const ctlPoint = await guest.evaluate(() => {
+  const input = document.querySelector('#controller-cards .inst-card.is-on .inst-ctl input[type="range"]');
+  const r = input.getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2, card: document.querySelector('#controller-cards .inst-card.is-on')?.dataset.card };
+});
+await guest.touchscreen.tap(ctlPoint.x, ctlPoint.y);
 await sleep(250);
-ok(await guest.evaluate(() => !document.getElementById('controller-fx-sheet')?.hidden), 'More opens FX sheet (guest)');
-await guest.evaluate(() => { document.getElementById('controller-fx-sheet').hidden = true; });
-// host: chip pick + S/M/More on the visible card (host was occluded — refocus)
+ok(await guest.evaluate(() => document.querySelector('#controller-cards .inst-card.is-on')?.dataset.card === 'kalimba'), 'inst-ctl tap keeps the card (guest)');
+// host: chip pick + S/M exclusivity on the visible card (host was occluded — refocus)
 await host.bringToFront();
 await touchTap(host, '#instrument-row [data-instrument="kalimba"]');
 await sleep(250);
@@ -249,10 +260,28 @@ ok(await host.evaluate(() => document.querySelector('#instrument-cards .inst-car
 await touchTap(host, '#instrument-cards .inst-card[data-card="kalimba"] [data-mix="solo"]');
 await sleep(120);
 ok(await host.evaluate(() => document.querySelector('#host-screen [data-mix="solo"][data-voice="kalimba"]')?.getAttribute('aria-pressed') === 'true'), 'S flag still toggles solo');
-await touchTap(host, '#instrument-cards .inst-card[data-card="kalimba"] [data-more]');
-await sleep(250);
-ok(await host.evaluate(() => !document.getElementById('host-fx-sheet')?.hidden), 'More opens FX sheet (host)');
-await host.evaluate(() => { document.getElementById('host-fx-sheet').hidden = true; });
+// S and M are strict opposites — M on clears S; solo elsewhere dims the rest.
+await touchTap(host, '#instrument-cards .inst-card[data-card="kalimba"] [data-mix="mute"]');
+await sleep(120);
+ok(await host.evaluate(() => ({
+  solo: document.querySelector('#host-screen [data-mix="solo"][data-voice="kalimba"]')?.getAttribute('aria-pressed'),
+  mute: document.querySelector('#host-screen [data-mix="mute"][data-voice="kalimba"]')?.getAttribute('aria-pressed'),
+})).then((m) => m.solo === 'false' && m.mute === 'true'), 'M clears S (exclusive)');
+await touchTap(host, '#instrument-cards .inst-card[data-card="kalimba"] [data-mix="solo"]');
+await sleep(120);
+ok(await host.evaluate(() => ({
+  solo: document.querySelector('#host-screen [data-mix="solo"][data-voice="kalimba"]')?.getAttribute('aria-pressed'),
+  mute: document.querySelector('#host-screen [data-mix="mute"][data-voice="kalimba"]')?.getAttribute('aria-pressed'),
+  padDim: document.querySelector('#instrument-cards .inst-card[data-card="pad"]')?.classList.contains('is-silenced'),
+})).then((m) => m.solo === 'true' && m.mute === 'false' && m.padDim), 'S clears M + unsoloed cards dim');
+await touchTap(host, '#instrument-cards .inst-card[data-card="kalimba"] [data-mix="solo"]');
+await sleep(120);
+const hCtl = await host.evaluate(() => ({
+  sliders: document.querySelectorAll('#instrument-cards .inst-card.is-on .inst-ctl input[type="range"]').length,
+  sheetHidden: document.getElementById('host-fx-sheet')?.hidden,
+  moreHidden: getComputedStyle(document.querySelector('#instrument-cards .inst-card.is-on [data-more]')).display === 'none',
+}));
+ok(hCtl.sliders >= 2 && hCtl.sheetHidden && hCtl.moreHidden, `host inst-ctl inline (sliders=${hCtl.sliders}, sheet=${hCtl.sheetHidden})`);
 
 /* ---------- D. sheet regression ---------- */
 console.log('== D. sheet Done regression ==');

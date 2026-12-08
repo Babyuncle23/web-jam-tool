@@ -271,6 +271,13 @@ export function sanitizeSnapshot(input) {
   const repeat = input.drumRepeat;
   const masterFx = isPlain(input.masterFx) ? input.masterFx : {};
   const muteDefaults = Object.fromEntries(MIX_VOICE_IDS.map((id) => [id, false]));
+  const mute = sanitizeMapTable(input.mute, MIX_VOICE_IDS, (v) => Boolean(v), muteDefaults);
+  const solo = sanitizeMapTable(input.solo, MIX_VOICE_IDS, (v) => Boolean(v), muteDefaults);
+  // Solo wins: a stale doc can carry both flags on one voice — the live UI
+  // treats them as exclusive, so resolve the ambiguity the same way.
+  for (const id of MIX_VOICE_IDS) {
+    if (solo[id]) mute[id] = false;
+  }
   return {
     bpm: clampBpm(input.bpm),
     root: NOTE_NAMES.includes(input.root) ? input.root : 'C',
@@ -283,8 +290,8 @@ export function sanitizeSnapshot(input) {
     octaves: sanitizeMapTable(input.octaves, INSTRUMENT_IDS, (v) => clampInt(v, 1, 6, 3), defaultOctaves()),
     levels: sanitizeMapTable(input.levels, INSTRUMENT_IDS, clampFx, defaultLevels()),
     effects: sanitizeEffects(input.effects),
-    mute: sanitizeMapTable(input.mute, MIX_VOICE_IDS, (v) => Boolean(v), muteDefaults),
-    solo: sanitizeMapTable(input.solo, MIX_VOICE_IDS, (v) => Boolean(v), muteDefaults),
+    mute,
+    solo,
     masterFx: {
       division: REPEAT_ORDER.includes(masterFx.division) ? masterFx.division : '16n',
       cutoff: clampFx(masterFx.cutoff),

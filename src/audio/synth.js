@@ -1277,6 +1277,12 @@ export class PerformanceRecorder {
   #scheduled = [];
 
   #loopSteps = LOOP_STEPS;
+  /** Personal recording snap: 1 = 1/16, 2 = 1/8, 4 = 1/4. Per-recorder —
+   *  a guest's snapSteps never reaches the host's own recorder. */
+  #snapSteps = 1;
+  /** Take base → unmodded quantized attack position (raw step space) — the
+   *  staccato release guard compares the raw release position to it. */
+  #takeAttack = new Map();
   #placed = 0;
   /** Unique voice ids for recorded sample hits (`hit:player:n`). */
   #hitSeq = 0;
@@ -1369,6 +1375,16 @@ export class PerformanceRecorder {
     return this.#loopSteps;
   }
 
+  /** The player's private snap grid: 1 (1/16), 2 (1/8) or 4 (1/4) steps. */
+  getSnapSteps() {
+    return this.#snapSteps;
+  }
+
+  setSnapSteps(steps) {
+    const n = Math.round(Number(steps));
+    this.#snapSteps = n === 2 || n === 4 ? n : 1;
+  }
+
   /**
    * Grow or set the note loop. Existing notes stay on their steps and the
    * repeat becomes the new length, so a longer loop does not retrigger them
@@ -1434,7 +1450,10 @@ export class PerformanceRecorder {
     // event voiceId — keep steps for every take that is still open.
     const openTakes = new Set([...this.#line.keys(), ...this.#line.values(), ...this.#chordTakes.keys()]);
     for (const voiceId of [...this.#attackStep.keys()]) {
-      if (!sounding.has(voiceId) && !openTakes.has(voiceId)) this.#attackStep.delete(voiceId);
+      if (!sounding.has(voiceId) && !openTakes.has(voiceId)) {
+        this.#attackStep.delete(voiceId);
+        this.#takeAttack.delete(voiceId);
+      }
     }
     for (const [finger, members] of this.#chordTakes) {
       const kept = members.filter((id) => this.#byVoice.has(id));
@@ -1538,19 +1557,28 @@ export class PerformanceRecorder {
   #closeOpenTakes() {
     const transport = this.#tone.getTransport();
     const ticksPerStep = (transport.PPQ || 192) / 4;
-    let step = Math.round(transport.ticks / ticksPerStep) % this.#loopSteps;
+    const pos = transport.ticks / ticksPerStep;
+    let step = Math.round(pos) % this.#loopSteps;
     if (step < 0) step += this.#loopSteps;
+    // Same staccato guard as capture()'s 'up': a take whose attack snapped
+    // ahead of the finger gets a one-step close, never a wrap drone.
+    const closeStep = (voiceId) => {
+      const takeAbs = this.#takeAttack.get(voiceId);
+      if (takeAbs === undefined || pos > takeAbs + 0.15) return step;
+      const attack = ((Math.floor(takeAbs) % this.#loopSteps) + this.#loopSteps) % this.#loopSteps;
+      return (attack + 1) % this.#loopSteps;
+    };
     for (const voiceId of [...this.#line.keys()]) {
       const segment = this.#line.get(voiceId) ?? voiceId;
       const last = this.#byVoice.get(segment)?.ons.at(-1);
-      if (last && this.#closeSingleTake(voiceId, step, last)) this.#commitTake(voiceId);
+      if (last && this.#closeSingleTake(voiceId, closeStep(voiceId), last)) this.#commitTake(voiceId);
       else this.#takePre.delete(voiceId);
     }
     this.#line.clear();
     for (const voiceId of [...this.#chordTakes.keys()]) {
       const member = this.#chordTakes.get(voiceId)?.[0];
       const on = member && this.#byVoice.get(member)?.ons[0];
-      if (on && this.#closeChordTake(voiceId, step, on)) this.#commitTake(voiceId);
+      if (on && this.#closeChordTake(voiceId, closeStep(voiceId), on)) this.#commitTake(voiceId);
       else {
         this.#chordTakes.delete(voiceId);
         this.#takePre.delete(voiceId);
@@ -1572,8 +1600,10 @@ export class PerformanceRecorder {
     const ticksPerStep = (transport.PPQ || 192) / 4;
     const pos = transport.ticks / ticksPerStep;
     // Same anticipation window as note events — an early hit lands on the
-    // coming step instead of dropping a whole 1/16 back.
-    let step = Math.floor(pos + 0.35) % this.#loopSteps;
+    // coming step instead of dropping a whole 1/16 back. The player's
+    // snap grid coarsens it: 1/8 lands on even, 1/4 on every 4th step.
+    const s = this.#snapSteps;
+    let step = (Math.floor(pos / s + 0.35) * s) % this.#loopSteps;
     if (step < 0) step += this.#loopSteps;
     const voiceId = `hit:${this.#playerId}:${this.#hitSeq}`;
     this.#hitSeq += 1;
@@ -1600,7 +1630,7 @@ export class PerformanceRecorder {
       // 'up' — a wrap-length note.
       let opens = this.#openHits.get(String(sample));
       if (!opens) this.#openHits.set(String(sample), (opens = []));
-      opens.push({ voiceId, onAbs: Math.floor(pos + 0.35), onPos: pos, on: event });
+      opens.push({ voiceId, onAbs: Math.floor(pos / s + 0.35) * s, onPos: pos, on: event });
     } else {
       this.#put({ ...event, step: (step + 1) % this.#loopSteps, type: 'up' });
     }
@@ -1628,8 +1658,11 @@ export class PerformanceRecorder {
       // A tap shorter than the anticipation gap still needs a real 'up'.
       // The span is the REAL held time measured from the raw press position,
       // hung off the quantized start so 'up' can never precede 'on'.
-      let span = Math.max(0.02, pos - (hit.onPos ?? hit.onAbs));
-      span = Math.min(span, this.#loopSteps - 0.02);
+      const held = pos - (hit.onPos ?? hit.onAbs);
+      // The 'up' hangs off the QUANTIZED attack (onAbs), not the raw press —
+      // a snapped attack can sit ahead of the playhead yet 'up' still lands
+      // strictly after 'on', so the real held span is written verbatim.
+      const span = Math.min(Math.max(0.02, held), this.#loopSteps - 0.02);
       const absUp = hit.onAbs + span;
       const upStep = ((Math.floor(absUp) % this.#loopSteps) + this.#loopSteps) % this.#loopSteps;
       const frac = absUp - Math.floor(absUp);
@@ -1656,8 +1689,11 @@ export class PerformanceRecorder {
     // step — floor(pos + 0.35) for 'down' AND 'move' so a quick tap-drag
     // can't write a false back-slide off the 'down'. The release keeps
     // round(): pos is monotonic inside a gesture, so 'up' never precedes
-    // the 'on' that opened the take.
-    let step = (event.type === 'up' ? Math.round(pos) : Math.floor(pos + 0.35)) % this.#loopSteps;
+    // the 'on' that opened the take. Onsets quantize onto the player's
+    // snap grid (1=1/16, 2=1/8, 4=1/4); the release stays unquantized.
+    const s = this.#snapSteps;
+    const attackAbs = event.type === 'up' ? null : Math.floor(pos / s + 0.35) * s;
+    let step = (event.type === 'up' ? Math.round(pos) : attackAbs) % this.#loopSteps;
     if (step < 0) step += this.#loopSteps;
 
     if (event.type === 'down') {
@@ -1685,6 +1721,16 @@ export class PerformanceRecorder {
     // The 'up' closes whichever kind of take is open — its own mode may
     // differ after a Notes/Chords flip while the finger is held.
     if (event.type === 'up') {
+      // Staccato guard: with a coarse snap the take's attack may sit up to
+      // ~1.4 steps ahead of the raw press. A release landing behind that
+      // quantized attack would write 'up' before 'on' — a full-loop drone.
+      // Pin those taps to a one-step note off the attack instead. Held
+      // spans (a real wrap-around sustain) keep the raw rounded step.
+      const takeAbs = this.#takeAttack.get(voiceId);
+      if (takeAbs !== undefined && pos <= takeAbs + 0.15) {
+        const attack = ((Math.floor(takeAbs) % this.#loopSteps) + this.#loopSteps) % this.#loopSteps;
+        step = (attack + 1) % this.#loopSteps;
+      }
       const closed = this.#chordTakes.has(voiceId)
         ? this.#closeChordTake(voiceId, step, pitched)
         : this.#closeSingleTake(voiceId, step, pitched);
@@ -1698,7 +1744,7 @@ export class PerformanceRecorder {
     const chord = this.#chordDegrees(event, heard);
     if (chord) {
       if (this.#line.has(voiceId)) this.#closeSingleTake(voiceId, step, pitched);
-      return this.#captureChord(event, step, voiceId, chord);
+      return this.#captureChord(event, step, voiceId, chord, attackAbs);
     }
     if (this.#chordTakes.has(voiceId)) this.#closeChordTake(voiceId, step, pitched);
 
@@ -1718,6 +1764,7 @@ export class PerformanceRecorder {
       return 'note';
     }
     if (!this.#attackStep.has(segment)) this.#attackStep.set(segment, step);
+    if (!this.#takeAttack.has(voiceId)) this.#takeAttack.set(voiceId, attackAbs);
     this.#line.set(voiceId, segment);
     this.#put(this.#noteEvent(segment, step, 'on', pitched));
     return 'note';
@@ -1808,6 +1855,7 @@ export class PerformanceRecorder {
     // write a note-off for a note that is not there.
     if (!last) {
       this.#line.delete(voiceId);
+      this.#takeAttack.delete(voiceId);
       return false;
     }
     // Fallback to the recorded on-step: a zero-length on/up pair would ring
@@ -1823,6 +1871,7 @@ export class PerformanceRecorder {
       this.#put(this.#noteEvent(next, upStep, 'on', pitched));
       this.#put(this.#noteEvent(next, (upStep + 1) % this.#loopSteps, 'up', pitched));
       this.#line.delete(voiceId);
+      this.#takeAttack.delete(voiceId);
       return 'note';
     }
     if (last && storedPitchKey(last) !== storedPitchKey(pitched)) {
@@ -1830,6 +1879,7 @@ export class PerformanceRecorder {
     }
     this.#put(this.#noteEvent(segment, upStep, 'up', pitched));
     this.#line.delete(voiceId);
+    this.#takeAttack.delete(voiceId);
     return 'note';
   }
 
@@ -1841,6 +1891,7 @@ export class PerformanceRecorder {
     const sounding = members.filter((member) => this.#byVoice.get(member)?.ons.length);
     if (!sounding.length) {
       this.#chordTakes.delete(voiceId);
+      this.#takeAttack.delete(voiceId);
       return false;
     }
     const memberStarts = sounding
@@ -1866,6 +1917,7 @@ export class PerformanceRecorder {
       });
     }
     this.#chordTakes.delete(voiceId);
+    this.#takeAttack.delete(voiceId);
     return 'chord';
   }
 
@@ -1877,7 +1929,7 @@ export class PerformanceRecorder {
     return degrees.length > 1 ? degrees : null;
   }
 
-  #captureChord(event, step, voiceId, degrees) {
+  #captureChord(event, step, voiceId, degrees, attackAbs = null) {
     if (event.type === 'up') return this.#closeChordTake(voiceId, step, event);
     const instrument = normalizeInstrument(event.instrument);
     const current = this.#chordTakes.get(voiceId) || [];
@@ -1913,6 +1965,7 @@ export class PerformanceRecorder {
     });
     this.#chordTakes.set(voiceId, members);
     this.#attackStep.set(voiceId, step);
+    if (attackAbs !== null) this.#takeAttack.set(voiceId, attackAbs);
     return 'chord';
   }
 
@@ -2319,6 +2372,7 @@ export class PerformanceRecorder {
     this.#notesCache = null;
     this.#sampleCounts.clear();
     this.#attackStep.clear();
+    this.#takeAttack.clear();
     this.#chordTakes.clear();
     this.#chordGen.clear();
     this.#line.clear();
@@ -2477,6 +2531,7 @@ export class PerformanceRecorder {
       this.#countSample(event, -1);
     }
     this.#attackStep.delete(voiceId);
+    this.#takeAttack.delete(voiceId);
     this.#syncTick();
     this.#synth.release(`loop:${this.#playerId}:${voiceId}`);
   }
@@ -2573,6 +2628,7 @@ export class PerformanceRecorder {
       this.#countSample(event, -1);
     }
     this.#attackStep.delete(voiceId);
+    this.#takeAttack.delete(voiceId);
     this.#syncTick();
     this.#synth.release(`loop:${this.#playerId}:${voiceId}`);
     this.#sampler?.release(`loop:${this.#playerId}:${voiceId}`);
@@ -2724,6 +2780,22 @@ export class PerformanceRecorder {
    * of the id), lone voices stand alone: a groove never tears mid-voice.
    */
   snapEighths({ scope = 'last', instrument } = {}) {
+    return this.snapToGrid(2, { scope, instrument });
+  }
+
+  /**
+   * Soft-quantize the scope's attacks onto an n-step grid (2 = 1/8,
+   * 4 = 1/4): every cluster whose attack sits off the grid slides forward
+   * to the next grid step — the note keeps its exact length and wrap
+   * shape. Forward-only, so clusters landing on the same step keep their
+   * order. Chord members share `group`, slide segments share the take base
+   * (`base~n{step}` — the 'n' is part of the id), lone voices stand alone:
+   * a groove never tears mid-voice. n=1 (1/16) is already the event grid —
+   * nothing to snap.
+   */
+  snapToGrid(snapSteps, { scope = 'last', instrument } = {}) {
+    const n = Math.round(Number(snapSteps));
+    if (n !== 2 && n !== 4) return 0;
     const voices = this.#scopeVoices(scope, instrument);
     if (!voices.size) return 0;
     const clusters = new Map();
@@ -2743,10 +2815,12 @@ export class PerformanceRecorder {
       const base = this.#byVoice.get(key);
       const anchor = base?.ons[0]?.step
         ?? Math.min(...members.flatMap((id) => (this.#byVoice.get(id)?.ons ?? []).map((event) => event.step)));
-      if (!Number.isFinite(anchor) || anchor % 2 === 0) continue;
+      if (!Number.isFinite(anchor)) continue;
+      const delta = (n - (anchor % n)) % n;
+      if (!delta) continue;
       const memberSet = new Set(members);
       for (const event of this.#events) {
-        if (memberSet.has(event.voiceId)) shifts.set(event, 1);
+        if (memberSet.has(event.voiceId)) shifts.set(event, delta);
       }
     }
     return this.#applyStepShifts(shifts);
@@ -2828,6 +2902,7 @@ export class PerformanceRecorder {
     this.#sampleCounts.clear();
     this.#takes.clear();
     this.#attackStep.clear();
+    this.#takeAttack.clear();
     this.#chordTakes.clear();
     this.#chordGen.clear();
     this.#line.clear();

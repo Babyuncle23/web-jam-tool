@@ -29,12 +29,8 @@ export async function createControllerView({ code, name } = {}) {
     status: document.getElementById('controller-status'),
     key: document.getElementById('controller-key'),
     label: document.getElementById('controller-harmony-label'),
-    nudgePrev: document.getElementById('controller-nudge-prev'),
-    nudgeScope: document.getElementById('controller-nudge-scope'),
-    nudgeNext: document.getElementById('controller-nudge-next'),
-    snapEighths: document.getElementById('controller-snap-eighths'),
+    snapApply: document.getElementById('controller-snap-apply'),
     zones: document.getElementById('controller-y-zones'),
-    hint: document.getElementById('pad-hint'),
     screen: document.getElementById('controller-screen'),
     splash: document.getElementById('controller-splash'),
     splashDetail: document.getElementById('controller-splash-detail'),
@@ -142,11 +138,9 @@ export async function createControllerView({ code, name } = {}) {
     canUndo: false,
     canUndoAll: false,
     canRedo: false,
-    /** ‹ Last ▾ › capsule pick — 'last' | 'layer'; the effective scope
-        falls back to whichever side actually has notes. */
-    nudgeScope: 'last',
-    /** takeSeq the capsule last saw — a bigger number re-arms 'last'. */
-    lastTakeSeq: 0,
+    /** Personal record snap: 1 = 1/16, 2 = 1/8, 4 = 1/4 — private, sent to
+     *  the host as {snapSteps} and applied only to this player's recorder. */
+    snapSteps: 1,
     peerId: null,
     drumWrite: 'single',
     drums: { steps: DRUM_STEPS, preset: 'break', repeat: 1, grid: null, pitch: 0 },
@@ -249,44 +243,10 @@ export async function createControllerView({ code, name } = {}) {
     renderer.setMode(fxMode ? 'fx' : chords ? 'chords' : 'single');
     if (!chords) paintZone(null);
     syncPadMarks();
-    el.hint.textContent = samplerMode
-      ? state.samplerEdit
-        ? 'Tap a pad to edit it — the panel sliders set pitch, stretch, volume. ✕ wipes a sample’s hits. Rec is off.'
-        : 'Tap pads to play. SOLO mutes everything else while held.'
-      : fxMode
-        ? state.masterFx.mode === 'grit'
-          ? 'X is clean → grit. Y sweeps the resonant wah, up bright down dark.'
-          : state.masterFx.mode === 'dub'
-            ? '— filters only. 1/4 → 1/16 sends a dub delay. Up cuts lows, down cuts highs.'
-            : '— filters only. 1/4 → 1/32 holds stutter. Up cuts lows, down cuts highs.'
-        : bass
-          ? 'One scale step. Hold and slide.'
-          : chords
-            ? 'X is the chord. Y is triad, sus, 7th, 9th.'
-            : 'X is one note in the host key.';
-    syncHintSeen();
     syncScaleGrid();
     syncPadPaused();
     syncStrip();
     syncCueChrome();
-  }
-
-  /** The onboarding hint fades on the first real touch of each mode —
-   *  notes/chords share one key; SMP play, SMP Edit and FX track apart. */
-  const hintSeen = new Set();
-
-  function hintKey() {
-    if (state.padMode === 'sampler') return state.samplerEdit ? 'samplerEdit' : 'sampler';
-    return state.padMode === 'fx' ? 'fx' : 'notes';
-  }
-
-  function syncHintSeen() {
-    el.pad.classList.toggle('is-hint-seen', hintSeen.has(hintKey()));
-  }
-
-  function markHintSeen() {
-    hintSeen.add(hintKey());
-    syncHintSeen();
   }
 
   /** Bottom rail of note names: follows key, scale, octave and mode. */
@@ -1044,17 +1004,16 @@ export async function createControllerView({ code, name } = {}) {
     socket.sendControlThrottled({ drumPitch: state.drums.pitch });
   });
 
-  function renderGuestSliders() {
+  /** Slider rows for one instrument — shared by the More sheet (full) and
+   *  the card's inline .inst-ctl (compact: short labels, CSS squeezes). */
+  function buildGuestRows(target, { compact = false } = {}) {
     const rows = [];
-    const target = state.fxFor;
-    const spec0 = INSTRUMENTS.find((item) => item.id === target);
-    if (el.fxTitle) el.fxTitle.textContent = spec0 ? `${spec0.label} · sound` : 'Effect detail';
     const level = clampFx(state.levels[target] ?? 1);
     const volumeRow = document.createElement('label');
     volumeRow.className = 'fx-slider';
     volumeRow.style.setProperty('--chip', INSTRUMENT_COLORS[target] || '#e2b43a');
     const volumeName = document.createElement('span');
-    volumeName.textContent = `Volume · ${Math.round(level * 100)}%`;
+    volumeName.textContent = `${compact ? 'Vol' : 'Volume'} · ${Math.round(level * 100)}%`;
     const volume = document.createElement('input');
     volume.type = 'range';
     volume.min = '0';
@@ -1063,7 +1022,7 @@ export async function createControllerView({ code, name } = {}) {
     volume.value = String(Math.round(level * 100));
     volume.addEventListener('input', () => {
       const value = Number(volume.value) / 100;
-      volumeName.textContent = `Volume · ${volume.value}%`;
+      volumeName.textContent = `${compact ? 'Vol' : 'Volume'} · ${volume.value}%`;
       state.levels[target] = value;
       socket.sendControlThrottled({ level: { instrument: target, value } });
     });
@@ -1074,7 +1033,7 @@ export async function createControllerView({ code, name } = {}) {
     octaveRow.className = 'fx-slider fx-slider--octave';
     octaveRow.style.setProperty('--chip', INSTRUMENT_COLORS[target] || '#e2b43a');
     const octaveName = document.createElement('span');
-    octaveName.textContent = `Octave · ${octaveValue}`;
+    octaveName.textContent = `${compact ? 'Oct' : 'Octave'} · ${octaveValue}`;
     const octave = document.createElement('input');
     octave.type = 'range';
     octave.min = '1';
@@ -1084,7 +1043,7 @@ export async function createControllerView({ code, name } = {}) {
     octave.setAttribute('aria-label', 'Octave');
     octave.addEventListener('input', () => {
       const value = Number(octave.value);
-      octaveName.textContent = `Octave · ${value}`;
+      octaveName.textContent = `${compact ? 'Oct' : 'Octave'} · ${value}`;
       state.octaves[target] = value;
       socket.sendControlThrottled({ octave: { instrument: target, value } });
       syncScaleGrid();
@@ -1097,7 +1056,7 @@ export async function createControllerView({ code, name } = {}) {
       row.className = 'fx-slider';
       row.style.setProperty('--chip', FX_COLORS[spec.id] || '#e2b43a');
       const name = document.createElement('span');
-      const specName = FX_FULL_LABELS[spec.id] ?? spec.label;
+      const specName = (compact ? spec.label : FX_FULL_LABELS[spec.id]) ?? spec.label;
       name.textContent = `${specName} · ${Math.round(amount * 100)}%`;
       const input = document.createElement('input');
       input.type = 'range';
@@ -1116,7 +1075,26 @@ export async function createControllerView({ code, name } = {}) {
       row.append(name, input);
       rows.push(row);
     }
-    el.fxSliders.replaceChildren(...rows);
+    return rows;
+  }
+
+  function renderGuestSliders() {
+    const target = state.fxFor;
+    const spec0 = INSTRUMENTS.find((item) => item.id === target);
+    if (el.fxTitle) el.fxTitle.textContent = spec0 ? `${spec0.label} · sound` : 'Effect detail';
+    el.fxSliders.replaceChildren(...buildGuestRows(target));
+  }
+
+  /** The active card's inline controls. Hidden under the landscape rail
+   *  (More + sheet take over there) — a mid-drag range keeps its armed
+   *  quiet-touch pointer instead of being replaced underneath the finger. */
+  function renderInstCtl() {
+    const box = el.instCards?.querySelector(`.inst-ctl[data-ctl="${state.instrument}"]`);
+    if (!box) return;
+    for (const input of box.querySelectorAll('input[type="range"]')) {
+      if (input.__rangePointer != null || input.__rangeTouch != null) return;
+    }
+    box.replaceChildren(...buildGuestRows(state.instrument, { compact: true }));
   }
 
   socket.on('disconnect', () => setStatus('connection lost', 'error'));
@@ -1439,7 +1417,6 @@ export async function createControllerView({ code, name } = {}) {
   }
 
   function fxPadDown(point) {
-    markHintSeen();
     fxFingers.set(point.id, { x: point.x, y: point.y });
     el.pad.classList.add('is-active');
     renderer.update(point.id, point);
@@ -1530,9 +1507,6 @@ export async function createControllerView({ code, name } = {}) {
    */
   const samplerUi = createSampleGrid(el.sampler, {
     editMode: () => state.samplerEdit,
-    // First real sampler interaction fades that mode's hint — the key
-    // resolves play vs edit from state.samplerEdit at that instant.
-    onInteract: () => markHintSeen(),
     params: (id) => state.sampleParams[id],
     onHit: (id) => {
       if (state.audioReady && !state.cue.on) socket.sendControl({ sampleHit: id });
@@ -1611,6 +1585,7 @@ export async function createControllerView({ code, name } = {}) {
       applyPadTuning(state.padMode);
       el.screen.classList.toggle('is-lite', payload.lite);
       if (!el.fxSheet.hidden) renderGuestSliders();
+      renderInstCtl();
       // The master sheet swaps its 3 sliders for the volume-only one.
       if (!el.masterSheet.hidden) renderGuestMaster();
     }
@@ -1648,6 +1623,7 @@ export async function createControllerView({ code, name } = {}) {
       // Merge strictly the keys the patch carried: a partial patch must not
       // read as wiping the instruments it omitted.
       let changed = false;
+      let ownChanged = false;
       for (const inst in payload.effects) {
         const patch = payload.effects[inst];
         if (!patch || typeof patch !== 'object') continue;
@@ -1657,16 +1633,20 @@ export async function createControllerView({ code, name } = {}) {
           if (target[id] !== patch[id]) {
             target[id] = patch[id];
             changed = true;
+            if (inst === state.instrument) ownChanged = true;
           }
         }
       }
       if (changed && !el.fxSheet.hidden) renderGuestSliders();
+      if (ownChanged) renderInstCtl();
     }
     if (payload?.levels && typeof payload.levels === 'object') {
       state.levels = { ...state.levels, ...payload.levels };
+      renderInstCtl();
     }
     if (payload?.octaves && typeof payload.octaves === 'object') {
       state.octaves = { ...state.octaves, ...payload.octaves };
+      renderInstCtl();
     }
     if (Number.isFinite(Number(payload?.bpm))) {
       const next = Math.min(200, Math.max(40, Number(payload.bpm)));
@@ -1745,10 +1725,6 @@ export async function createControllerView({ code, name } = {}) {
       }
       if (Number.isFinite(version) && applied) hostLoopVersion = version;
       const mine = loopPlayers.get(state.peerId);
-      // A committed take bumps takeSeq — the ‹ Last ▾ › capsule re-arms to
-      // 'last' no matter what scope it was left on.
-      if (Number(mine?.takeSeq ?? 0) > state.lastTakeSeq) state.nudgeScope = 'last';
-      state.lastTakeSeq = Number(mine?.takeSeq ?? 0);
       state.canUndo = Boolean(mine?.canUndo);
       state.canUndoAll = Boolean(pack.canUndoAll);
       state.canRedo = Boolean(mine?.canRedo);
@@ -1783,7 +1759,7 @@ export async function createControllerView({ code, name } = {}) {
         const added = pack.addedFor?.[state.peerId];
         if (added?.length) selectRollNotes(el.noteTape, added);
       }
-      // Marks and hasLastTake both feed the strip and the nudge row.
+      // Marks and hasLastTake both feed the strip and the snap row.
       syncStrip();
     }
     updateKey();
@@ -1844,7 +1820,6 @@ export async function createControllerView({ code, name } = {}) {
         return;
       }
       if (!state.audioReady) return;
-      markHintSeen();
       fingerInstruments.set(point.id, state.instrument);
       if (state.cue.on) cueStart(point);
       else socket.sendTouch(touchPayload(point));
@@ -2104,10 +2079,11 @@ export async function createControllerView({ code, name } = {}) {
   }
 
   /* The whole card is a pick target — taps in the padding between the chip
-     and More used to land on nothing. */
+     and More used to land on nothing. The inline controls and their sliders
+     keep their own gestures though. */
   el.instruments.addEventListener('click', (event) => {
     const card = event.target.closest('.inst-card');
-    if (!card || event.target.closest('.chip, [data-mix], [data-fx-open], [data-more], .btn')) return;
+    if (!card || event.target.closest('.chip, [data-mix], [data-fx-open], [data-more], .btn, .inst-ctl, .fx-slider, input')) return;
     pickGuestInstrument(card.dataset.card);
   });
 
@@ -2126,6 +2102,7 @@ export async function createControllerView({ code, name } = {}) {
     state.fxFor = state.instrument;
     socket.sendControl({ instrument: state.instrument });
     if (!el.fxSheet.hidden) renderGuestSliders();
+    renderInstCtl();
     syncChrome();
     paintRollInstrument();
   }
@@ -2375,7 +2352,6 @@ export async function createControllerView({ code, name } = {}) {
     onResize: (ids, duration, tag) => guestClusterResize(ids, duration, tag),
     onRemove: (ids) => guestClusterRemove(ids),
   });
-  let nudgePop = null;
 
   /** Roll/Grit/Dub rail — mirrors the host's FX mode, and a tap re-requests
    * it back over the control channel (host rebroadcasts for everyone). */
@@ -2517,87 +2493,56 @@ export async function createControllerView({ code, name } = {}) {
             .filter((mark) => mark.owner === state.peerId && storedInstrument(mark.instrument) === instrument)
             .map(guardMark);
     strip.setData({ notes, steps: Math.max(1, state.noteSteps || 16), mode, instrument });
-    syncNudgeRow();
+    syncSnapRow();
   }
 
-  /**
-   * The bulk-timing row's effective scope from what the host reported: the
-   * pick only sticks while its side has notes — a live last take wins
-   * 'last', else the current instrument layer, else the row idles.
-   */
-  function nudgeScopeState() {
-    const mine = loopPlayers.get(state.peerId);
-    const last = Boolean(mine?.hasLastTake);
-    const instrument = normalizeInstrument(state.instrument);
-    const layer = state.marks.some(
+  /** The Snap row's state: the button idles at 1/16 (every step is already
+   *  on that grid) and arms once a coarser grid has layer notes to move. */
+  function guestSnapLayer(instrument) {
+    return state.marks.some(
       (mark) => mark.owner === state.peerId && storedInstrument(mark.instrument) === instrument,
     );
-    if (state.nudgeScope === 'layer' && layer) return { scope: 'layer', instrument, last, layer };
-    if (last) return { scope: 'last', instrument, last, layer };
-    if (layer) return { scope: 'layer', instrument, last, layer };
-    return null;
   }
 
-  function syncNudgeRow() {
-    const st = state.audioReady ? nudgeScopeState() : null;
-    el.nudgePrev.disabled = !st;
-    el.nudgeNext.disabled = !st;
-    el.snapEighths.disabled = !st;
-    el.nudgeScope.disabled = !st;
-    if (!st) {
-      nudgePop?.close();
-      el.nudgeScope.textContent = 'Last';
-      return;
-    }
-    el.nudgeScope.textContent = st.scope === 'last' ? 'Last' : 'Layer';
-    el.nudgeScope.setAttribute(
+  function syncSnapRow() {
+    const instrument = normalizeInstrument(state.instrument);
+    const armed = state.audioReady && state.snapSteps > 1 && guestSnapLayer(instrument);
+    setControlEnabled(el.snapApply, armed);
+    el.snapApply.textContent = `Snap 1/${16 / state.snapSteps}`;
+    el.snapApply.setAttribute(
       'aria-label',
-      st.scope === 'last' ? 'Nudge scope — last take' : `Nudge scope — whole ${clearTargetLabel(st.instrument)} layer`,
+      `Snap the ${clearTargetLabel(instrument)} layer to 1/${16 / state.snapSteps}`,
     );
+    syncSnapChips();
   }
 
-  function sendNudge(delta) {
-    const st = nudgeScopeState();
-    if (!st || !state.audioReady) return;
-    socket.sendControl({ nudge: { scope: st.scope, instrument: st.instrument, delta } });
+  /** The stage-bar chips and the tempo sheet's "My Snap" chips are one
+   *  pick — every [data-snap] in the screen mirrors state.snapSteps. */
+  function syncSnapChips() {
+    el.screen.querySelectorAll('[data-snap]').forEach((chip) => {
+      chip.classList.toggle('is-on', Number(chip.dataset.snap) === state.snapSteps);
+    });
   }
 
-  function openNudgeMenu() {
-    const st = nudgeScopeState();
-    if (!st) return;
-    const instLabel = clearTargetLabel(st.instrument);
-    const pick = (scope) => () => {
-      state.nudgeScope = scope;
-      syncNudgeRow();
-    };
-    const rows = [
-      {
-        id: 'last',
-        label: 'Last take',
-        badge: st.scope === 'last' ? '✓' : '',
-        disabled: !st.last,
-        action: pick('last'),
-      },
-      {
-        id: 'layer',
-        label: `Whole ${instLabel} layer`,
-        badge: st.scope === 'layer' ? '✓' : '',
-        disabled: !st.layer,
-        action: pick('layer'),
-      },
-    ];
-    nudgePop = openClearPopover(el.nudgeScope, { mount: el.notesSheet, rows });
+  function setSnapSteps(steps) {
+    const n = Math.round(Number(steps));
+    state.snapSteps = n === 2 || n === 4 ? n : 1;
+    // Private preference — the host sets it on this peer's recorder only.
+    socket.sendControl({ snapSteps: state.snapSteps });
+    syncSnapRow();
   }
 
-  el.nudgePrev.addEventListener('click', () => sendNudge(-1));
-  el.nudgeNext.addEventListener('click', () => sendNudge(+1));
-  el.nudgeScope.addEventListener('click', () => {
-    if (nudgePop?.isOpen) nudgePop.close();
-    else openNudgeMenu();
+  el.snapApply.addEventListener('click', () => {
+    const instrument = normalizeInstrument(state.instrument);
+    if (!state.audioReady || state.snapSteps < 2 || !guestSnapLayer(instrument)) return;
+    socket.sendControl({ snap: { scope: 'layer', instrument, steps: state.snapSteps } });
   });
-  el.snapEighths.addEventListener('click', () => {
-    const st = nudgeScopeState();
-    if (st) socket.sendControl({ snapEighths: { scope: st.scope, instrument: st.instrument } });
+
+  // Snap chips live in two places — the Edit-notes stage bar and the tempo
+  // sheet — one delegated handler keeps both in sync.
+  el.screen.addEventListener('click', (event) => {
+    const chip = event.target.closest('[data-snap]');
+    if (chip && el.screen.contains(chip)) setSnapSteps(chip.dataset.snap);
   });
 
   el.loopUndo.addEventListener('click', () => socket.sendControl({ history: 'undo' }));
@@ -2734,6 +2679,9 @@ export async function createControllerView({ code, name } = {}) {
     } else {
       for (const { node, parent, next } of chromeHomes) parent.insertBefore(node, next);
     }
+    // The CSS flips .inst-ctl ↔ More on the same media query — re-render so
+    // a half-finished slider drag can't leave stale rows behind the flip.
+    renderInstCtl();
   }
 
   placeLandscapeChrome();
@@ -2778,7 +2726,6 @@ export async function createControllerView({ code, name } = {}) {
       landscapeMq.removeEventListener('change', placeLandscapeChrome);
       document.removeEventListener('keydown', onTempoEscape);
       clearPop?.close();
-      nudgePop?.close();
       pad.destroy();
       drumGrid.destroy();
       samplerUi.destroy();

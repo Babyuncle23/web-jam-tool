@@ -146,10 +146,6 @@ export function createRhythmStrip(stageEl, options = {}) {
   carrierEl.className = 'rhythm-strip__carrier';
   carrierEl.setAttribute('aria-hidden', 'true');
   track.appendChild(carrierEl);
-  const hint = document.createElement('div');
-  hint.className = 'rhythm-strip__hint';
-  hint.setAttribute('aria-hidden', 'true');
-  hint.textContent = 'Press Rec & play';
   /* Expanded-only second row: absolute overlay across the pad's top — the
    * strip's own box never grows, so scrollH and .pad-mode never shift. */
   const row2 = document.createElement('div');
@@ -169,7 +165,7 @@ export function createRhythmStrip(stageEl, options = {}) {
   expand.hidden = true;
   expand.setAttribute('aria-label', 'Expand the loop into two rows');
   expand.textContent = '⌄';
-  strip.append(ruler1.el, track, hint, row2, expand);
+  strip.append(ruler1.el, track, row2, expand);
   pad.before(strip);
 
   const overlay = document.createElement('div');
@@ -311,6 +307,15 @@ export function createRhythmStrip(stageEl, options = {}) {
       part.textContent = '';
       part.style.top = `${ROW_TOP}px`;
       part.style.height = `${ROW_H}px`;
+      const grip = (el, piecePx, isLast) => {
+        // Desktop ew-resize grip on the tail edge — only where the painted
+        // piece is wide enough not to swallow a plain drag.
+        if (!isLast || !c.resizable || c.readonly || piecePx < 14) return;
+        const handle = document.createElement('i');
+        handle.className = 'cluster__grip';
+        handle.setAttribute('aria-hidden', 'true');
+        el.appendChild(handle);
+      };
       if (pieces) {
         // Expanded: paint only this row's run, in row-local coordinates.
         const piece = pieces.find((p) => p.row === part._row);
@@ -318,16 +323,19 @@ export function createRhythmStrip(stageEl, options = {}) {
         part.hidden = false;
         const seg = document.createElement('i');
         seg.className = `cluster__seg cluster__seg--${piece.part}`;
-        seg.style.left = `${piece.start * px}px`;
-        seg.style.width = `${Math.max(6, piece.len * px - 1)}px`;
+        seg.style.left = `${piece.start * px + 1}px`;
+        seg.style.width = `${Math.max(6, piece.len * px - 2)}px`;
+        grip(seg, piece.len * px, piece === pieces[pieces.length - 1]);
         part.appendChild(seg);
         part.style.setProperty('--hx', `${piece.start * px}px`);
       } else {
-        for (const seg of wrapSegments({ step }, duration, view.steps)) {
+        const segs = wrapSegments({ step }, duration, view.steps);
+        for (const [i, seg] of segs.entries()) {
           const piece = document.createElement('i');
           piece.className = `cluster__seg cluster__seg--${seg.part}`;
-          piece.style.left = `${seg.start * px}px`;
-          piece.style.width = `${Math.max(6, seg.len * px - 1)}px`;
+          piece.style.left = `${seg.start * px + 1}px`;
+          piece.style.width = `${Math.max(6, seg.len * px - 2)}px`;
+          grip(piece, seg.len * px, i === segs.length - 1);
           part.appendChild(piece);
         }
         part.style.setProperty('--hx', `${step * px}px`);
@@ -418,7 +426,6 @@ export function createRhythmStrip(stageEl, options = {}) {
       paintCluster(c);
     }
     clusters = next;
-    hint.hidden = clusters.length > 0 || view.mode === 'fx';
     expand.hidden = view.steps !== 64 || gate.readonly;
     if (selectedRef) {
       const found = clusters.find((c) => c.ids.some((id) => selectedRef.ids.includes(id)));
@@ -452,7 +459,10 @@ export function createRhythmStrip(stageEl, options = {}) {
     const px = stepPx();
     const w = capsule.offsetWidth || 230;
     const cx = (c.step % span()) * px + (Math.min(c.duration, 4) * px) / 2;
-    capsule.style.left = `${Math.min(Math.max(0, cx - w / 2), Math.max(0, track.clientWidth - w)) + track.offsetLeft}px`;
+    // Overlay coordinates: the capsule positions inside .strip-overlay, so
+    // the strip's own offset inside the stage counts too (the guest's
+    // .pad-wrap pads it 12px).
+    capsule.style.left = `${Math.min(Math.max(0, cx - w / 2), Math.max(0, track.clientWidth - w)) + track.offsetLeft + strip.offsetLeft}px`;
     capsule.classList.toggle('strip-capsule--row2', expanded && c.step >= span());
   }
 
@@ -460,8 +470,10 @@ export function createRhythmStrip(stageEl, options = {}) {
     badge.hidden = false;
     badge.textContent = text;
     const w = badge.offsetWidth || 80;
-    const max = overlay.clientWidth - w;
-    badge.style.left = `${Math.min(Math.max(0, x - w / 2), Math.max(0, max))}px`;
+    // x arrives track-relative — rebase it onto the overlay (stage) space.
+    const off = track.offsetLeft + strip.offsetLeft;
+    const max = Math.max(0, overlay.clientWidth - w - off);
+    badge.style.left = `${Math.min(Math.max(0, x - w / 2), max) + off}px`;
     badge.style.top = expanded ? `${strip.offsetHeight + 4}px` : '2px';
   }
 
@@ -486,32 +498,33 @@ export function createRhythmStrip(stageEl, options = {}) {
   /* ---------- gesture state machine ---------- */
 
   /** Nearest-cluster hit test within ±22px; shorter clusters win ties.
-   * Read-only (peer) clusters paint but never grab the pointer. */
+   * Walks the same painted pieces the track draws (wrap heads AND tails,
+   * expanded row runs), so a wrapped note's tail is as grabbable as its
+   * head. Returns {c, grab} — grab is the pointer's offset in step units
+   * into the cluster's own timeline. Read-only (peer) clusters paint but
+   * never grab the pointer. */
   function hitTest(x, row = 0) {
     const px = stepPx();
     let best = null;
     let bestD = HIT_PX;
     for (const c of clusters) {
       if (c.readonly) continue;
-      const pieces = rowPieces(c.step, c.duration, view.steps, expanded);
-      if (pieces) {
-        for (const piece of pieces) {
-          if (piece.row !== row) continue;
-          const start = piece.start * px;
-          const end = start + piece.len * px;
-          const d = x < start ? start - x : x > end ? x - end : 0;
-          if (d < bestD || (d === bestD && best && c.duration < best.duration)) {
-            best = c;
-            bestD = d;
-          }
-        }
-      } else {
-        if (row !== 0) continue;
-        const start = c.step * px;
-        const end = start + c.duration * px;
+      const pieces = expanded
+        ? (rowPieces(c.step, c.duration, view.steps, true) ?? [])
+        : wrapSegments({ step: c.step }, c.duration, view.steps);
+      for (const piece of pieces) {
+        const prow = expanded ? piece.row ?? 0 : 0;
+        if (prow !== row) continue;
+        const start = piece.start * px;
+        const end = start + piece.len * px;
         const d = x < start ? start - x : x > end ? x - end : 0;
-        if (d < bestD || (d === bestD && best && c.duration < best.duration)) {
-          best = c;
+        if (d < bestD || (d === bestD && best && c.duration < best.c.duration)) {
+          // The piece's row-local start maps back to a cluster offset, so a
+          // grab on a wrapped tail piece anchors the drag mid-cluster, not
+          // at the seam.
+          const pieceStart = expanded ? prow * span() + piece.start : piece.start;
+          const off = (((pieceStart - c.step) % view.steps) + view.steps) % view.steps;
+          best = { c, grab: off + x / px - piece.start };
           bestD = d;
         }
       }
@@ -519,20 +532,22 @@ export function createRhythmStrip(stageEl, options = {}) {
     return best;
   }
 
-  const shownStep = (d) => (d.baseStep + d.applied + view.steps * 4) % view.steps;
+  const shownStep = (d) => (((d.baseStep + d.applied) % view.steps) + view.steps) % view.steps;
   const shownDur = (d) => Math.max(1, Math.min(view.steps - 1, d.baseDur + d.resizeApplied));
 
   /** Pointer→step, 1:1 anchored at the grab point (no damping floor), with a
-   * soft 8px edge-magnet so boundary steps stay reachable. */
+   * soft 8px edge-magnet so boundary steps stay reachable. The magnet only
+   * bites INSIDE the track — a pointer dragged past an edge keeps counting
+   * raw steps, so the seam wraps in both directions and shownStep's mod
+   * lands the cluster where the finger points. */
   function stepFromPoint(d, event) {
     const rect = track.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const px = stepPx();
     const row = rowOfY(event.clientY);
-    let local = x;
-    if (local <= EDGE_PX) return row * span();
-    if (local >= rect.width - EDGE_PX) return row * span() + span() - 1;
-    return Math.max(0, Math.min(view.steps - 1, Math.round(x / px - d.grab) + row * span()));
+    if (x >= 0 && x <= EDGE_PX) return row * span();
+    if (x <= rect.width && x >= rect.width - EDGE_PX) return row * span() + span() - 1;
+    return Math.round(x / px - d.grab) + row * span();
   }
 
   strip.addEventListener('pointerdown', (event) => {
@@ -541,7 +556,14 @@ export function createRhythmStrip(stageEl, options = {}) {
     if (event.button != null && event.button !== 0) return;
     const rect = track.getBoundingClientRect();
     const row = rowOfY(event.clientY);
-    const cluster = hitTest(event.clientX - rect.left, row);
+    const hit = hitTest(event.clientX - rect.left, row);
+    const cluster = hit?.c ?? null;
+    // Desktop resize: pressing a painted grip goes straight to the resize
+    // phase, skipping the tap/hold grammar entirely.
+    const gripResize =
+      event.pointerType === 'mouse' &&
+      Boolean(event.target.closest?.('.cluster__grip')) &&
+      Boolean(cluster?.resizable);
     try { strip.setPointerCapture(event.pointerId); } catch { /* synthetic pointers */ }
     drag = {
       id: `d${event.pointerId}t${Math.round(event.timeStamp)}`,
@@ -550,17 +572,23 @@ export function createRhythmStrip(stageEl, options = {}) {
       y0: event.clientY,
       t0: event.timeStamp,
       cluster,
-      phase: 'pending', // pending → move | hold | resize | swipe-delete
+      phase: gripResize ? 'resize' : 'pending', // pending → move | hold | resize | swipe-delete
       applied: 0,
       resizeApplied: 0,
       baseStep: cluster?.step ?? 0,
       baseDur: cluster?.duration ?? 1,
       /* Grab point inside the cluster, in step units — keeps the block glued
-       * 1:1 to the finger instead of re-anchoring to its start edge. */
-      grab: cluster ? Math.max(0, Math.min(cluster.duration, (event.clientX - rect.left) / stepPx() - (cluster.step % span()))) : 0,
+       * 1:1 to the finger instead of re-anchoring to its start edge. Comes
+       * from the hit-tested piece, so a wrapped tail anchors mid-cluster. */
+      grab: hit?.grab ?? 0,
       holdTimer: null,
     };
-    if (cluster) {
+    if (gripResize) {
+      eachEl(cluster, (el) => el.classList.add('is-dragging'));
+      strip.classList.add('is-dragging');
+      select(cluster);
+      showBadge(`Len: ${drag.baseDur}`, event.clientX - rect.left);
+    } else if (cluster) {
       drag.holdTimer = setTimeout(() => {
         if (drag?.phase !== 'pending') return;
         drag.phase = 'hold';
@@ -594,7 +622,13 @@ export function createRhythmStrip(stageEl, options = {}) {
       }
     }
     if (d.phase === 'move') {
-      const want = stepFromPoint(d, event) - d.baseStep;
+      /* Shortest signed delta mod the loop: a grab on a wrapped tail sits a
+       * whole loop away from the head, so the raw want can start at ±steps;
+       * folding into (−steps/2, +steps/2] keeps the drag 1:1 and the badge
+       * delta honest. */
+      const half = view.steps / 2;
+      const raw = stepFromPoint(d, event) - d.baseStep;
+      const want = (((raw % view.steps) + view.steps + half) % view.steps) - half;
       const delta = want - d.applied;
       if (delta) {
         d.applied = want;

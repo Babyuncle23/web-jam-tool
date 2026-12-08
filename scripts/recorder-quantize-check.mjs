@@ -359,6 +359,73 @@ const noteAt = (recorder, step) => recorder.notes().find((note) => note.step ===
   assert.ok(Math.abs(up.frac - 0.25) < 1e-9, 'frac survived the shift');
 }
 
+// ---------- snapToGrid: 1/8 and 1/4 grids, 1/16 is a no-op ----------
+{
+  const rec = fresh();
+  tap(rec, 'a', 2.66); // on@3
+  lift(rec, 'a', 5.4);
+  tap(rec, 'b', 8.66); // on@9
+  lift(rec, 'b', 10.4);
+  assert.equal(rec.snapToGrid(4, { scope: 'layer', instrument: 'pad' }), 2, 'both anchors off the 1/4 grid');
+  assert.ok(eventsOf(rec, 'a#1', 'on').some((e) => e.step === 4), '3 → 4 forward');
+  assert.ok(eventsOf(rec, 'b#1', 'on').some((e) => e.step === 12), '9 → 12 forward');
+  assert.equal(rec.snapToGrid(4, { scope: 'layer', instrument: 'pad' }), 0, 'already on-grid — no move');
+  assert.equal(rec.snapToGrid(1, { scope: 'layer', instrument: 'pad' }), 0, '1/16 is always on-grid');
+  assert.equal(rec.snapToGrid(3, { scope: 'layer', instrument: 'pad' }), 0, 'non-grid size rejected');
+
+  // Quarter snap on a 16-step loop: anchors can only land 0/4/8/12.
+  const q = fresh();
+  tap(q, 'a', 13.66); // on@14
+  lift(q, 'a', 15.2);
+  q.setLoopSteps(16);
+  q.snapToGrid(4, { scope: 'layer', instrument: 'pad' });
+  assert.ok(eventsOf(q, 'a#1', 'on').some((e) => e.step === 0), '14 wraps forward to 0');
+}
+
+// ---------- setSnapSteps: live onset quantize, releases untouched ----------
+{
+  const rec = fresh();
+  assert.equal(rec.getSnapSteps(), 1, 'default grid is 1/16');
+  rec.setSnapSteps(2);
+  assert.equal(rec.getSnapSteps(), 2);
+  tap(rec, 'a', 4.66); // 4.66/2 + .35 = 2.68 → floor 2 → on@4 (coarse window)
+  lift(rec, 'a', 5.2); // releases stay 1/16-precise: round(5.2) = 5
+  assert.ok(eventsOf(rec, 'a#1', 'on').some((e) => e.step === 4), '1/8 snap: 4.66 lands on 4');
+  assert.equal(noteAt(rec, 4)?.endStep, 5, 'up is NOT snapped — 1/16 release');
+  tap(rec, 'b', 5.7); // 5.7/2 + .35 = 3.2 → floor 3 → on@6 (anticipation inside the coarse step)
+  lift(rec, 'b', 6.4);
+  assert.ok(eventsOf(rec, 'b#1', 'on').some((e) => e.step === 6), 'late press anticipates the next 1/8');
+
+  rec.setSnapSteps(4);
+  tap(rec, 'c', 4.66); // 4.66/4 + .35 = 1.5 → floor 1 → on@4
+  lift(rec, 'c', 5.4);
+  assert.ok(eventsOf(rec, 'c#1', 'on').some((e) => e.step === 4), '1/4 snap: 4.66 lands on 4');
+  tap(rec, 'd', 6.9); // 6.9/4 + .35 = 2.07 → floor 2 → on@8 — early press rides forward
+  lift(rec, 'd', 8.4);
+  assert.ok(eventsOf(rec, 'd#1', 'on').some((e) => e.step === 8), '1/4 anticipation pulls to 8');
+
+  rec.setSnapSteps(99); // invalid → back to 1/16
+  assert.equal(rec.getSnapSteps(), 1, 'invalid grid resets to 1/16');
+
+  // Staccato guard: with a coarse grid the attack can sit ~2 steps ahead of
+  // the press — a release before it must pin 'up' after 'on', not wrap.
+  const stac = fresh();
+  stac.setSnapSteps(4);
+  tap(stac, 'a', 3.0); // 3/4 + .35 = 1.1 → floor 1 → on@4 — attack 1 step ahead
+  lift(stac, 'a', 3.3); // release BEFORE the quantized attack position
+  const on = eventsOf(stac, 'a#1', 'on')[0];
+  const up = eventsOf(stac, 'a#1', 'up')[0];
+  assert.equal(on.step, 4, 'coarse anticipation landed on 4');
+  assert.equal(up.step, 5, 'pre-attack release pinned to a 1-step note — no drone wrap');
+
+  // A real hold past the attack keeps the raw rounded release step.
+  const held = fresh();
+  held.setSnapSteps(4);
+  tap(held, 'a', 3.0); // on@4
+  lift(held, 'a', 9.4); // long hold → round(9.4) = 9
+  assert.equal(eventsOf(held, 'a#1', 'up')[0].step, 9, 'held span keeps raw release');
+}
+
 // ---------- #dropped stash stays verbatim ----------
 {
   const rec = fresh();

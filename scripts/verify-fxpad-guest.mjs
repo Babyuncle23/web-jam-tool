@@ -133,7 +133,10 @@ await guest.click('#controller-master-close');
 await new Promise((r) => setTimeout(r, 300));
 await guest.click('#controller-pad-mode [data-padmode="fx"]');
 await new Promise((r) => setTimeout(r, 300));
-// The sheet clicks scrolled the page — the pad box from above is stale.
+// The sheet clicks scrolled the page — put the pad back on screen first,
+// then take a fresh box (the taller tools page can leave it above the fold).
+await guest.evaluate(() => window.scrollTo(0, 0));
+await new Promise((r) => setTimeout(r, 150));
 const gbox2 = await (await guest.$('#pad')).boundingBox();
 const gpx2 = (fx, fy) => [gbox2.x + gbox2.width * fx, gbox2.y + gbox2.height * (1 - fy)];
 await guest.mouse.move(...gpx2(0.55, 0.3));
