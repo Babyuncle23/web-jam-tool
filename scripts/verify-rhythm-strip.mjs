@@ -122,6 +122,21 @@ const OCCLUSION = `(padSel) => {
   const hr = handle.getBoundingClientRect();
   const hcy = hr.top + hr.height / 2;
   const hhit = document.elementFromPoint(hr.left + hr.width / 2, hcy);
+  /* Non-seam segs (--main / no part class) must keep rounded corners in both
+     rows; only --head/--tail/--body square their cut edges. */
+  const radii = [...strip.querySelectorAll('.rhythm-strip__track .cluster__seg')]
+    .filter((s) => !/seg--(head|tail|body)/.test(s.className))
+    .map((s) => parseFloat(getComputedStyle(s).borderTopLeftRadius));
+  const hparts = (getComputedStyle(handle).backgroundColor.match(/rgba?\(([^)]+)\)/)?.[1] || '')
+    .split(/[\s,/]+/).filter(Boolean);
+  /* Seam-cut pieces keep flat corners ONLY on their cut edges. */
+  const seamSegs = [...strip.querySelectorAll('.cluster__seg--head,.cluster__seg--tail,.cluster__seg--body')];
+  const seamFlat = seamSegs.every((s) => {
+    const cs = getComputedStyle(s);
+    if (s.classList.contains('cluster__seg--head')) return cs.borderTopRightRadius === '0px' && cs.borderBottomRightRadius === '0px';
+    if (s.classList.contains('cluster__seg--tail')) return cs.borderTopLeftRadius === '0px' && cs.borderBottomLeftRadius === '0px';
+    return cs.borderTopLeftRadius === '0px' && cs.borderTopRightRadius === '0px';
+  });
   return {
     on: strip.classList.contains('is-expanded'),
     row2Shown: !r2.hidden && r2r.height > 8,
@@ -133,6 +148,11 @@ const OCCLUSION = `(padSel) => {
     barLabels: [...r2.querySelectorAll('.strip-bar > span')].map((s) => s.textContent).join(','),
     edgeDelta: Math.round(hcy - r2r.bottom),
     handleHit: hhit === handle || handle.contains(hhit),
+    handleOpaque: parseFloat(hparts[3] ?? '1') >= 1,
+    segMinRadius: radii.length ? Math.min(...radii) : null,
+    segCount: radii.length,
+    seamCount: seamSegs.length,
+    seamFlat,
     scrollH: document.scrollingElement.scrollHeight,
   };
 }`;
@@ -503,6 +523,9 @@ try {
   check('host 390x844 row2 unclipped by ancestors', occl390.clippedBy === null, true);
   check('host 390x844 row2 labels bars 3,4', occl390.barLabels, '3,4');
   check('host 390x844 ⌃ centered on row2 edge + hittable', Math.abs(occl390.edgeDelta) <= 11 && occl390.handleHit, true);
+  check('host 390x844 ⌃ opaque above row2', occl390.handleOpaque, true);
+  check('host 390x844 non-seam segs rounded ≥4px', occl390.segMinRadius === null || occl390.segMinRadius >= 4, true);
+  check('host 390x844 seam pieces keep flat cut edges', occl390.seamCount === 0 || occl390.seamFlat, true);
   check('host 390x844 expand adds 0px scrollH', occl390.scrollH, 1501);
 
   /* A row-2 cluster taps open the capsule docked BELOW row 2, and a real
@@ -510,6 +533,9 @@ try {
      surviving take voice (the earlier swipe-delete ate the other one). */
   const r2Voice = await host.evaluate(`window.__wrapId`);
   await host.evaluate(`window.__jam.loopFor('host').moveNote(${JSON.stringify(r2Voice)}, { step: 40 })`);
+  /* moveNote writes the recorder without repainting the strip — force a
+     session round-trip so row 2 actually shows the moved cluster. */
+  await host.evaluate(`__jam.hydrateSession(__jam.sessionSnapshot())`);
   await sleep(300);
   const r2seg = await host.evaluate(`(() => {
     const t2 = document.querySelectorAll('.rhythm-strip__track')[1];
@@ -519,6 +545,21 @@ try {
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
   })()`);
   check('row 2 carries a cluster seg', Boolean(r2seg), true);
+  /* The step-40 note is a single-piece 'main' seg in row 2 — rounded on all
+     corners, no attack separator, full opacity (not a seam cut). */
+  const r2segKind = await host.evaluate(`(() => {
+    const t2 = document.querySelectorAll('.rhythm-strip__track')[1];
+    const seg = t2.querySelector('.cluster__seg');
+    const cs = getComputedStyle(seg);
+    return { cls: seg.className, r: parseFloat(cs.borderTopLeftRadius), op: parseFloat(cs.opacity) };
+  })()`);
+  const r2dbg = await host.evaluate(`(() => ({
+    wrapId: window.__wrapId,
+    notes: __jam.loopFor('host').notes().map((n) => ({ id: n.voiceId, step: n.step, end: n.endStep })),
+    t2: [...document.querySelectorAll('.rhythm-strip__track')[1].querySelectorAll('.rhythm-strip__cluster')].map((c) => c.dataset.step),
+  }))()`);
+  console.log('row2 seg kind:', JSON.stringify(r2segKind), JSON.stringify(r2dbg));
+  check('row2 main seg rounded ≥4px', r2segKind.cls.includes('--main') && r2segKind.r >= 4 && r2segKind.op === 1, true);
   await host.mouse.click(r2seg.x, r2seg.y);
   await sleep(250);
   const cap2 = await host.evaluate(`(() => {
@@ -567,6 +608,8 @@ try {
   check('host 1366 row2 hit-tests inside strip (not pad)', occlD.hitInStrip && occlD.notPad, true);
   check('host 1366 row2 unclipped by ancestors', occlD.clippedBy === null, true);
   check('host 1366 ⌃ on row2 edge + hittable', Math.abs(occlD.edgeDelta) <= 11 && occlD.handleHit, true);
+  check('host 1366 ⌃ opaque above row2', occlD.handleOpaque, true);
+  check('host 1366 non-seam segs rounded ≥4px', occlD.segMinRadius === null || occlD.segMinRadius >= 4, true);
   check('host 1366 expand adds 0px scrollH', occlD.scrollH, 800);
   await host.setViewport({ width: 390, height: 844 });
   await sleep(250);
@@ -612,6 +655,8 @@ try {
   check('host 844x390 row2 hit-tests inside strip (not pad)', occlHL.hitInStrip && occlHL.notPad, true);
   check('host 844x390 row2 unclipped by ancestors', occlHL.clippedBy === null, true);
   check('host 844x390 ⌃ on row2 edge + hittable', Math.abs(occlHL.edgeDelta) <= 11 && occlHL.handleHit, true);
+  check('host 844x390 ⌃ opaque above row2', occlHL.handleOpaque, true);
+  check('host 844x390 non-seam segs rounded ≥4px', occlHL.segMinRadius === null || occlHL.segMinRadius >= 4, true);
   await hostL.close();
 
   /* ---------- GUEST: own-strip gestures reach the host ---------- */
@@ -635,6 +680,8 @@ try {
   check('guest 390x844 row2 hit-tests inside strip (not pad)', occlG.hitInStrip && occlG.notPad, true);
   check('guest 390x844 row2 unclipped by ancestors', occlG.clippedBy === null, true);
   check('guest 390x844 ⌃ on row2 edge + hittable', Math.abs(occlG.edgeDelta) <= 11 && occlG.handleHit, true);
+  check('guest 390x844 ⌃ opaque above row2', occlG.handleOpaque, true);
+  check('guest 390x844 non-seam segs rounded ≥4px', occlG.segMinRadius === null || occlG.segMinRadius >= 4, true);
   await guest.evaluate(tapExpand);
   await sleep(250);
 
@@ -676,6 +723,8 @@ try {
   check('guest 844x390 row2 hit-tests inside strip (not pad)', occlGL.hitInStrip && occlGL.notPad, true);
   check('guest 844x390 row2 unclipped by ancestors', occlGL.clippedBy === null, true);
   check('guest 844x390 ⌃ on row2 edge + hittable', Math.abs(occlGL.edgeDelta) <= 11 && occlGL.handleHit, true);
+  check('guest 844x390 ⌃ opaque above row2', occlGL.handleOpaque, true);
+  check('guest 844x390 non-seam segs rounded ≥4px', occlGL.segMinRadius === null || occlGL.segMinRadius >= 4, true);
   await guestL.close();
 
   /* Shared length propagates to guests — restore 2 bars so guest checks

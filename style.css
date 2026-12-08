@@ -3013,7 +3013,7 @@ input[type='range'] {
   position: absolute;
   top: 0;
   bottom: 0;
-  border-radius: 4px;
+  border-radius: 5px;
   background: var(--cluster-color, var(--sun));
   border: 1px solid rgb(var(--ink-rgb) / 0.55);
   box-sizing: border-box;
@@ -3024,6 +3024,12 @@ input[type='range'] {
   border-bottom-right-radius: 0;
   /* 2px background edge marks the attack boundary between neighbors. */
   border-left: 2px solid var(--bg-panel);
+}
+
+/* Middle piece of a 3+ row-split/wrap note — a continuation on both edges. */
+.cluster__seg--body {
+  border-radius: 0;
+  opacity: 0.85;
 }
 
 /* Parked layers the host can't edit (live peer loops): visible but dimmed. */
@@ -3048,7 +3054,7 @@ input[type='range'] {
   right: 0;
   bottom: 0;
   width: 8px;
-  border-radius: 0 3px 3px 0;
+  border-radius: 0 4px 4px 0;
   border-right: 2px solid rgb(var(--ink-rgb) / 0.6);
   cursor: ew-resize;
   pointer-events: auto;
@@ -3185,18 +3191,20 @@ input[type='range'] {
 }
 
 /* 4-bar expander: ⌄/⌃ handle straddles the strip's bottom edge — center
-   sits on the border line, so it never covers the notes band above. */
+   sits on the border line, so it never covers the notes band above. The
+   background must be opaque: the half that overlaps the dark edge border
+   has to carry the ink glyph with real contrast. */
 .strip-expand {
   position: absolute;
   left: 50%;
   bottom: -10px;
   transform: translateX(-50%);
-  z-index: 6;
+  z-index: 7; /* strictly above .strip-row2 (5); under .strip-overlay sheets */
   width: 64px;
   height: 20px;
-  border: none;
-  border-radius: 10px 10px 0 0;
-  background: rgb(var(--ink-rgb) / 0.18);
+  border: 2px solid var(--ink);
+  border-radius: 9px;
+  background: var(--bg-panel);
   color: var(--ink);
   font-size: 12px;
   font-weight: 800;

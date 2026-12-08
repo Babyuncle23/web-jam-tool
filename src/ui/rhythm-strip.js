@@ -106,7 +106,9 @@ function rowPieces(step, duration, steps, expanded) {
   }
   if (len) pieces.push({ row, start, len });
   pieces.forEach((piece, i) => {
-    piece.part = pieces.length === 1 ? 'head' : i === 0 ? 'head' : i === pieces.length - 1 ? 'tail' : 'body';
+    /* 'main' keeps wrapSegments' vocabulary: an ordinary single-piece note
+       is NOT a seam cut — only real head/body/tail pieces square corners. */
+    piece.part = pieces.length === 1 ? 'main' : i === 0 ? 'head' : i === pieces.length - 1 ? 'tail' : 'body';
   });
   return pieces;
 }
