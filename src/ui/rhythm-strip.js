@@ -252,15 +252,32 @@ export function createRhythmStrip(stageEl, options = {}) {
   function setExpanded(next) {
     const want = Boolean(next) && view.steps === 64;
     if (want === expanded) return;
+    // Re-anchor the playhead mid-flight instead of parking it until the
+    // next tick — on guests a collapse could hold the carrier dark for
+    // up to four steps. The keyframes change with .is-expanded but the
+    // anchor basis (global step over the full loop) stays identical, so
+    // carrying the implied position across keeps the sweep continuous.
+    const now = performance.now();
+    const stepMs = (carrier.seconds / Math.max(1, carrier.steps)) * 1000;
+    const implied = carrier.running ? carrier.anchorStep + (now - carrier.anchorAt) / stepMs : null;
     expanded = want;
     strip.classList.toggle('is-expanded', expanded);
     row2.hidden = !expanded;
     expand.textContent = expanded ? '⌃' : '⌄';
     expand.setAttribute('aria-label', expanded ? 'Collapse to one row' : 'Expand the loop into two rows');
     carrier.parked = -1;
-    carrier.running = false;
-    strip.classList.remove('is-running');
     render();
+    if (implied != null) {
+      const pos = ((implied % carrier.steps) + carrier.steps) % carrier.steps;
+      strip.style.setProperty('--loop-seconds', `${carrier.seconds}s`);
+      strip.style.setProperty('--loop-delay', `${(-pos * carrier.seconds) / carrier.steps}s`);
+      strip.classList.add('is-running');
+      carrier.anchorStep = pos;
+      carrier.anchorAt = now;
+    } else {
+      carrier.running = false;
+      strip.classList.remove('is-running');
+    }
   }
 
   /* Expand handle: tap toggles, a pull beyond 14px expands/collapses. */
@@ -304,6 +321,25 @@ export function createRhythmStrip(stageEl, options = {}) {
       return icon;
     };
     const pieces = rowPieces(step, duration, view.steps, expanded);
+    if (pieces) {
+      // A drag can push the note into a row this cluster had no element
+      // for at render time — create it lazily so the piece stays visible.
+      for (const row of new Set(pieces.map((p) => p.row))) {
+        if (c.els[row]) continue;
+        const el = document.createElement('div');
+        el.className = 'rhythm-strip__cluster';
+        el.dataset.step = String(c.step);
+        el.dataset.key = c.key;
+        el._row = row;
+        el.style.setProperty('--strip-z', String(10 + Math.max(0, 64 - c.duration)));
+        el.style.setProperty('--cluster-color', INSTRUMENT_COLORS[view.instrument] || 'var(--sun)');
+        if (!c.resizable) el.classList.add('is-fixed');
+        if (c.readonly) el.classList.add('is-readonly');
+        c.els[row] = el;
+        (row ? track2 : track).appendChild(el);
+        if (!c.el) c.el = el;
+      }
+    }
     for (const part of c.els) {
       if (!part) continue;
       part.textContent = '';
@@ -319,17 +355,21 @@ export function createRhythmStrip(stageEl, options = {}) {
         el.appendChild(handle);
       };
       if (pieces) {
-        // Expanded: paint only this row's run, in row-local coordinates.
-        const piece = pieces.find((p) => p.row === part._row);
-        if (!piece) { part.hidden = true; continue; }
+        // Expanded: paint every run that lands in this row — a wrap can
+        // produce two pieces in the same row, and a mid-drag shift may
+        // introduce a row that existed only as the other half before.
+        const mine = pieces.filter((p) => p.row === part._row);
+        if (!mine.length) { part.hidden = true; continue; }
         part.hidden = false;
-        const seg = document.createElement('i');
-        seg.className = `cluster__seg cluster__seg--${piece.part}`;
-        seg.style.left = `${piece.start * px + 1}px`;
-        seg.style.width = `${Math.max(6, piece.len * px - 2)}px`;
-        grip(seg, piece.len * px, piece === pieces[pieces.length - 1]);
-        part.appendChild(seg);
-        part.style.setProperty('--hx', `${piece.start * px}px`);
+        for (const piece of mine) {
+          const seg = document.createElement('i');
+          seg.className = `cluster__seg cluster__seg--${piece.part}`;
+          seg.style.left = `${piece.start * px + 1}px`;
+          seg.style.width = `${Math.max(6, piece.len * px - 2)}px`;
+          grip(seg, piece.len * px, piece === pieces[pieces.length - 1]);
+          part.appendChild(seg);
+        }
+        part.style.setProperty('--hx', `${mine[0].start * px}px`);
       } else {
         const segs = wrapSegments({ step }, duration, view.steps);
         for (const [i, seg] of segs.entries()) {
@@ -729,20 +769,25 @@ export function createRhythmStrip(stageEl, options = {}) {
    * the loop's second half. Full/Soft-Lite flash the attacked cluster +
    * active bar; Hard-Lite writes nothing per step.
    */
-  function tick({ step, running, beatSeconds, steps }) {
+  function tick({ step, running, beatSeconds, steps, frac = 0 }) {
     const n = Math.max(1, steps || view.steps);
     const loopS = Math.max(0.25, (n * beatSeconds) / 4);
     if (running) {
       const stepMs = (loopS / n) * 1000;
       const now = performance.now();
+      // `frac` = how far into `step` the audio clock already is at this
+      // instant — negative when the draw callback fires early. Anchoring
+      // at `step + frac` instead of the callback moment removes the lead/
+      // lag the carrier used to inherit from callback delivery jitter.
+      const at = step + frac;
       const implied = carrier.anchorStep + (now - carrier.anchorAt) / stepMs;
-      const drift = Math.abs(implied - step) * stepMs;
+      const drift = Math.abs(implied - at) * stepMs;
       if (!carrier.running || carrier.seconds !== loopS || carrier.steps !== n || drift > DRIFT_MS) {
-        carrier = { running: true, seconds: loopS, steps: n, anchorStep: step, anchorAt: now, parked: -1 };
+        carrier = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now, parked: -1 };
         carrierEl.style.transform = '';
         carrierEl2.style.transform = '';
         strip.style.setProperty('--loop-seconds', `${loopS}s`);
-        strip.style.setProperty('--loop-delay', `${(-step * loopS) / n}s`);
+        strip.style.setProperty('--loop-delay', `${(-at * loopS) / n}s`);
         strip.classList.add('is-running');
       }
       if (!opts.hardLite()) {

@@ -71,6 +71,9 @@ export class TouchPad {
     window.addEventListener('orientationchange', this.#bound.invalidate, { passive: true });
     // capture — the pad can sit inside a nested scroller, scroll doesn't bubble.
     window.addEventListener('scroll', this.#bound.invalidate, { passive: true, capture: true });
+    // Pinch-zoom / visual-viewport pans shift clientX without a window resize.
+    window.visualViewport?.addEventListener('resize', this.#bound.invalidate, { passive: true });
+    window.visualViewport?.addEventListener('scroll', this.#bound.invalidate, { passive: true });
   }
 
   get activePointers() {
@@ -146,10 +149,12 @@ export class TouchPad {
     } catch {
       // ignore
     }
-    // One honest read per gesture start, and only when the cache is cold —
-    // an unconditional getBoundingClientRect here forces a layout flush on
-    // every finger-down (zero forced reflow while gestures are in flight).
-    this.#rect ??= this.#element.getBoundingClientRect();
+    // One fresh read per gesture start: the element can shift without
+    // resizing (a sibling bar inserting above it) and no scroll/resize
+    // event fires for that, so a cached rect would silently skew the
+    // hit zones. The move path keeps using this rect, so forced reflows
+    // stay limited to pointerdown.
+    this.#rect = this.#element.getBoundingClientRect();
     const point = { ...this.toNormalised(event), direction: 'down' };
     this.#pointers.set(event.pointerId, point);
     this.#lastSent.set(event.pointerId, performance.now());

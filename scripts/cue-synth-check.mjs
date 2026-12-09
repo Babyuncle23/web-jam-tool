@@ -1,13 +1,12 @@
 /**
  * Pure-Node check for the guest Cue micro-synth: lazy context, 12-voice pool,
  * live/loop steal order, the five profiles' envelopes (no cancelAndHoldAtTime
- * anywhere — Firefox lacks it), scheduled loop notes, click/silence/dispose,
- * and the Hear-loop clock's no-skip/no-dup step watermark.
+ * anywhere — Firefox lacks it), scheduled notes, click/silence/dispose.
  *
  * Usage: node scripts/cue-synth-check.mjs
  */
 import assert from 'node:assert/strict';
-import { createCueClock, createCueSynth, noteSpanSteps } from '../src/audio/cue-synth.js';
+import { createCueSynth } from '../src/audio/cue-synth.js';
 
 /* ---------- mock Web Audio ---------- */
 
@@ -232,51 +231,5 @@ assert.equal(ctx8.state, 'closed', 'dispose closes the context');
 assert.equal(ctx8.listeners.size, 0, 'dispose removes the statechange listener');
 assert.equal(s8.created, false);
 s8.dispose(); // idempotent
-
-/* ---------- createCueClock: anchor / due / sync ---------- */
-
-const clock = createCueClock();
-clock.anchor(10, 0, 0.15);
-assert.equal(clock.nextStep, 1);
-// due(): only steps inside the horizon, monotonic.
-let due = clock.due(10.2, 10.2);
-assert.deepEqual(due.map((d) => d.step), [1], 'step 1 at 10.15 is the only one due');
-assert.deepEqual(due[0].when, 10.15);
-due = clock.due(10.16, 10.46);
-assert.deepEqual(due.map((d) => d.step), [2, 3], 'steps 2 and 3 fall in the window');
-assert.equal(clock.nextStep, 4, 'watermark advanced');
-// sync(): small error → slew within ±3%.
-const before2 = clock.stepDur;
-assert.equal(clock.sync(10.30 + 0.04, 2, 0.15), 'slew');
-assert.ok(Math.abs(clock.stepDur - before2) <= 0.15 * 0.03 + 1e-9);
-// sync(): big error → re-anchor, nextStep jumps forward past the report.
-clock.anchor(20, 0, 0.15);
-clock.due(20.0, 20.5); // fires steps 1..3
-assert.equal(clock.nextStep, 4);
-assert.equal(clock.sync(20.6, 6, 0.15), 'reanchor');
-assert.equal(clock.nextStep, 7, 're-anchor skips missed steps');
-// But it never rewinds under the watermark.
-const ns = clock.nextStep;
-clock.due(20.6, 20.65);
-clock.sync(20.7, 9, 0.15); // reported 9; nextStep already past it → stays
-assert.ok(clock.nextStep >= 7);
-// No double-fire: every due() batch starts at the watermark.
-const seen = new Set();
-for (let t = 20.0; t < 22.0; t += 0.05) {
-  for (const d of clock.due(t, t + 0.15)) {
-    assert.ok(!seen.has(d.step), `step ${d.step} fired twice`);
-    seen.add(d.step);
-  }
-}
-assert.ok(seen.size > 4, 'steps actually flowed');
-
-/* ---------- noteSpanSteps ---------- */
-
-assert.equal(noteSpanSteps({ step: 4, endStep: 8 }, 32), 4);
-assert.equal(noteSpanSteps({ step: 30, endStep: 2 }, 32), 4, 'wrap across the seam');
-assert.equal(noteSpanSteps({ step: 3, endStep: 3.5 }, 32), 0.5, 'fractional end');
-assert.equal(noteSpanSteps({ step: 3 }, 32), 1, 'missing endStep → one step');
-assert.equal(noteSpanSteps({ step: 5, endStep: 5 }, 32), 32, 'endStep===step wraps the whole loop (unreleased hold)');
-assert.ok(noteSpanSteps({ step: 5, endStep: 5.1 }, 32) >= 0.25, 'sub-step gates floor at a quarter-step');
 
 console.log('PASS cue-synth-check');

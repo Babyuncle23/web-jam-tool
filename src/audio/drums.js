@@ -593,7 +593,7 @@ export class DrumMachine {
    */
   #schedulePaint(step, time) {
     if (!this.#onStep) return;
-    this.#output.context.draw.schedule(() => this.#onStep?.(step), time);
+    this.#output.context.draw.schedule(() => this.#onStep?.(step, time), time);
   }
 
   #cancelPaints() {

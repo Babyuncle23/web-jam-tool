@@ -4925,11 +4925,6 @@ input[type='range'] {
   white-space: nowrap;
 }
 
-.cue-bar__toggle.is-on {
-  background: var(--cue, #12b5cb);
-  color: #05303a;
-}
-
 .cue-bar .btn--primary {
   min-height: 40px;
   padding: 0 14px;

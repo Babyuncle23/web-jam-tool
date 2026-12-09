@@ -9,9 +9,10 @@
  *
  * A small static voice pool keeps the guest phone cool: twelve permanent
  * Osc → Lowpass → Gain chains sit at gain 0, attacks only write envelopes.
- * Loop playback shares the pool — every voice carries `source: 'live'|'loop'`
- * and the steal order (free → oldest loop → oldest live) means Hear-loop
- * notes never cut the player's own held chords.
+ * Lane-preview clicks share the pool — every voice carries
+ * `source: 'live'|'loop'` and the steal order (free → oldest loop →
+ * oldest live) means a preview blip never cuts the player's own held
+ * chords.
  */
 
 const VOICE_COUNT = 12;
@@ -37,71 +38,6 @@ const PROFILES = {
 
 /** Step length of a queued sampler hit when no audio stands in for it. */
 const CLICK_TAIL_S = 0.12;
-
-/**
- * Steps a recorded note spans — handles the loop-seam wrap and fractional
- * `endStep` (gate-mode sample releases land off-grid). Missing data falls
- * back to one step; degenerate pairs get a floor of a quarter-step.
- */
-export function noteSpanSteps(note, loopSteps) {
-  const start = Math.round(Number(note?.step) || 0);
-  const end = Number(note?.endStep);
-  const raw = !Number.isFinite(end) ? 1 : end <= start ? end + loopSteps - start : end - start;
-  return Math.max(0.25, Number.isFinite(raw) ? raw : 1);
-}
-
-/**
- * The Hear-loop phase clock — pure math, unit-testable without a DOM.
- * anchor() sets the (audioTime, absoluteStep) origin; sync() gently
- * reconverges to each reported pulse step (hard re-anchor past ~0.12 s,
- * a ±3% stepDur slew below); due() hands out the steps whose play time
- * falls inside the lookahead horizon. `nextStep` only moves forward —
- * a re-anchor never re-fires a step that already sounded.
- */
-export function createCueClock() {
-  let ctx0 = 0;
-  let step0 = 0;
-  let stepDur = 0.15;
-  let nextStep = 0;
-  const time = (step) => ctx0 + (step - step0) * stepDur;
-  return {
-    get stepDur() {
-      return stepDur;
-    },
-    get nextStep() {
-      return nextStep;
-    },
-    stepTime: time,
-    anchor(ctxTime, step, dur) {
-      ctx0 = ctxTime;
-      step0 = step;
-      stepDur = dur;
-      nextStep = Math.floor(step) + 1;
-    },
-    /** Returns 'reanchor' | 'slew' — the applied correction, for tests. */
-    sync(ctxTime, step, baseDur) {
-      const err = ctxTime - time(step);
-      if (Math.abs(err) > 0.12) {
-        ctx0 = ctxTime;
-        step0 = step;
-        stepDur = baseDur;
-        const after = Math.floor(step) + 1;
-        if (nextStep < after) nextStep = after;
-        return 'reanchor';
-      }
-      stepDur = Math.min(baseDur * 1.03, Math.max(baseDur * 0.97, stepDur + err * 0.3));
-      return 'slew';
-    },
-    due(now, horizon, cap = 64) {
-      const out = [];
-      while (out.length < cap && time(nextStep) <= horizon) {
-        out.push({ step: nextStep, when: time(nextStep) });
-        nextStep += 1;
-      }
-      return out;
-    },
-  };
-}
 
 /**
  * @param {{ AudioContextClass?: object, nav?: object, doc?: object }} [opts]
@@ -235,7 +171,7 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
   /**
    * Steal order per spec: a free voice first, else the OLDEST loop voice,
    * and only when no loop voice exists the oldest live one — the player's
-   * fingers outrank Hear-loop playback in every fight for the pool.
+   * fingers outrank preview clicks in every fight for the pool.
    */
   function takeVoice(now) {
     for (const voice of voices) {
@@ -255,7 +191,7 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
 
   /**
    * Write an attack onto a voice — the same code serves live touches (when =
-   * now, no dur) and scheduled loop notes (future when + dur), so the pool
+   * now, no dur) and scheduled notes (future when + dur), so the pool
    * bookkeeping and envelopes are identical. No cancelAndHoldAtTime: Firefox
    * lacks it; cancel → setValueAtTime → ramps says the same thing.
    */
@@ -294,8 +230,8 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
   }
 
   /**
-   * A touch/lane attack. `when` + `dur` make it a scheduled loop note;
-   * `gainMul` is the Hear-loop attenuation (~0.45) so it sits under fingers.
+   * A touch/lane attack. `when` + `dur` make it a scheduled note;
+   * `gainMul` attenuates it under live fingers.
    * Returns the number of voices the attack consumed (0 while suspended).
    */
   function attack({ id, frequencies, instrument = 'pad', source = 'live', when, dur, gainMul = 1 }) {
@@ -337,7 +273,7 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
     return ended;
   }
 
-  /** Fast-release every still-sounding voice — `source` filters live/loop. */
+  /** Fast-release every still-sounding voice — `source` narrows it. */
   function silence({ source } = {}) {
     if (!ctx) return 0;
     const t = ctx.currentTime;
@@ -357,9 +293,8 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
   }
 
   /**
-   * A tiny tick standing in for a loop's sampler hits — the guest has no
-   * sample buffers, so recorded pad hits become short blips that still mark
-   * where the rhythm lands.
+   * A tiny tick for lane audition — the guest has no sample buffers, so
+   * tapping a sampler lane in Cue gets a short blip instead of silence.
    */
   function click(when, { accent = false } = {}) {
     if (!ctx || ctx.state !== 'running') return false;

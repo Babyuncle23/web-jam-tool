@@ -926,14 +926,25 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     setDrumRepeat(chip.dataset.repeatBars);
   });
 
-  function highlightStep(step) {
+  function highlightStep(step, atTime) {
     litStep = step;
     if (!el.drumsSheet.hidden) drumGrid.setLit(step);
     const running = Boolean(audio?.engine.transportRunning);
     const shown = running && step >= 0 ? step % Math.max(1, state.noteSteps) : parkedLoopStep();
     paintNotePlayhead(step);
-    strip?.tick({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps });
-    tickFxPlayhead({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps });
+    // The Draw callback delivers the step's audio-clock time — anchoring
+    // the carrier at `step + frac` instead of the callback instant removes
+    // the lead/lag that callback delivery jitter (~8ms early by design,
+    // arbitrarily late under main-thread load) used to imprint on the
+    // playhead.
+    const stepDur = beatSeconds() / 4;
+    let frac = 0;
+    if (running && Number.isFinite(atTime) && stepDur > 0) {
+      const ctxNow = audio?.engine?.tone?.getContext?.().rawContext?.currentTime;
+      if (Number.isFinite(ctxNow)) frac = Math.min(8, Math.max(-1, (ctxNow - atTime) / stepDur));
+    }
+    strip?.tick({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps, frac });
+    tickFxPlayhead({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps, frac });
     syncPadPulse(running, step);
     renderer.setLitStep(running && step >= 0 ? step % Math.max(1, state.noteSteps) : -1);
   }
@@ -2628,20 +2639,21 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
 
   /** The Lite playhead rides the same carrier math as the rhythm strip —
    * retuned only on start/stop, tempo, steps, or >45ms drift. */
-  function tickFxPlayhead({ step, running, beatSeconds, steps }) {
+  function tickFxPlayhead({ step, running, beatSeconds, steps, frac = 0 }) {
     if (fxPlayhead.hidden) return;
     const n = Math.max(1, steps || state.noteSteps);
     const loopS = Math.max(0.25, (n * beatSeconds) / 4);
     if (running) {
       const stepMs = (loopS / n) * 1000;
       const now = performance.now();
+      const at = step + frac;
       const implied = fxCarrierState.anchorStep + (now - fxCarrierState.anchorAt) / stepMs;
-      const drift = Math.abs(implied - step) * stepMs;
+      const drift = Math.abs(implied - at) * stepMs;
       if (!fxCarrierState.running || fxCarrierState.seconds !== loopS || fxCarrierState.steps !== n || drift > 45) {
-        fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: step, anchorAt: now };
+        fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now };
         fxCarrier.style.transform = '';
         fxPlayhead.style.setProperty('--loop-seconds', `${loopS}s`);
-        fxPlayhead.style.setProperty('--loop-delay', `${(-step * loopS) / n}s`);
+        fxPlayhead.style.setProperty('--loop-delay', `${(-at * loopS) / n}s`);
         fxPlayhead.classList.add('is-running');
       }
     } else if (fxCarrierState.running) {

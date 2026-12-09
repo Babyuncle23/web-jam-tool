@@ -7,7 +7,7 @@
 import { TouchPad, TouchPadRenderer } from '../ui/touch-pad.js';
 import { INSTRUMENT_COLORS, INSTRUMENT_IDS, INSTRUMENTS, LOOP_STEPS, NOTE_NAMES, SCALE_LABELS, SCALES, SAMPLER_INSTRUMENT, barCountLabel, defaultOctaves, extensionFromY, instrumentHomeMidi, midiInScale, midiToFrequency, normalizeInstrument, padNoteMarks, padScaleColumns, pitchChoice, resolveGesture, storedInstrument } from '../audio/synth.js';
 import { SAMPLE_BANK, clampSampleVolume, defaultSampleParams, sampleMode } from '../audio/sampler.js';
-import { createCueClock, createCueSynth, noteSpanSteps } from '../audio/cue-synth.js';
+import { createCueSynth } from '../audio/cue-synth.js';
 import { FX_COLORS, FX_FULL_LABELS, FX_PAD_DIVISIONS, FX_DUB_DIVISIONS, FX_MODES, clampFx, defaultFxState, defaultLevels, instrumentFxSpecs, masterCutoffHz, masterHipassHz, REPEAT_ORDER } from '../audio/effects.js';
 import { DEFAULT_MASTER_GAIN } from '../audio/engine.js';
 import { TRACKS, DRUM_PRESETS, STEPS as DRUM_STEPS, tileCells, repeatTargets, repeatSpanSteps } from '../audio/drums.js';
@@ -100,7 +100,6 @@ export async function createControllerView({ code, name } = {}) {
     tempoClose: document.getElementById('controller-tempo-close'),
     cueSeg: document.getElementById('cue-segment'),
     cueBar: document.getElementById('controller-cue-bar'),
-    cueLoop: document.getElementById('controller-cue-loop'),
     cueExit: document.getElementById('controller-cue-exit'),
     cueConfirm: document.getElementById('controller-cue-confirm'),
     cueStart: document.getElementById('controller-cue-start'),
@@ -147,7 +146,7 @@ export async function createControllerView({ code, name } = {}) {
     /** True while the host runs the Lite rig — its FX chips are the trimmed set. */
     lite: false,
     /** Private practice: pad + loop voice locally, nothing loud on the wire. */
-    cue: { on: false, hearLoop: false },
+    cue: { on: false },
   };
   state.drums.grid = Object.fromEntries(
     TRACKS.map(({ id }) => [id, Array.from({ length: state.drums.steps }, () => ({ on: false, division: 1 }))]),
@@ -1161,17 +1160,21 @@ export async function createControllerView({ code, name } = {}) {
     const on = Boolean(running);
     syncGuestPulse(on, step);
     /* The strip's carrier leaf retunes itself — this call only writes DOM on
-       start/stop, tempo change, steps change, or >45ms drift. */
+       start/stop, tempo change, steps change, or >45ms drift. The carrier
+       paces by the wire tempo (guestTickBpm), not guestDisplayBpm(): during
+       a local tempo drag the preview would otherwise sweep the playhead at
+       a rate the transport isn't running. */
+    const tickBeat = 60 / Math.min(200, Math.max(40, Number(guestTickBpm) || Number(state.bpm) || 96));
     strip?.tick({
       step: Math.max(0, step),
       running: on,
-      beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)),
+      beatSeconds: tickBeat,
       steps: Math.max(1, state.noteSteps || 16),
     });
     tickFxPlayhead({
       step: Math.max(0, step),
       running: on,
-      beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)),
+      beatSeconds: tickBeat,
       steps: Math.max(1, state.noteSteps || 16),
     });
     renderer.setLitStep(running ? step % Math.max(1, state.noteSteps) : -1);
@@ -1212,17 +1215,17 @@ export async function createControllerView({ code, name } = {}) {
 
   socket.on(EVENTS.pulse, ({ step, running, bpm, reliable }) => {
     if (!(step >= 0)) return;
-    lastPulse = { step, at: performance.now() };
-    hearSync();
     // pulse.bpm times the local extrapolation — snapshots still own state.bpm.
     // It also carries live preview tempos: the digits follow without a commit.
     guestTickBpm = Math.min(200, Math.max(40, Number.isFinite(Number(bpm)) ? Number(bpm) : Number(state.bpm) || 96));
     if (Number.isFinite(Number(bpm)) && !guestBpmDrag) paintGuestBpm();
-    // A live tick one step behind the local extrapolation is just jitter —
-    // repainting it would yank the playhead backward. Boundary ticks and
-    // real drift (>=2 steps) always snap to the wire value.
-    const stale = guestStep != null && step - guestStep === -1;
-    if (!stale || reliable) applyPulseStep(step, running);
+    // Pulses carry the ABSOLUTE transport step, which never wraps — so any
+    // non-reliable pulse behind the local extrapolation is a stale or
+    // reordered packet, not just the usual one-step jitter. Dropping it
+    // avoids yanking the carrier backward; reliable boundary ticks (start/
+    // stop/bpm, incl. a transport reset to 0) always snap to the wire value.
+    const stale = !reliable && guestStep != null && step < guestStep;
+    if (!stale) applyPulseStep(step, running);
     else if (typeof running === 'boolean') syncGuestTransport(running);
     scheduleGuestTick();
   });
@@ -1871,10 +1874,6 @@ export async function createControllerView({ code, name } = {}) {
   let cueToastTimer = 0;
   /** pointerId → { instrument, key } — pitch pinned at touch-down like live. */
   const cueFingers = new Map();
-  const hearClock = createCueClock();
-  let hearTimer = 0;
-  /** The last wire pulse + its wall-clock arrival — the hear-loop anchor. */
-  let lastPulse = { step: null, at: 0 };
 
   function cueToast(text) {
     if (!el.cueToast) return;
@@ -1940,7 +1939,6 @@ export async function createControllerView({ code, name } = {}) {
     state.cue.on = true;
     cueSynth = cueSynth ?? createCueSynth();
     cueSynth.ensureRunning();
-    if (state.cue.hearLoop) startHearLoop();
     syncCueChrome();
   }
 
@@ -1950,7 +1948,6 @@ export async function createControllerView({ code, name } = {}) {
     // the wire — then everything local silences and the flag flips.
     pad.releaseHeld();
     cueSynth?.silence();
-    stopHearLoop();
     state.cue.on = false;
     syncCueChrome();
   }
@@ -1962,81 +1959,6 @@ export async function createControllerView({ code, name } = {}) {
       return;
     }
     enterCue();
-  }
-
-  function hearStepDur() {
-    const bpm = guestTickBpm || state.bpm || 96;
-    return 15 / Math.min(200, Math.max(40, bpm));
-  }
-
-  function startHearLoop() {
-    stopHearLoop();
-    const ctx = cueSynth?.ctx;
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    if (lastPulse.step != null) {
-      // The pulse's wall-clock arrival, converted back onto the audio clock.
-      hearClock.anchor(now - Math.max(0, (performance.now() - lastPulse.at) / 1000), lastPulse.step, hearStepDur());
-    } else {
-      hearClock.anchor(now, Math.max(0, guestStep ?? 0), hearStepDur());
-    }
-    hearTimer = setInterval(hearTick, 50);
-    hearTick();
-  }
-
-  function stopHearLoop() {
-    clearInterval(hearTimer);
-    hearTimer = 0;
-    cueSynth?.silence({ source: 'loop' });
-  }
-
-  /** Every wire pulse re-locks the phase — soft slew under ~0.12 s. */
-  function hearSync() {
-    if (!state.cue.on || !state.cue.hearLoop || !cueSynth?.ctx || lastPulse.step == null) return;
-    const ctxAt = cueSynth.ctx.currentTime - Math.max(0, (performance.now() - lastPulse.at) / 1000);
-    hearClock.sync(ctxAt, lastPulse.step, hearStepDur());
-  }
-
-  function hearTick() {
-    if (!state.cue.on || !state.cue.hearLoop || !cueSynth?.ready) return;
-    const ctx = cueSynth.ctx;
-    const horizon = ctx.currentTime + 0.15;
-    const steps = Math.max(1, state.noteSteps);
-    for (const { step, when } of hearClock.due(ctx.currentTime, horizon)) {
-      fireHearStep(((Math.round(step) % steps) + steps) % steps, when);
-    }
-  }
-
-  function fireHearStep(local, when) {
-    const steps = Math.max(1, state.noteSteps);
-    for (const note of state.marks) {
-      if (Math.round(Number(note.step)) !== local) continue;
-      if (note.instrument === SAMPLER_INSTRUMENT || note.sample) {
-        cueSynth.click(when, { accent: local % 16 === 0 });
-        continue;
-      }
-      const inst = normalizeInstrument(note.instrument);
-      const g = resolveGesture({
-        x: note.x ?? 0.5,
-        y: note.y ?? 0.5,
-        mode: note.mode || 'single',
-        root: state.root,
-        scale: state.scale,
-        instrument: inst,
-        octave: state.octaves[inst] ?? defaultOctaves()[inst],
-        degree: note.degree,
-        midi: note.midi,
-      });
-      cueSynth.attack({
-        id: `loop:${note.voiceId}`,
-        frequencies: g.frequencies,
-        instrument: inst,
-        source: 'loop',
-        when,
-        dur: noteSpanSteps(note, steps) * hearClock.stepDur,
-        gainMul: 0.45,
-      });
-    }
   }
 
   function syncCueChrome() {
@@ -2056,10 +1978,6 @@ export async function createControllerView({ code, name } = {}) {
     el.master?.classList.toggle('is-blocked', on);
     padSamplerChip?.classList.toggle('is-blocked', on);
     padFxChip?.classList.toggle('is-blocked', on);
-    if (el.cueLoop) {
-      el.cueLoop.classList.toggle('is-on', state.cue.hearLoop);
-      el.cueLoop.setAttribute('aria-pressed', state.cue.hearLoop ? 'true' : 'false');
-    }
   }
 
   function onChipClick(event) {
@@ -2244,12 +2162,6 @@ export async function createControllerView({ code, name } = {}) {
     el.cueConfirm.hidden = true;
   });
   el.cueExit?.addEventListener('click', exitCue);
-  el.cueLoop?.addEventListener('click', () => {
-    state.cue.hearLoop = !state.cue.hearLoop;
-    if (state.cue.hearLoop && state.cue.on) startHearLoop();
-    else stopHearLoop();
-    syncCueChrome();
-  });
 
   function paintGuestClear() {
     el.loopClear.replaceChildren(chipIcon('erase'));
@@ -2717,7 +2629,6 @@ export async function createControllerView({ code, name } = {}) {
     get cue() {
       return {
         on: state.cue.on,
-        hearLoop: state.cue.hearLoop,
         ctxState: cueSynth?.state ?? 'none',
         attacks: cueSynth?.attackCount ?? 0,
       };
@@ -2732,7 +2643,6 @@ export async function createControllerView({ code, name } = {}) {
       renderer.destroy();
       clearTimeout(guestNotesTimer);
       clearTimeout(guestTickTimer);
-      clearInterval(hearTimer);
       clearTimeout(cueToastTimer);
       cueSynth?.dispose();
       el.screen.removeEventListener('click', onChipClick);

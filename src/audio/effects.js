@@ -164,9 +164,12 @@ function sendLevel(wet, kind) {
 }
 
 /** Warm-exciter drive curve for the bass bus: asymmetric tanh with a 0.26
- * bias (adds even harmonics without DC), normalized so slope at x=0 stays
- * unity and y(0)=0 — drive depth never shifts loudness or level. Cached at
- * 1/256 steps since the drive slider re-enters apply() on every tick. */
+ * bias (adds even harmonics), peak-normalized so the shaped output reaches
+ * full scale regardless of drive depth — the old slope-at-zero
+ * normalization capped the wet leg near 0.1 peak, ~30dB under the dry
+ * path, which is why Dist was inaudible. The wet/dry mix carries the
+ * loudness-compensation instead. Cached at 1/256 steps since the drive
+ * slider re-enters apply() on every tick. */
 const warmCurveCache = new Map();
 function makeWarmCurve(amount) {
   const key = Math.round(clampFx(amount) * 256);
@@ -175,11 +178,14 @@ function makeWarmCurve(amount) {
   const g = 1.6 * (1.5 + 4.5 * (key / 256));
   const bias = 0.26;
   const tanhBias = Math.tanh(bias);
-  const norm = g * (1 - tanhBias * tanhBias);
+  const peak = Math.max(
+    Math.abs(Math.tanh(g + bias) - tanhBias),
+    Math.abs(Math.tanh(-g + bias) - tanhBias),
+  );
   curve = new Float32Array(1024);
   for (let i = 0; i < curve.length; i += 1) {
     const x = (i / (curve.length - 1)) * 2 - 1;
-    curve[i] = Math.max(-1, Math.min(1, (Math.tanh(g * x + bias) - tanhBias) / norm));
+    curve[i] = Math.max(-1, Math.min(1, (Math.tanh(g * x + bias) - tanhBias) / peak));
   }
   if (warmCurveCache.size > 96) warmCurveCache.clear();
   warmCurveCache.set(key, curve);
@@ -325,17 +331,20 @@ export function createInstrumentBus(tone, lite) {
   bassHp.Q.value = 0.707;
   /** Parallel warm-exciter rig, full mode only: a waveshaper is nonlinear, so
    * its input stays at full level — driveIn is a binary starve gate, and the
-   * dry/wet legs carry the loudness-stable mix at the filter input. The wet
-   * leg's 110 Hz highpass keeps shaped harmonics from doubling the sub. */
+   * dry/wet legs carry the loudness-stable mix at the filter input. The 55 Hz
+   * highpass sits AFTER the shaper: it strips the asymmetric curve's DC and
+   * sub-fold harmonics while leaving the input's own fundamental intact to
+   * be distorted — the growl comes from an overdriven fundamental, not from
+   * harmonics of nothing. */
   const driveIn = liteFx ? null : keep(new tone.Gain(0));
+  const bassDrive = liteFx ? null : keep(new tone.WaveShaper(makeWarmCurve(0), 1024));
+  if (bassDrive) bassDrive.oversample = '2x';
   const driveHp = liteFx ? null : keepNative(rawContext.createBiquadFilter());
   if (driveHp) {
     driveHp.type = 'highpass';
-    driveHp.frequency.value = 110;
+    driveHp.frequency.value = 55;
     driveHp.Q.value = 0.707;
   }
-  const bassDrive = liteFx ? null : keep(new tone.WaveShaper(makeWarmCurve(0), 1024));
-  if (bassDrive) bassDrive.oversample = 'none';
   const driveWet = liteFx ? null : keep(new tone.Gain(0));
   const driveDry = liteFx ? null : keep(new tone.Gain(1));
   /** Single-biquad LP; .frequency.rampTo drives the Cut slider. */
@@ -345,9 +354,9 @@ export function createInstrumentBus(tone, lite) {
   if (driveDry) driveDry.connect(bassFilter);
   if (bassDrive) {
     bassHp.connect(driveIn.input);
-    driveIn.connect(driveHp);
-    driveHp.connect(bassDrive.input);
-    bassDrive.connect(driveWet);
+    driveIn.connect(bassDrive.input);
+    bassDrive.connect(driveHp);
+    driveHp.connect(driveWet.input);
     driveWet.connect(bassFilter);
   }
   const bassMakeUp = makeUp('bass');
@@ -415,8 +424,11 @@ export function createInstrumentBus(tone, lite) {
         const d = clampFx(amount);
         bassDrive.curve = makeWarmCurve(d);
         driveIn.gain.rampTo(d > 0.001 ? 1 : 0, 0.015);
-        driveDry.gain.rampTo(1 - 0.14 * d, 0.05);
-        driveWet.gain.rampTo((0.6 * d) / (1 + 1.35 * d), 0.05);
+        // Wet is now full-scale, so a real blend is needed: dry dips to
+        // 0.5 and wet saturates near 0.21 — the pair roughly holds RMS
+        // while the slider crosses from warmth into growl.
+        driveDry.gain.rampTo(1 - 0.5 * d, 0.05);
+        driveWet.gain.rampTo((0.4 * d) / (1 + 0.9 * d), 0.05);
         // No makeupFromWets contribution: dry/wet gains already hold loudness.
         wetNow.bass.drive = 0;
         punch('bass');

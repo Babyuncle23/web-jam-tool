@@ -1,7 +1,7 @@
 /**
  * E2E for the guest "Cue / private practice" mode: lazy AudioContext, the
  * confirm card once per session, pad + note-roll auditions staying local,
- * Rec/SMP/FX/masterFX blocked with a toast, the hear-loop scheduler, correct
+ * Rec/SMP/FX/masterFX blocked with a toast, correct
  * note-off ordering when entering with a held finger, and the chrome's two
  * layouts (header segment in portrait, pad-mode 🎧 chip in landscape).
  *
@@ -69,7 +69,7 @@ await host.waitForSelector('#splash-start');
 await host.evaluate(() => document.getElementById('splash-start').click());
 await host.waitForFunction(() => document.getElementById('host-audio-status').dataset.state === 'online', { timeout: 20000 });
 
-// Record one host take so the guest's Hear loop has something to play.
+// Record one host take so the session carries real marks.
 await host.evaluate(() => document.getElementById('btn-loop').click());
 await sleep(150);
 await host.evaluate(fireHostPointer, 'pointerdown', 1, 0.4, 0.6);
@@ -208,17 +208,6 @@ const smpMode = await guest.evaluate(() => ({
   mode: document.getElementById('pad').classList.contains('is-sampler'),
 }));
 check('SMP chip blocked with a toast, mode stays notes', smpMode.toast && !smpMode.mode, true);
-
-// ---------- Hear loop ----------
-await guest.evaluate(() => document.getElementById('controller-cue-loop').click());
-await sleep(150);
-const hearOn = await guest.evaluate(() => window.__jam.cue.hearLoop);
-check('Hear loop toggle flips', hearOn, true);
-const loopAttacks0 = await guest.evaluate(() => window.__jam.cue.attacks);
-await sleep(6500); // a full 32-step cycle at 96 BPM ≈ 5 s
-const loopAttacks1 = await guest.evaluate(() => window.__jam.cue.attacks);
-check('Hear loop replays recorded notes locally', loopAttacks1 > loopAttacks0, true);
-await guest.evaluate(() => document.getElementById('controller-cue-loop').click()); // back off
 
 // ---------- exit ----------
 await guest.evaluate(() => document.getElementById('controller-cue-exit').click());
