@@ -1275,6 +1275,11 @@ export class PerformanceRecorder {
   #recording = false;
   /** 0 or 1 ids: the loop's single grid tick (armed iff #events is non-empty). */
   #scheduled = [];
+  /* Counted 16n index for the armed repeat — tempo-dependent projections
+     skip steps; counting never does. #realTicks watches transport.ticks
+     only for backward jumps (restarts/seeks — the count's reseed signal). */
+  #tickCount = null;
+  #realTicks = null;
 
   #loopSteps = LOOP_STEPS;
   /** Personal recording snap: 1 = 1/16, 2 = 1/8, 4 = 1/4. Per-recorder —
@@ -2017,6 +2022,7 @@ export class PerformanceRecorder {
 
   /** Cut the single grid tick — the timeline keeps nothing for an empty loop. */
   #disarmLoop() {
+    this.#tickCount = null;
     if (!this.#scheduled.length) return;
     this.#tone.getTransport().clear(this.#scheduled[0]);
     this.#scheduled = [];
@@ -2206,14 +2212,28 @@ export class PerformanceRecorder {
   }
 
   /**
-   * Grid tick → perform every event on this step. The step comes from the
-   * event's audio time, not transport.ticks — inside the look-ahead window
-   * the clock still reports the previous tick.
+   * Grid tick → perform every event on this step. Each scheduleRepeat
+   * callback IS one 16th — counting callbacks can never skip, while
+   * getTicksAtTime(time) under a mid-ramp tempo change can project a step
+   * ahead and jump over an 'up', leaving its loop voice ringing forever.
+   * The count reseeds from the projection only on a real discontinuity:
+   * transport.ticks going backwards by more than a step (restart/seek).
+   * Forward tick bursts — the clock reflecting two events delivered in one
+   * pass — and the few-tick wobble a bpm re-basing produces are delivery
+   * artifacts, not jumps, so they must never reseed.
    */
   #tick(time) {
     const transport = this.#tone.getTransport();
     const ticksPerStep = (transport.PPQ || 192) / 4;
-    let step = Math.round(transport.getTicksAtTime(time) / ticksPerStep) % this.#loopSteps;
+    const real = transport.ticks;
+    const restarted = real < (this.#realTicks ?? real) - ticksPerStep;
+    this.#realTicks = real;
+    if (this.#tickCount == null || restarted) {
+      this.#tickCount = Math.round(transport.getTicksAtTime(time) / ticksPerStep);
+    } else {
+      this.#tickCount += 1;
+    }
+    let step = this.#tickCount % this.#loopSteps;
     if (step < 0) step += this.#loopSteps;
     const events = this.#byStep.get(step);
     if (!events) return;

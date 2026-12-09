@@ -3022,7 +3022,14 @@ input[type='range'] {
 .cluster__seg--head {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
-  /* 2px background edge marks the attack boundary between neighbors. */
+  /* Dashed cut edge at the seam — same wrap language as .roll__note--head. */
+  border-right-style: dashed;
+}
+
+/* The 2px background edge marks the attack boundary ONLY when another
+   painted piece ends flush at the head's left; an isolated head keeps
+   its regular ink border and radius. */
+.cluster__seg--head.cluster__seg--abuts {
   border-left: 2px solid var(--bg-panel);
 }
 
@@ -3041,6 +3048,8 @@ input[type='range'] {
 .cluster__seg--tail {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
+  /* Dashed cut edge at the seam — same wrap language as .roll__note--tail. */
+  border-left-style: dashed;
   opacity: 0.85;
 }
 

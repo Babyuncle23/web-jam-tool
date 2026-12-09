@@ -41,12 +41,24 @@ try {
       strip.setData({ notes, steps, mode: 'notes', instrument: 'pad', canEdit: () => true });
       if (expanded !== undefined) strip.setExpanded(expanded);
       const px = w / (expanded ? 32 : steps);
-      const segs = [...el.querySelectorAll('.cluster__seg')].map((s) => ({
-        part: s.className.replace('cluster__seg', '').trim(),
-        left: +(s.style.left || '0').replace('px', ''),
-        width: +(s.style.width || '0').replace('px', ''),
-        row: s.closest('.strip-row2') ? 1 : 0,
-      }));
+      const segs = [...el.querySelectorAll('.cluster__seg')].map((s) => {
+        const cs = getComputedStyle(s);
+        return {
+          part: s.className.replace('cluster__seg', '').trim(),
+          left: +(s.style.left || '0').replace('px', ''),
+          width: +(s.style.width || '0').replace('px', ''),
+          row: s.closest('.strip-row2') ? 1 : 0,
+          rTL: cs.borderTopLeftRadius,
+          rBL: cs.borderBottomLeftRadius,
+          rTR: cs.borderTopRightRadius,
+          rBR: cs.borderBottomRightRadius,
+          bL: cs.borderLeftWidth,
+          bR: cs.borderRightWidth,
+          sL: cs.borderLeftStyle,
+          sR: cs.borderRightStyle,
+          abuts: s.classList.contains('cluster__seg--abuts'),
+        };
+      });
       return { label, steps, expanded: Boolean(expanded), stepPx: +px.toFixed(2), segs };
     };
 
@@ -73,6 +85,9 @@ try {
       // anticipation case: a tap near seam quantizes to step 0 — a HELD
       // gesture across the seam gives step 31 → up at 2 (duration 3 wrap)
       dump('1-row step31 dur3 anticip', { notes: [note(31, 2)], steps: 32 }),
+      // Abutting neighbour: a plain note ending at 30 sits flush against the
+      // wrap note's head — only HERE does the head get the 2px bg separator.
+      dump('1-row abutting head', { notes: [note(28, 30), note(30, 2)], steps: 32 }),
     ];
 
     /* ---------- live-recorded wrap note through the REAL view strip ----------
@@ -94,12 +109,21 @@ try {
     const liveDump = () => {
       const px = stripEl.querySelector('.rhythm-strip__track').clientWidth / 32;
       return {
-        segs: [...stripEl.querySelectorAll('.cluster__seg')].map((s) => ({
-          part: s.className.replace('cluster__seg', '').trim(),
-          left: parseFloat(s.style.left) / px,
-          w: parseFloat(s.style.width) / px,
-        })),
-        notes: jam.noteSteps ? [...document.querySelectorAll('.cluster__seg')].map((s) => s.style.cssText) : [],
+        segs: [...stripEl.querySelectorAll('.cluster__seg')].map((s) => {
+          const cs = getComputedStyle(s);
+          return {
+            part: s.className.replace('cluster__seg', '').trim(),
+            left: parseFloat(s.style.left) / px,
+            w: parseFloat(s.style.width) / px,
+            rTL: cs.borderTopLeftRadius,
+            rBL: cs.borderBottomLeftRadius,
+            bL: cs.borderLeftWidth,
+            bR: cs.borderRightWidth,
+            sL: cs.borderLeftStyle,
+            sR: cs.borderRightStyle,
+            abuts: s.classList.contains('cluster__seg--abuts'),
+          };
+        }),
       };
     };
     // Park transport at ~step 29 of 32 (bpm 120 -> 125ms/step; use transport ticks).
@@ -115,7 +139,7 @@ try {
       };
       poll();
     });
-    await waitStep(29.5);
+    await waitStep(25.8);
     const downPos = (tr.ticks / tps) % 32;
     fire('pointerdown', 5, 0.4, 0.5);
     const heldFrom = downPos;
@@ -143,16 +167,52 @@ try {
     for (const s of row.segs) {
       const start = s.left / row.stepPx;
       const end = start + s.width / row.stepPx;
-      console.log(`  ${s.part.padEnd(6)} row${s.row}  left=${s.left}px  w=${s.width}px  =>  steps ${start.toFixed(2)}..${end.toFixed(2)}`);
+      console.log(`  ${s.part.padEnd(6)} row${s.row}  L=${s.left}px W=${s.width}px  steps ${start.toFixed(2)}..${end.toFixed(2)}` +
+        `  r[${s.rTL},${s.rTR},${s.rBR},${s.rBL}] bL=${s.bL} bR=${s.bR}`);
     }
     if (!row.segs.length) console.log('  (no segs painted)');
   }
-  console.log('\nLIVE recorded wrap note:');
+  console.log('\nLIVE recorded wrap note (long take, ~26 → ~2):');
   console.log(`  heldFrom=${report.live.heldFrom} upAt=${report.live.upAt}`);
   for (const s of report.live.segs) {
-    console.log(`  ${s.part.padEnd(6)} left=${s.left.toFixed(2)}st w=${s.w.toFixed(2)}st`);
+    console.log(`  ${s.part.padEnd(6)} left=${s.left.toFixed(2)}st w=${s.w.toFixed(2)}st  rTL=${s.rTL} rBL=${s.rBL} bL=${s.bL}(${s.sL}) bR=${s.bR}(${s.sR})`);
   }
   if (!report.live.segs.length) console.log('  (no segs painted)');
+
+  /* ---------- assertions: the attack edge must keep its ink border ------
+     A head piece is the note's START — its left edge must read as a real
+     border (1px ink + 5px radius), never the invisible 2px --bg-panel
+     stripe that used to be applied unconditionally. Only a head whose
+     left edge is flush against another painted piece's end keeps the
+     separator (--abuts → 2px). Cut edges are dashed like the note-roll. */
+  const fails = [];
+  const want = (cond, msg) => { if (!cond) fails.push(msg); };
+  const seamCheck = (s, ctx) => {
+    if (/head/.test(s.part)) {
+      want(s.rTL === '5px' && s.rBL === '5px', `${ctx}: head left radius ${s.rTL}/${s.rBL}`);
+      want(s.sR === 'dashed', `${ctx}: head right style ${s.sR}`);
+      want(s.abuts ? s.bL === '2px' : s.bL === '1px', `${ctx}: head left width ${s.bL} abuts=${s.abuts}`);
+    }
+    if (/tail/.test(s.part)) {
+      want(s.rTL === '0px' && s.rBL === '0px', `${ctx}: tail left radius ${s.rTL}/${s.rBL}`);
+      want(s.sL === 'dashed' && s.bL === '1px', `${ctx}: tail left ${s.bL}/${s.sL}`);
+    }
+  };
+  for (const row of report.synthRows) {
+    for (const s of row.segs) seamCheck(s, row.label);
+    if (/abutting head/.test(row.label)) {
+      const head = row.segs.find((s) => /head/.test(s.part));
+      want(head?.abuts === true && head.bL === '2px', `abutting head keeps 2px separator: ${JSON.stringify(head)}`);
+    }
+    if (/wrap/.test(row.label) || /anticip/.test(row.label) || /loopwrap/.test(row.label)) {
+      const head = row.segs.find((s) => /head/.test(s.part));
+      want(head && head.abuts === false, `${row.label}: isolated head wrongly abuts: ${JSON.stringify(head)}`);
+    }
+  }
+  for (const s of report.live.segs) seamCheck(s, 'LIVE take');
+  for (const f of fails) console.log(`  FAIL ${f}`);
+  console.log(fails.length ? `\n${fails.length} assertion(s) FAILED` : '\nall seam-edge assertions pass');
+  if (fails.length) process.exitCode = 1;
 } finally {
   await browser.close();
 }

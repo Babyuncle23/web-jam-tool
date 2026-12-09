@@ -1102,6 +1102,9 @@ export async function createControllerView({ code, name } = {}) {
   let guestTickTimer = 0;
   /** Tempo for the local 16th extrapolation — pulse.bpm, else the snapshot's. */
   let guestTickBpm = 96;
+  /** Smoothed implied−pulseStep gap ≈ wire latency in 16ths — lets a delayed
+     pulse anchor the carrier where the transport was then, not at arrival. */
+  let guestLagSteps = 0;
 
   let lastBeatSeconds = 0;
 
@@ -1153,29 +1156,37 @@ export async function createControllerView({ code, name } = {}) {
   }
 
   /** The paint work of one tick — wire pulses and local interpolation both
-     run through here so the two paths look identical. */
-  function applyPulseStep(step, running) {
+     run through here so the two paths look identical. `frac` shifts the
+     carrier's anchor forward — pulse packets pass their estimated wire
+     latency so a late packet anchors where the transport was THEN, not at
+     arrival. Returns the carrier's phase gap in steps (for the latency
+     estimator); null when the strip isn't running. */
+  function applyPulseStep(step, running, frac = 0, slackMs) {
     if (step >= 0) guestStep = step;
     if (typeof running === 'boolean') syncGuestTransport(running);
     const on = Boolean(running);
     syncGuestPulse(on, step);
     /* The strip's carrier leaf retunes itself — this call only writes DOM on
-       start/stop, tempo change, steps change, or >45ms drift. The carrier
+       start/stop, tempo change, steps change, or >slackMs drift. The carrier
        paces by the wire tempo (guestTickBpm), not guestDisplayBpm(): during
        a local tempo drag the preview would otherwise sweep the playhead at
        a rate the transport isn't running. */
     const tickBeat = 60 / Math.min(200, Math.max(40, Number(guestTickBpm) || Number(state.bpm) || 96));
-    strip?.tick({
+    const lag = strip?.tick({
       step: Math.max(0, step),
       running: on,
       beatSeconds: tickBeat,
       steps: Math.max(1, state.noteSteps || 16),
-    });
+      frac,
+      slackMs: slackMs ?? 45,
+    }) ?? null;
     tickFxPlayhead({
       step: Math.max(0, step),
       running: on,
       beatSeconds: tickBeat,
       steps: Math.max(1, state.noteSteps || 16),
+      frac,
+      slackMs: slackMs ?? 45,
     });
     renderer.setLitStep(running ? step % Math.max(1, state.noteSteps) : -1);
     // Recorded hits flash the pads they fire on — the same cue the host gets.
@@ -1196,8 +1207,9 @@ export async function createControllerView({ code, name } = {}) {
       }
     }
     if (!el.drumsSheet.hidden) drumGrid.setLit(step % Math.max(1, state.drums.steps));
-    if (el.notesSheet.hidden || !(state.noteSteps > 0)) return;
+    if (el.notesSheet.hidden || !(state.noteSteps > 0)) return lag;
     setRollPlayhead(el.noteTape, step % state.noteSteps);
+    return lag;
   }
 
   function scheduleGuestTick() {
@@ -1208,7 +1220,12 @@ export async function createControllerView({ code, name } = {}) {
     guestTickTimer = setTimeout(() => {
       guestTickTimer = 0;
       if (guestStep == null || !state.transportRunning) return;
-      applyPulseStep(guestStep + 1, true);
+      /* The wire's step values lag the true transport position by the
+         latency estimate — extrapolated 16ths must anchor at step+i+lag
+         exactly like pulse packets do, or the first local tick after each
+         pulse reads the lag as drift and yanks the carrier back (~one
+         saw-tooth per pulse gap). */
+      applyPulseStep(guestStep + 1, true, guestLagSteps, stepMs * 1.5);
       scheduleGuestTick();
     }, stepMs);
   }
@@ -1225,8 +1242,21 @@ export async function createControllerView({ code, name } = {}) {
     // avoids yanking the carrier backward; reliable boundary ticks (start/
     // stop/bpm, incl. a transport reset to 0) always snap to the wire value.
     const stale = !reliable && guestStep != null && step < guestStep;
-    if (!stale) applyPulseStep(step, running);
-    else if (typeof running === 'boolean') syncGuestTransport(running);
+    if (!stale) {
+      /* Volatile pulses arrive late and jittered. Anchoring the carrier at
+         the packet's step at arrival-instant yanks the playhead backward on
+         every packet (~120ms > the 45ms retune gate), so instead we anchor
+         at step + guestLagSteps — the smoothed implied−pulseStep gap, which
+         tracks the wire's real latency — and only let a >1.5-step gap retune
+         the carrier. Between pulses the local extrapolation is the truth. */
+      const stepMs = 60000 / Math.min(200, Math.max(40, guestTickBpm)) / 4;
+      const lag = applyPulseStep(step, running,
+        reliable ? 0 : guestLagSteps,
+        reliable ? undefined : stepMs * 1.5);
+      if (!reliable && lag != null) {
+        guestLagSteps += (Math.max(-2, Math.min(4, lag)) - guestLagSteps) * 0.3;
+      }
+    } else if (typeof running === 'boolean') syncGuestTransport(running);
     scheduleGuestTick();
   });
   const GUEST_DIVISIONS = new Set(REPEAT_ORDER);
@@ -2317,27 +2347,31 @@ export async function createControllerView({ code, name } = {}) {
 
   /** Same carrier math as the host's Lite playhead — retuned on
    * start/stop, tempo, steps, or >45ms drift only. */
-  function tickFxPlayhead({ step, running, beatSeconds, steps }) {
-    if (fxPlayhead.hidden) return;
+  function tickFxPlayhead({ step, running, beatSeconds, steps, frac = 0, slackMs = 45 }) {
+    if (fxPlayhead.hidden) return null;
     const n = Math.max(1, steps || state.noteSteps);
     const loopS = Math.max(0.25, (n * beatSeconds) / 4);
     if (running) {
       const stepMs = (loopS / n) * 1000;
       const now = performance.now();
+      const at = step + frac;
       const implied = fxCarrierState.anchorStep + (now - fxCarrierState.anchorAt) / stepMs;
-      const drift = Math.abs(implied - step) * stepMs;
-      if (!fxCarrierState.running || fxCarrierState.seconds !== loopS || fxCarrierState.steps !== n || drift > 45) {
-        fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: step, anchorAt: now };
+      const drift = Math.abs(implied - at) * stepMs;
+      if (!fxCarrierState.running || fxCarrierState.seconds !== loopS || fxCarrierState.steps !== n || drift > slackMs) {
+        fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now };
         fxCarrier.style.transform = '';
         fxPlayhead.style.setProperty('--loop-seconds', `${loopS}s`);
-        fxPlayhead.style.setProperty('--loop-delay', `${(-step * loopS) / n}s`);
+        fxPlayhead.style.setProperty('--loop-delay', `${(-at * loopS) / n}s`);
         fxPlayhead.classList.add('is-running');
       }
-    } else if (fxCarrierState.running) {
+      return implied - step;
+    }
+    if (fxCarrierState.running) {
       fxCarrierState = { ...fxCarrierState, running: false };
       fxPlayhead.classList.remove('is-running');
       fxCarrier.style.transform = `translateX(${((step % n) / n - 1) * 100}%)`;
     }
+    return null;
   }
 
   /** Echo flicker guard: a shareLoop pack built before our final send can

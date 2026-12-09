@@ -307,6 +307,11 @@ export function createRhythmStrip(stageEl, options = {}) {
     for (const el of c.els) if (el) fn(el);
   }
 
+  /* Piece end positions per row — render() fills it so paintCluster can
+     tell whether a head's left edge really abuts a neighbour (only then
+     does the 2px background separator apply). */
+  let pieceEnds = new Map();
+
   /** One cluster's visible segments at (possibly temporary) step+duration. */
   function paintCluster(c, step = c.step, duration = c.duration) {
     const px = stepPx();
@@ -320,8 +325,17 @@ export function createRhythmStrip(stageEl, options = {}) {
       }
       return icon;
     };
-    const pieces = rowPieces(step, duration, view.steps, expanded);
-    if (pieces) {
+    const pieces = rowPieces(step, duration, view.steps, expanded)
+      ?? wrapSegments({ step }, duration, view.steps).map((s) => ({ ...s, row: 0 }));
+    const ownEnds = new Map();
+    for (const p of pieces) {
+      const set = ownEnds.get(p.row) ?? ownEnds.set(p.row, new Set()).get(p.row);
+      set.add(p.start + p.len);
+    }
+    const abuts = (piece) =>
+      piece.part === 'head' &&
+      (pieceEnds.get(piece.row)?.has(piece.start) || ownEnds.get(piece.row)?.has(piece.start));
+    if (expanded) {
       // A drag can push the note into a row this cluster had no element
       // for at render time — create it lazily so the piece stays visible.
       for (const row of new Set(pieces.map((p) => p.row))) {
@@ -354,34 +368,21 @@ export function createRhythmStrip(stageEl, options = {}) {
         handle.setAttribute('aria-hidden', 'true');
         el.appendChild(handle);
       };
-      if (pieces) {
-        // Expanded: paint every run that lands in this row — a wrap can
-        // produce two pieces in the same row, and a mid-drag shift may
-        // introduce a row that existed only as the other half before.
-        const mine = pieces.filter((p) => p.row === part._row);
-        if (!mine.length) { part.hidden = true; continue; }
-        part.hidden = false;
-        for (const piece of mine) {
-          const seg = document.createElement('i');
-          seg.className = `cluster__seg cluster__seg--${piece.part}`;
-          seg.style.left = `${piece.start * px + 1}px`;
-          seg.style.width = `${Math.max(6, piece.len * px - 2)}px`;
-          grip(seg, piece.len * px, piece === pieces[pieces.length - 1]);
-          part.appendChild(seg);
-        }
-        part.style.setProperty('--hx', `${mine[0].start * px}px`);
-      } else {
-        const segs = wrapSegments({ step }, duration, view.steps);
-        for (const [i, seg] of segs.entries()) {
-          const piece = document.createElement('i');
-          piece.className = `cluster__seg cluster__seg--${seg.part}`;
-          piece.style.left = `${seg.start * px + 1}px`;
-          piece.style.width = `${Math.max(6, seg.len * px - 2)}px`;
-          grip(piece, seg.len * px, i === segs.length - 1);
-          part.appendChild(piece);
-        }
-        part.style.setProperty('--hx', `${step * px}px`);
+      // Every run that lands in this row — a wrap can produce two pieces
+      // in the same row, and a mid-drag shift may introduce a row that
+      // existed only as the other half before.
+      const mine = pieces.filter((p) => p.row === part._row);
+      if (!mine.length) { part.hidden = true; continue; }
+      part.hidden = false;
+      for (const piece of mine) {
+        const seg = document.createElement('i');
+        seg.className = `cluster__seg cluster__seg--${piece.part}${abuts(piece) ? ' cluster__seg--abuts' : ''}`;
+        seg.style.left = `${piece.start * px + 1}px`;
+        seg.style.width = `${Math.max(6, piece.len * px - 2)}px`;
+        grip(seg, piece.len * px, piece === pieces[pieces.length - 1]);
+        part.appendChild(seg);
       }
+      part.style.setProperty('--hx', `${mine[0].start * px}px`);
       part.appendChild(trash(part));
     }
   }
@@ -448,6 +449,15 @@ export function createRhythmStrip(stageEl, options = {}) {
       });
     track.querySelectorAll('.rhythm-strip__cluster').forEach((el) => el.remove());
     track2.querySelectorAll('.rhythm-strip__cluster').forEach((el) => el.remove());
+    pieceEnds = new Map();
+    for (const c of next) {
+      const list = rowPieces(c.step, c.duration, steps, expanded)
+        ?? wrapSegments({ step: c.step }, c.duration, steps).map((s) => ({ ...s, row: 0 }));
+      for (const p of list) {
+        const set = pieceEnds.get(p.row) ?? pieceEnds.set(p.row, new Set()).get(p.row);
+        set.add(p.start + p.len);
+      }
+    }
     const color = INSTRUMENT_COLORS[view.instrument] || 'var(--sun)';
     for (const c of next) {
       const rows = expanded ? [...new Set(rowPieces(c.step, c.duration, view.steps, true).map((p) => p.row))] : [0];
@@ -764,25 +774,28 @@ export function createRhythmStrip(stageEl, options = {}) {
   /**
    * Called from the transport paint path every sixteenth. The carrier is
    * the only compositor leaf: --loop-seconds/--loop-delay are rewritten
-   * only on start/stop, tempo change, steps change, or >45ms phase drift.
+   * only on start/stop, tempo change, steps change, or >slackMs phase drift.
    * Expanded mode runs a second carrier whose keyframes only sweep during
    * the loop's second half. Full/Soft-Lite flash the attacked cluster +
-   * active bar; Hard-Lite writes nothing per step.
+   * active bar; Hard-Lite writes nothing per step. Returns the raw phase
+   * gap in steps (implied − step) so wire-driven callers can track a
+   * latency estimate; null when the carrier isn't running.
    */
-  function tick({ step, running, beatSeconds, steps, frac = 0 }) {
+  function tick({ step, running, beatSeconds, steps, frac = 0, slackMs = DRIFT_MS }) {
     const n = Math.max(1, steps || view.steps);
     const loopS = Math.max(0.25, (n * beatSeconds) / 4);
     if (running) {
       const stepMs = (loopS / n) * 1000;
       const now = performance.now();
-      // `frac` = how far into `step` the audio clock already is at this
-      // instant — negative when the draw callback fires early. Anchoring
-      // at `step + frac` instead of the callback moment removes the lead/
-      // lag the carrier used to inherit from callback delivery jitter.
+      // `frac` = how far into `step` the clock already is at this instant —
+      // negative when the callback fires early. Anchoring at `step + frac`
+      // instead of the callback moment removes the lead/lag the carrier
+      // used to inherit from delivery jitter (audio draw calls on the host,
+      // delayed pulse packets on the guest).
       const at = step + frac;
       const implied = carrier.anchorStep + (now - carrier.anchorAt) / stepMs;
       const drift = Math.abs(implied - at) * stepMs;
-      if (!carrier.running || carrier.seconds !== loopS || carrier.steps !== n || drift > DRIFT_MS) {
+      if (!carrier.running || carrier.seconds !== loopS || carrier.steps !== n || drift > slackMs) {
         carrier = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now, parked: -1 };
         carrierEl.style.transform = '';
         carrierEl2.style.transform = '';
@@ -809,7 +822,9 @@ export function createRhythmStrip(stageEl, options = {}) {
           }
         }
       }
-    } else if (carrier.running || carrier.parked !== step) {
+      return implied - step;
+    }
+    if (carrier.running || carrier.parked !== step) {
       carrier = { ...carrier, running: false, parked: step };
       strip.classList.remove('is-running');
       const local = step % n;
@@ -818,6 +833,7 @@ export function createRhythmStrip(stageEl, options = {}) {
       carrierEl.style.transform = expanded ? (row === 0 ? pos : 'translateX(-101%)') : pos;
       carrierEl2.style.transform = expanded && row === 1 ? pos : 'translateX(-101%)';
     }
+    return null;
   }
 
   function destroy() {

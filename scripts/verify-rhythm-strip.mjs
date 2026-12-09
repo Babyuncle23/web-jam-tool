@@ -382,6 +382,38 @@ try {
   console.log('wrapped layout:', JSON.stringify(wrapped));
   check('wrapped cluster painted at 30', wrapped.steps.includes(30), true);
 
+  /* Seam-edge regression: a wrap head is the note's ATTACK — its left edge
+     must keep the regular 1px ink border + 5px radius (the old code painted
+     an invisible 2px --bg-panel stripe → a flat-looking "cut" left edge).
+     The separator is allowed only when a neighbour piece ends flush at the
+     head's left (--abuts); cut edges are dashed like the note-roll. */
+  const seamStyles = await host.evaluate(`(() => {
+    const out = [];
+    for (const s of document.querySelectorAll('.rhythm-strip__cluster .cluster__seg')) {
+      const cs = getComputedStyle(s);
+      out.push({
+        part: s.className.replace('cluster__seg', '').trim(),
+        rTL: cs.borderTopLeftRadius, rBL: cs.borderBottomLeftRadius,
+        bL: cs.borderLeftWidth, sL: cs.borderLeftStyle,
+        bR: cs.borderRightWidth, sR: cs.borderRightStyle,
+        abuts: s.classList.contains('cluster__seg--abuts'),
+      });
+    }
+    return out;
+  })()`);
+  console.log('seam styles:', JSON.stringify(seamStyles));
+  for (const s of seamStyles) {
+    if (/head/.test(s.part)) {
+      check('wrap head keeps left radius', s.rTL === '5px' && s.rBL === '5px', true);
+      check('wrap head keeps 1px ink border (isolated)', s.bL === '1px' && !s.abuts, true);
+      check('wrap head cut edge dashed', s.sR === 'dashed', true);
+    }
+    if (/tail/.test(s.part)) {
+      check('wrap tail flat left', s.rTL === '0px' && s.rBL === '0px', true);
+      check('wrap tail cut edge dashed', s.sL === 'dashed' && s.bL === '1px', true);
+    }
+  }
+
   /* Tail-grab: pressing the 0..2 tail piece must grab THIS cluster (the old
      hit test missed tails and stole a neighbouring cluster). */
   await host.evaluate(stripPointer, 'pointerdown', 1, 1.0 / 32, 0.5);
