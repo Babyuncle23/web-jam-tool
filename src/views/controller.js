@@ -276,7 +276,7 @@ export async function createControllerView({ code, name } = {}) {
   function syncPadPaused() {
     renderer.setPaused(padCovered());
     // Sheet flips change whether interpolated 16ths have anything to paint.
-    scheduleGuestTick();
+    ensureGuestDrive();
   }
 
   /** Section headers always read out the current value when collapsed. */
@@ -1099,12 +1099,30 @@ export async function createControllerView({ code, name } = {}) {
   socket.on('disconnect', () => setStatus('connection lost', 'error'));
   socket.on(EVENTS.sessionClosed, () => setStatus('host closed the session', 'error'));
   let guestStep = null;
-  let guestTickTimer = 0;
+  /* Sequence guard for volatile pulses: a packet is stale only when its
+     emit-time step trails the last ACCEPTED wire step — reorder protection.
+     It must NOT compare against the extrapolated guestStep: that clock
+     already runs ~one wire-hop ahead, so every late packet would read
+     "stale" and the carrier's phase would freeze at join time forever. */
+  let lastWireStep = -1;
   /** Tempo for the local 16th extrapolation — pulse.bpm, else the snapshot's. */
   let guestTickBpm = 96;
-  /** Smoothed implied−pulseStep gap ≈ wire latency in 16ths — lets a delayed
-     pulse anchor the carrier where the transport was then, not at arrival. */
-  let guestLagSteps = 0;
+  /** True one-way wire latency in ms — the median of the last 5 ping RTTs
+     halved, clamped to a sane ceiling. The old implied−pulseStep EWMA
+     compared the carrier to its own compensated anchor, so jitter ratcheted
+     it forward without bound; a real round-trip measurement cannot. */
+  const rttSamples = [];
+  let oneWayMs = 0;
+  /* Each pulse's step is posNow-steps at emit — an EXACT truth sample (the
+     jitter lives in packet timing, not the value), so the carrier retunes
+     straight onto step+lag. The slack band absorbs the ~±0.2-step residual
+     from the RTT estimate instead of accumulating it. */
+  /** One-way latency in 16ths at the wire tempo — the playhead's anchor
+     offset and (carried in lagMs) the host's stamp-back distance. */
+  function guestOneWaySteps() {
+    const stepMs = 60000 / Math.min(200, Math.max(40, guestTickBpm)) / 4;
+    return Math.min(3, Math.max(0, oneWayMs / stepMs));
+  }
 
   let lastBeatSeconds = 0;
 
@@ -1161,73 +1179,84 @@ export async function createControllerView({ code, name } = {}) {
      latency so a late packet anchors where the transport was THEN, not at
      arrival. Returns the carrier's phase gap in steps (for the latency
      estimator); null when the strip isn't running. */
-  function applyPulseStep(step, running, frac = 0, slackMs) {
+  let lastShownStep = -1;
+  function applyPulseStep(step, running, frac = 0, slackMs, drive = false) {
     if (step >= 0) guestStep = step;
     if (typeof running === 'boolean') syncGuestTransport(running);
     const on = Boolean(running);
     syncGuestPulse(on, step);
-    /* The strip's carrier leaf retunes itself — this call only writes DOM on
-       start/stop, tempo change, steps change, or >slackMs drift. The carrier
-       paces by the wire tempo (guestTickBpm), not guestDisplayBpm(): during
-       a local tempo drag the preview would otherwise sweep the playhead at
-       a rate the transport isn't running. */
+    /* Driven mode rewrites the carrier's seek every frame — the estimate
+       clock IS the truth, so no slack band. The sparse path (state echoes)
+       still anchors with slack. The carrier paces by the wire tempo
+       (guestTickBpm), not guestDisplayBpm(): a local tempo drag would
+       otherwise sweep the playhead at a rate the transport isn't running. */
+    const n = Math.max(1, state.noteSteps || 16);
     const tickBeat = 60 / Math.min(200, Math.max(40, Number(guestTickBpm) || Number(state.bpm) || 96));
-    const lag = strip?.tick({
-      step: Math.max(0, step),
+    const tickArgs = {
+      step: Math.max(0, Math.floor(step)),
       running: on,
       beatSeconds: tickBeat,
-      steps: Math.max(1, state.noteSteps || 16),
+      steps: n,
       frac,
       slackMs: slackMs ?? 45,
-    }) ?? null;
-    tickFxPlayhead({
-      step: Math.max(0, step),
-      running: on,
-      beatSeconds: tickBeat,
-      steps: Math.max(1, state.noteSteps || 16),
-      frac,
-      slackMs: slackMs ?? 45,
-    });
-    renderer.setLitStep(running ? step % Math.max(1, state.noteSteps) : -1);
-    // Recorded hits flash the pads they fire on — the same cue the host gets.
-    // Gate hits stay lit for their real (fractional) hold length.
-    if (running && state.noteSteps > 0) {
-      const local = step % state.noteSteps;
-      const stepMs = 60000 / Math.max(40, Number(state.bpm) || 120) / 4;
-      for (const note of state.marks) {
-        if (note.instrument !== SAMPLER_INSTRUMENT || !note.sample) continue;
-        if (note.step !== local) continue;
-        if (sampleMode(note.sample) === 'gate') {
-          let span = (note.endStep ?? note.step + 1) - note.step;
-          if (span <= 0) span += state.noteSteps;
-          samplerUi.flashFor(note.sample, span * stepMs);
-        } else {
-          samplerUi.flash(note.sample);
+    };
+    if (drive) tickArgs.drivePos = ((step % n) + n) % n;
+    const lag = strip?.tick(tickArgs) ?? null;
+    tickFxPlayhead({ ...tickArgs });
+    // Flash/marker paints ride the shown position — and fire only on a step
+    // TRANSITION: the rAF drive calls this 60×/s, where a repeat flash
+    // would restart the cue instead of letting it hold.
+    const shownStep = Math.round(step + frac);
+    if (shownStep !== lastShownStep || !on) {
+      lastShownStep = shownStep;
+      renderer.setLitStep(running ? shownStep % Math.max(1, state.noteSteps) : -1);
+      // Recorded hits flash the pads they fire on — the same cue the host
+      // gets. Gate hits stay lit for their real (fractional) hold length.
+      if (running && state.noteSteps > 0) {
+        const local = ((shownStep % state.noteSteps) + state.noteSteps) % state.noteSteps;
+        const stepMs = 60000 / Math.max(40, Number(state.bpm) || 120) / 4;
+        for (const note of state.marks) {
+          if (note.instrument !== SAMPLER_INSTRUMENT || !note.sample) continue;
+          if (note.step !== local) continue;
+          if (sampleMode(note.sample) === 'gate') {
+            let span = (note.endStep ?? note.step + 1) - note.step;
+            if (span <= 0) span += state.noteSteps;
+            samplerUi.flashFor(note.sample, span * stepMs);
+          } else {
+            samplerUi.flash(note.sample);
+          }
         }
       }
+      if (!el.drumsSheet.hidden) drumGrid.setLit(shownStep % Math.max(1, state.drums.steps));
+      if (!el.notesSheet.hidden && state.noteSteps > 0) {
+        setRollPlayhead(el.noteTape, ((shownStep % state.noteSteps) + state.noteSteps) % state.noteSteps);
+      }
     }
-    if (!el.drumsSheet.hidden) drumGrid.setLit(step % Math.max(1, state.drums.steps));
-    if (el.notesSheet.hidden || !(state.noteSteps > 0)) return lag;
-    setRollPlayhead(el.noteTape, step % state.noteSteps);
     return lag;
   }
 
-  function scheduleGuestTick() {
-    clearTimeout(guestTickTimer);
-    guestTickTimer = 0;
-    if (!state.transportRunning || guestStep == null || !pulseVisualsNeeded()) return;
+  /* The guest's transport estimate: a base step anchored at a wall instant,
+     extrapolated at the wire tempo. Pulses slew it 35% toward their
+     measured truth (step + RTT/2) — convergence in ~3 pulses with no
+     snap-back, because a pulse's VALUE is an exact posNow sample; only its
+     arrival TIME jitters. The rAF drive renders the estimate every frame —
+     the carrier never free-runs, so there is no slack-band wander and no
+     saw-tooth. */
+  let guestClock = null; // { base: steps, at: perfMs }
+  let guestDriveRaf = 0;
+  function guestClockPos() {
     const stepMs = 60000 / Math.min(200, Math.max(40, guestTickBpm)) / 4;
-    guestTickTimer = setTimeout(() => {
-      guestTickTimer = 0;
-      if (guestStep == null || !state.transportRunning) return;
-      /* The wire's step values lag the true transport position by the
-         latency estimate — extrapolated 16ths must anchor at step+i+lag
-         exactly like pulse packets do, or the first local tick after each
-         pulse reads the lag as drift and yanks the carrier back (~one
-         saw-tooth per pulse gap). */
-      applyPulseStep(guestStep + 1, true, guestLagSteps, stepMs * 1.5);
-      scheduleGuestTick();
-    }, stepMs);
+    return guestClock.base + (performance.now() - guestClock.at) / stepMs;
+  }
+  function ensureGuestDrive() {
+    if (guestDriveRaf || !state.transportRunning || guestClock == null || !pulseVisualsNeeded()) return;
+    guestDriveRaf = requestAnimationFrame(driveGuest);
+  }
+  function driveGuest() {
+    guestDriveRaf = 0;
+    if (!state.transportRunning || guestClock == null || !pulseVisualsNeeded()) return;
+    applyPulseStep(guestClockPos(), true, 0, 0, true);
+    guestDriveRaf = requestAnimationFrame(driveGuest);
   }
 
   socket.on(EVENTS.pulse, ({ step, running, bpm, reliable }) => {
@@ -1236,29 +1265,40 @@ export async function createControllerView({ code, name } = {}) {
     // It also carries live preview tempos: the digits follow without a commit.
     guestTickBpm = Math.min(200, Math.max(40, Number.isFinite(Number(bpm)) ? Number(bpm) : Number(state.bpm) || 96));
     if (Number.isFinite(Number(bpm)) && !guestBpmDrag) paintGuestBpm();
-    // Pulses carry the ABSOLUTE transport step, which never wraps — so any
-    // non-reliable pulse behind the local extrapolation is a stale or
-    // reordered packet, not just the usual one-step jitter. Dropping it
-    // avoids yanking the carrier backward; reliable boundary ticks (start/
-    // stop/bpm, incl. a transport reset to 0) always snap to the wire value.
-    const stale = !reliable && guestStep != null && step < guestStep;
-    if (!stale) {
-      /* Volatile pulses arrive late and jittered. Anchoring the carrier at
-         the packet's step at arrival-instant yanks the playhead backward on
-         every packet (~120ms > the 45ms retune gate), so instead we anchor
-         at step + guestLagSteps — the smoothed implied−pulseStep gap, which
-         tracks the wire's real latency — and only let a >1.5-step gap retune
-         the carrier. Between pulses the local extrapolation is the truth. */
-      const stepMs = 60000 / Math.min(200, Math.max(40, guestTickBpm)) / 4;
-      const lag = applyPulseStep(step, running,
-        reliable ? 0 : guestLagSteps,
-        reliable ? undefined : stepMs * 1.5);
-      if (!reliable && lag != null) {
-        guestLagSteps += (Math.max(-2, Math.min(4, lag)) - guestLagSteps) * 0.3;
-      }
-    } else if (typeof running === 'boolean') syncGuestTransport(running);
-    scheduleGuestTick();
+    // Pulses carry the ABSOLUTE transport step, which never wraps — stale
+    // means "emitted before the last accepted wire tick", full stop.
+    const lagSteps = guestOneWaySteps();
+    const stale = !reliable && step <= lastWireStep;
+    if (stale) {
+      if (typeof running === 'boolean') syncGuestTransport(running);
+      return;
+    }
+    lastWireStep = step;
+    /* Every pulse arrives ~one wire hop late — its truth is step + the
+       measured RTT/2 (in steps). Boundary pulses snap the clock; volatile
+       ones slew it — jitter averages out of the position instead of
+       saw-ing the carrier. */
+    const target = step + lagSteps;
+    const now = performance.now();
+    if (reliable || guestClock == null) guestClock = { base: target, at: now };
+    else guestClock = { base: guestClockPos() + (target - guestClockPos()) * 0.35, at: now };
+    applyPulseStep(guestClockPos(), running, 0, 0, true);
+    ensureGuestDrive();
   });
+
+  /* Latency probe: ping the host on join and every ~3s; the pong handler
+     keeps the median of the last 5 RTTs (a single spike can't move it). */
+  socket.lagProvider = () => oneWayMs;
+  socket.on(EVENTS.pong, ({ t0 } = {}) => {
+    const rtt = Date.now() - Number(t0);
+    if (!(rtt > 0) || rtt > 2000) return;
+    rttSamples.push(rtt);
+    if (rttSamples.length > 5) rttSamples.shift();
+    const sorted = [...rttSamples].sort((a, b) => a - b);
+    oneWayMs = Math.min(300, Math.max(0, sorted[Math.floor(sorted.length / 2)] / 2));
+  });
+  socket.ping(Date.now());
+  const pingTimer = setInterval(() => socket.ping(Date.now()), 3200);
   const GUEST_DIVISIONS = new Set(REPEAT_ORDER);
   /** The master slider under a finger (element), so host echoes don't fight it. */
   let guestMasterDrag = null;
@@ -1513,7 +1553,7 @@ export async function createControllerView({ code, name } = {}) {
     clearPop?.close();
     syncChrome();
     // Sampler lanes are one of the cases interpolated ticks still paint.
-    scheduleGuestTick();
+    ensureGuestDrive();
   }
 
   /** The pencil alone is enough — the merged tune/erase layer can read as
@@ -1817,6 +1857,11 @@ export async function createControllerView({ code, name } = {}) {
   }
   state.peerId = joined.peerId;
   setStatus(`${joined.name} · session ${joined.code}`, 'online');
+  /* The join-time ping fired before the role check could pass — re-arm it
+     now (plus one follow-up) so oneWayMs is populated within ~0.5s, long
+     before a guest's first recorded tap could land. */
+  socket.ping(Date.now());
+  setTimeout(() => socket.ping(Date.now()), 700);
 
   function caption(point) {
     return resolveGesture({
@@ -2347,22 +2392,37 @@ export async function createControllerView({ code, name } = {}) {
 
   /** Same carrier math as the host's Lite playhead — retuned on
    * start/stop, tempo, steps, or >45ms drift only. */
-  function tickFxPlayhead({ step, running, beatSeconds, steps, frac = 0, slackMs = 45 }) {
+  function tickFxPlayhead({ step, running, beatSeconds, steps, frac = 0, slackMs = 45, drivePos = null }) {
     if (fxPlayhead.hidden) return null;
     const n = Math.max(1, steps || state.noteSteps);
     const loopS = Math.max(0.25, (n * beatSeconds) / 4);
     if (running) {
       const stepMs = (loopS / n) * 1000;
       const now = performance.now();
+      /* The delay seek must offset the animation's own currentTime — see
+         writeSeek in rhythm-strip.tick for why −pos·loopS/n double-counts. */
+      const writeSeek = (posSteps) => {
+        const anim = fxCarrier.getAnimations?.()[0];
+        const ctSec = anim?.currentTime != null ? (anim.currentTime / 1000) : 0;
+        const pSec = (((posSteps % n) + n) % n) * loopS / n;
+        const off = (((pSec - ctSec) % loopS) + loopS) % loopS;
+        fxPlayhead.style.setProperty('--loop-seconds', `${loopS}s`);
+        fxPlayhead.style.setProperty('--loop-delay', `${-off}s`);
+        fxPlayhead.classList.add('is-running');
+      };
+      if (drivePos != null) {
+        fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: drivePos, anchorAt: now };
+        fxCarrier.style.transform = '';
+        writeSeek(drivePos);
+        return 0;
+      }
       const at = step + frac;
       const implied = fxCarrierState.anchorStep + (now - fxCarrierState.anchorAt) / stepMs;
       const drift = Math.abs(implied - at) * stepMs;
       if (!fxCarrierState.running || fxCarrierState.seconds !== loopS || fxCarrierState.steps !== n || drift > slackMs) {
         fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now };
         fxCarrier.style.transform = '';
-        fxPlayhead.style.setProperty('--loop-seconds', `${loopS}s`);
-        fxPlayhead.style.setProperty('--loop-delay', `${(-at * loopS) / n}s`);
-        fxPlayhead.classList.add('is-running');
+        writeSeek(at);
       }
       return implied - step;
     }
@@ -2659,6 +2719,11 @@ export async function createControllerView({ code, name } = {}) {
     get harmony() {
       return { root: state.root, scale: state.scale };
     },
+    /** Test hook: the wire-clock plumbing — where the guest's playhead
+     * estimate sits relative to the last pulse it accepted. */
+    get dbg() {
+      return { guestStep, lastWireStep, oneWayMs, guestTickBpm, running: state.transportRunning };
+    },
     /** Test hook: Cue state + the local synth's diagnostics. */
     get cue() {
       return {
@@ -2676,7 +2741,8 @@ export async function createControllerView({ code, name } = {}) {
       samplerUi.destroy();
       renderer.destroy();
       clearTimeout(guestNotesTimer);
-      clearTimeout(guestTickTimer);
+      cancelAnimationFrame(guestDriveRaf);
+      clearInterval(pingTimer);
       clearTimeout(cueToastTimer);
       cueSynth?.dispose();
       el.screen.removeEventListener('click', onChipClick);

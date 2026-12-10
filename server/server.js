@@ -227,6 +227,26 @@ io.on('connection', (socket) => {
     }
   });
 
+  /* The guest's one-way-latency probe: bounced through the host so the
+     measured RTT is the true guest→server→host→server→guest path — the
+     same hops touches and pulses ride. Volatile both ways. */
+  socket.on('controller:ping', (payload) => {
+    const code = socket.data.code;
+    if (!code || socket.data.role !== 'controller') return;
+    const session = sessions.get(code);
+    if (!session) return;
+    io.to(session.hostId).emit('controller:ping', { t0: Number(payload?.t0) || 0, peerId: socket.id });
+  });
+
+  socket.on('host:pong', (payload) => {
+    const code = socket.data.code;
+    if (!code || socket.data.role !== 'host') return;
+    const target = String(payload?.peerId || '');
+    const session = sessions.get(code);
+    if (!session || !session.controllers.has(target)) return;
+    io.to(target).emit('host:pong', { t0: Number(payload?.t0) || 0 });
+  });
+
   socket.on('host:pulse', (payload) => {
     const code = socket.data.code;
     if (!code || socket.data.role !== 'host') return;

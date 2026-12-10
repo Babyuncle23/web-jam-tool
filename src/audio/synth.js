@@ -1376,6 +1376,33 @@ export class PerformanceRecorder {
     return 15 / (this.#tone.getTransport().bpm.value || 120);
   }
 
+  /**
+   * The loop position on the clock the playhead and the player's ears
+   * share: getTicksAtTime(immediate()). transport.ticks reads now() =
+   * currentTime + lookAhead, which stamps every onset lookAhead
+   * (~0.2–0.4 of a step under Lite) ahead of the grid that was aimed at.
+   */
+  #posNow() {
+    const transport = this.#tone.getTransport();
+    const ticksPerStep = (transport.PPQ || 192) / 4;
+    return transport.getTicksAtTime(this.#tone.immediate()) / ticksPerStep;
+  }
+
+  /**
+   * A guest's touch lands one network hop late. The packet carries their
+   * measured RTT/2 (ms); shifting the stamp position back by that many
+   * steps lands the note where their playhead was when they tapped.
+   * Read as a ticks delta so a mid-ramp tempo can't misprice the span.
+   */
+  #lagSteps(lagMs) {
+    const ms = Math.min(600, Math.max(0, Number(lagMs) || 0));
+    if (!ms) return 0;
+    const transport = this.#tone.getTransport();
+    const ticksPerStep = (transport.PPQ || 192) / 4;
+    const now = this.#tone.immediate();
+    return (transport.getTicksAtTime(now) - transport.getTicksAtTime(now - ms / 1000)) / ticksPerStep;
+  }
+
   get loopSteps() {
     return this.#loopSteps;
   }
@@ -1560,10 +1587,8 @@ export class PerformanceRecorder {
    * the loop would replay that note forever. End every open take now.
    */
   #closeOpenTakes() {
-    const transport = this.#tone.getTransport();
-    const ticksPerStep = (transport.PPQ || 192) / 4;
-    const pos = transport.ticks / ticksPerStep;
-    let step = Math.round(pos) % this.#loopSteps;
+    const pos = this.#posNow();
+    let step = Math.round(pos + 1e-6) % this.#loopSteps;
     if (step < 0) step += this.#loopSteps;
     // Same staccato guard as capture()'s 'up': a take whose attack snapped
     // ahead of the finger gets a one-step close, never a wrap drone.
@@ -1599,16 +1624,14 @@ export class PerformanceRecorder {
    * take is still open the hit joins the closed-log so that take's undo keeps
    * it. Never writes pitch data — `sample` says which pad sounded.
    */
-  captureHit(sample) {
+  captureHit(sample, lagMs) {
     if (!this.#recording || !sample) return false;
-    const transport = this.#tone.getTransport();
-    const ticksPerStep = (transport.PPQ || 192) / 4;
-    const pos = transport.ticks / ticksPerStep;
+    const pos = this.#posNow() - this.#lagSteps(lagMs);
     // Same anticipation window as note events — an early hit lands on the
     // coming step instead of dropping a whole 1/16 back. The player's
     // snap grid coarsens it: 1/8 lands on even, 1/4 on every 4th step.
     const s = this.#snapSteps;
-    let step = (Math.floor(pos / s + 0.35) * s) % this.#loopSteps;
+    let step = (Math.floor(pos / s + 0.35 + 1e-6) * s) % this.#loopSteps;
     if (step < 0) step += this.#loopSteps;
     const voiceId = `hit:${this.#playerId}:${this.#hitSeq}`;
     this.#hitSeq += 1;
@@ -1635,7 +1658,7 @@ export class PerformanceRecorder {
       // 'up' — a wrap-length note.
       let opens = this.#openHits.get(String(sample));
       if (!opens) this.#openHits.set(String(sample), (opens = []));
-      opens.push({ voiceId, onAbs: Math.floor(pos / s + 0.35) * s, onPos: pos, on: event });
+      opens.push({ voiceId, onAbs: Math.floor(pos / s + 0.35 + 1e-6) * s, onPos: pos, on: event });
     } else {
       this.#put({ ...event, step: (step + 1) % this.#loopSteps, type: 'up' });
     }
@@ -1652,13 +1675,11 @@ export class PerformanceRecorder {
    * carries `frac` (0..1 of a step), so playback cuts exactly where the
    * finger let go. One-shots never reach this.
    */
-  captureRelease(sample) {
+  captureRelease(sample, lagMs) {
     const opens = this.#openHits.get(String(sample));
     if (!opens?.length) return false;
     this.#openHits.delete(String(sample));
-    const transport = this.#tone.getTransport();
-    const ticksPerStep = (transport.PPQ || 192) / 4;
-    const pos = transport.ticks / ticksPerStep;
+    const pos = this.#posNow() - this.#lagSteps(lagMs);
     for (const hit of opens) {
       // A tap shorter than the anticipation gap still needs a real 'up'.
       // The span is the REAL held time measured from the raw press position,
@@ -1687,9 +1708,7 @@ export class PerformanceRecorder {
    */
   capture(event, gesture) {
     if (!this.#recording) return false;
-    const transport = this.#tone.getTransport();
-    const ticksPerStep = (transport.PPQ || 192) / 4;
-    const pos = transport.ticks / ticksPerStep;
+    const pos = this.#posNow() - this.#lagSteps(event.lagMs);
     // Anticipation window: a press up to 35% early lands on the coming
     // step — floor(pos + 0.35) for 'down' AND 'move' so a quick tap-drag
     // can't write a false back-slide off the 'down'. The release keeps
@@ -1697,8 +1716,8 @@ export class PerformanceRecorder {
     // the 'on' that opened the take. Onsets quantize onto the player's
     // snap grid (1=1/16, 2=1/8, 4=1/4); the release stays unquantized.
     const s = this.#snapSteps;
-    const attackAbs = event.type === 'up' ? null : Math.floor(pos / s + 0.35) * s;
-    let step = (event.type === 'up' ? Math.round(pos) : attackAbs) % this.#loopSteps;
+    const attackAbs = event.type === 'up' ? null : Math.floor(pos / s + 0.35 + 1e-6) * s;
+    let step = (event.type === 'up' ? Math.round(pos + 1e-6) : attackAbs) % this.#loopSteps;
     if (step < 0) step += this.#loopSteps;
 
     if (event.type === 'down') {
@@ -2436,9 +2455,7 @@ export class PerformanceRecorder {
 
   /** voiceId → signature for voices sounding on the current loop step. */
   #soundingVoices() {
-    const transport = this.#tone.getTransport();
-    const ticksPerStep = (transport.PPQ || 192) / 4;
-    let step = Math.round(transport.ticks / ticksPerStep) % this.#loopSteps;
+    let step = Math.round(this.#posNow() + 1e-6) % this.#loopSteps;
     if (step < 0) step += this.#loopSteps;
     const map = new Map();
     for (const [voiceId, entry] of this.#byVoice) {

@@ -943,8 +943,13 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       const ctxNow = audio?.engine?.tone?.getContext?.().rawContext?.currentTime;
       if (Number.isFinite(ctxNow)) frac = Math.min(8, Math.max(-1, (ctxNow - atTime) / stepDur));
     }
-    strip?.tick({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps, frac });
-    tickFxPlayhead({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps, frac });
+    /* While the rAF drive loop owns the playheads, per-step retune calls
+       would fight it — the frame writes the true clock position itself. */
+    if (!driveRaf) {
+      strip?.tick({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps, frac });
+      tickFxPlayhead({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps, frac });
+    }
+    if (running) ensurePlayheadDrive();
     syncPadPulse(running, step);
     renderer.setLitStep(running && step >= 0 ? step % Math.max(1, state.noteSteps) : -1);
   }
@@ -983,6 +988,42 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     return value < 0 ? 0 : value;
   }
 
+  /**
+   * The loop position on the clock the ear and the recorder share —
+   * getTicksAtTime(immediate()). transport.ticks rides now() = currentTime
+   * + lookAhead, which would show the playhead ~0.2-0.4 of a step ahead of
+   * the grid it actually stamps onto. Same basis as PerformanceRecorder.
+   */
+  function posNowSteps() {
+    const transport = audio?.engine?.tone?.getTransport?.();
+    if (!transport) return null;
+    const ticksPerStep = (transport.PPQ || 192) / 4;
+    return transport.getTicksAtTime(audio.engine.tone.immediate()) / ticksPerStep;
+  }
+
+  /* The playhead is driven by rAF straight off posNowSteps() while the
+     transport runs — no CSS-anchor drift between Draw callbacks, no
+     free-run after a CPU freeze or a bpm ramp, and the stamped step and
+     the rendered line share one clock. ~60 writes/s on the composited
+     transform only. */
+  let driveRaf = 0;
+  function ensurePlayheadDrive() {
+    if (driveRaf || !audio?.engine?.transportRunning) return;
+    driveRaf = requestAnimationFrame(drivePlayheads);
+  }
+  function drivePlayheads() {
+    driveRaf = 0;
+    if (!audio?.engine?.transportRunning) return;
+    const pos = posNowSteps();
+    if (pos == null || !Number.isFinite(pos)) return;
+    const n = Math.max(1, state.noteSteps);
+    const beat = beatSeconds();
+    const local = ((pos % n) + n) % n;
+    strip?.tick({ step: Math.floor(local), running: true, beatSeconds: beat, steps: n, drivePos: local });
+    tickFxPlayhead({ step: Math.floor(local), running: true, beatSeconds: beat, steps: n, drivePos: local });
+    driveRaf = requestAnimationFrame(drivePlayheads);
+  }
+
   function parkedLoopStep() {
     const absolute = transportAbsoluteStep();
     if (absolute < 0) return null;
@@ -992,19 +1033,23 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   /** Authoritative pulse for boundaries guests can't guess (start/stop/bpm/join). */
   function pulseNow(reliable = false) {
     if (!state.peers.size) return;
-    const at = transportAbsoluteStep();
-    if (at < 0) return;
+    const at = posNowSteps();
+    if (at == null || at < 0) return;
     socket.pulse(at, { reliable, running: Boolean(audio?.engine.transportRunning), bpm: displayBpm() });
   }
 
   function paintNotePlayhead(drumStep) {
-    const absolute = drumStep < 0 ? -1 : transportAbsoluteStep();
-    const local = absolute < 0 || !state.noteSteps ? -1 : absolute % state.noteSteps;
-    if (!el.notesSheet.hidden) setRollPlayhead(el.noteTape, local);
+    // The wire position is the FRACTIONAL audio-clock step (posNowSteps) —
+    // the same domain guests' RTT lag and their recorded stamps live in.
+    // transportAbsoluteStep() would ship the lookAhead-shifted floor: the
+    // guest's playhead and their notes would sit ~a step ahead of truth.
+    const absolute = drumStep < 0 ? -1 : posNowSteps();
+    const local = absolute == null || absolute < 0 || !state.noteSteps ? -1 : absolute % state.noteSteps;
+    if (!el.notesSheet.hidden) setRollPlayhead(el.noteTape, Math.floor(local));
     // Live ticks ride once per quarter note (2 Hz at 120 bpm); guests
     // interpolate the 16ths in between. Reliable boundary ticks go through
     // pulseNow so a dropped volatile frame can't hold a stale step.
-    if (state.peers.size && absolute >= 0 && absolute % 4 === 0) {
+    if (state.peers.size && absolute >= 0 && Math.floor(absolute) % 4 === 0) {
       socket.pulse(absolute, { running: audio.engine.transportRunning, bpm: displayBpm() });
     }
   }
@@ -1784,12 +1829,12 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
    * recording. Auditions (edit-mode release, roll taps) pass record=false so
    * they never land in history.
    */
-  function fireSample(peerId, sampleId, { record = true } = {}) {
+  function fireSample(peerId, sampleId, { record = true, lagMs = 0 } = {}) {
     if (!audio || !SAMPLE_BANK.some((sample) => sample.id === sampleId)) return false;
     // A hit never knocks a held FX gesture off: the pad modes are exclusive,
     // so the holder can only be another peer whose finger is still down.
     audio.sampler.trigger(sampleId, { id: `smp:${peerId}:${liveHitSeq++}`, ...sampleLoopClock() });
-    const wrote = record && recorderFor(peerId)?.captureHit(sampleId);
+    const wrote = record && recorderFor(peerId)?.captureHit(sampleId, lagMs);
     if (wrote) {
       markLoopDirty(peerId);
       refreshLoops(true);
@@ -2638,23 +2683,42 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   }
 
   /** The Lite playhead rides the same carrier math as the rhythm strip —
-   * retuned only on start/stop, tempo, steps, or >45ms drift. */
-  function tickFxPlayhead({ step, running, beatSeconds, steps, frac = 0 }) {
+   * retuned only on start/stop, tempo, steps, or >45ms drift. Under
+   * `drivePos` --loop-delay is rewritten every call — a seek, not a
+   * restart — so the sweep keeps pacing while the anchor is exact. */
+  function tickFxPlayhead({ step, running, beatSeconds, steps, frac = 0, drivePos = null }) {
     if (fxPlayhead.hidden) return;
     const n = Math.max(1, steps || state.noteSteps);
     const loopS = Math.max(0.25, (n * beatSeconds) / 4);
     if (running) {
       const stepMs = (loopS / n) * 1000;
       const now = performance.now();
+      /* Same seek-vs-anchor subtlety as the strip: on a running animation
+         --loop-delay is relative to its fixed startTime — the phase lands
+         at (currentTime + |delay|) mod loopS — so the honest write offsets
+         the animation's own elapsed time instead of double-counting it. */
+      const writeSeek = (posSteps) => {
+        const anim = fxCarrier.getAnimations?.()[0];
+        const ctSec = anim?.currentTime != null ? (anim.currentTime / 1000) : 0;
+        const pSec = (((posSteps % n) + n) % n) * loopS / n;
+        const off = (((pSec - ctSec) % loopS) + loopS) % loopS;
+        fxPlayhead.style.setProperty('--loop-seconds', `${loopS}s`);
+        fxPlayhead.style.setProperty('--loop-delay', `${-off}s`);
+        fxPlayhead.classList.add('is-running');
+      };
+      if (drivePos != null) {
+        fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: drivePos, anchorAt: now };
+        fxCarrier.style.transform = '';
+        writeSeek(drivePos);
+        return;
+      }
       const at = step + frac;
       const implied = fxCarrierState.anchorStep + (now - fxCarrierState.anchorAt) / stepMs;
       const drift = Math.abs(implied - at) * stepMs;
       if (!fxCarrierState.running || fxCarrierState.seconds !== loopS || fxCarrierState.steps !== n || drift > 45) {
         fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now };
         fxCarrier.style.transform = '';
-        fxPlayhead.style.setProperty('--loop-seconds', `${loopS}s`);
-        fxPlayhead.style.setProperty('--loop-delay', `${(-at * loopS) / n}s`);
-        fxPlayhead.classList.add('is-running');
+        writeSeek(at);
       }
     } else if (fxCarrierState.running) {
       fxCarrierState = { ...fxCarrierState, running: false };
@@ -4883,12 +4947,12 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     if (Number.isFinite(Number(data.bpmPreview))) previewSharedBpm(Number(data.bpmPreview));
     if (Number.isFinite(Number(data.bpm))) commitSharedBpm(Number(data.bpm));
     // Sampler pads — hits record into the peer's loop, previews never do.
-    if (data.sampleHit) fireSample(data.peerId, String(data.sampleHit));
+    if (data.sampleHit) fireSample(data.peerId, String(data.sampleHit), { lagMs: data.lagMs });
     if (data.samplePreview) fireSample(data.peerId, String(data.samplePreview), { record: false });
     if (data.sampleRelease) {
       const releaseId = String(data.sampleRelease);
       audio?.sampler.releasePad(releaseId);
-      if (recorderFor(data.peerId)?.captureRelease(releaseId)) {
+      if (recorderFor(data.peerId)?.captureRelease(releaseId, data.lagMs)) {
         markLoopDirty(data.peerId);
         refreshLoops(true);
       }
@@ -5232,6 +5296,12 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   }
   socket.on(EVENTS.touch, handleTouch);
   socket.on(EVENTS.control, handleControl);
+  // The guest's clock probe: bounce the timestamp straight back so they can
+  // measure the true guest→host→guest RTT and anchor their playhead /
+  // stamps at RTT/2 instead of a self-referential drift estimate.
+  socket.on(EVENTS.ping, ({ peerId, t0 } = {}) => {
+    if (peerId && Number.isFinite(Number(t0))) socket.pong(peerId, t0);
+  });
   socket.on(EVENTS.peerJoin, ({ peerId, name }) => {
     state.peers.set(peerId, name);
     setPeers();

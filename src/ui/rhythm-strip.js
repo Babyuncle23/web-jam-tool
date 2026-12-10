@@ -239,6 +239,15 @@ export function createRhythmStrip(stageEl, options = {}) {
   let lastLitBar = null;
   let carrier = { running: false, seconds: 1, steps: 16, anchorStep: 0, anchorAt: 0, parked: -1 };
 
+  /** The transform for a loop-local (possibly fractional) step — one
+   * formula shared by the parked path's row mapping. */
+  function positionCarriers(local) {
+    const row = expanded ? Math.floor(local / span()) : 0;
+    const t = `translateX(${(((local % span()) / span()) - 1) * 100}%)`;
+    carrierEl.style.transform = expanded ? (row === 0 ? t : 'translateX(-101%)') : t;
+    carrierEl2.style.transform = expanded && row === 1 ? t : 'translateX(-101%)';
+  }
+
   /** Steps painted across one row's width. */
   const span = () => (expanded ? ROW_STEPS : view.steps);
   const stepPx = () => (track.clientWidth || 1) / Math.max(1, span());
@@ -781,7 +790,7 @@ export function createRhythmStrip(stageEl, options = {}) {
    * gap in steps (implied − step) so wire-driven callers can track a
    * latency estimate; null when the carrier isn't running.
    */
-  function tick({ step, running, beatSeconds, steps, frac = 0, slackMs = DRIFT_MS }) {
+  function tick({ step, running, beatSeconds, steps, frac = 0, slackMs = DRIFT_MS, drivePos = null }) {
     const n = Math.max(1, steps || view.steps);
     const loopS = Math.max(0.25, (n * beatSeconds) / 4);
     if (running) {
@@ -793,15 +802,40 @@ export function createRhythmStrip(stageEl, options = {}) {
       // used to inherit from delivery jitter (audio draw calls on the host,
       // delayed pulse packets on the guest).
       const at = step + frac;
-      const implied = carrier.anchorStep + (now - carrier.anchorAt) / stepMs;
-      const drift = Math.abs(implied - at) * stepMs;
-      if (!carrier.running || carrier.seconds !== loopS || carrier.steps !== n || drift > slackMs) {
-        carrier = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now, parked: -1 };
+      let implied = carrier.anchorStep + (now - carrier.anchorAt) / stepMs;
+      /* animation-delay on a RUNNING animation is relative to its fixed
+         startTime, not to now: the rendered phase is (currentTime + |delay|)
+         mod duration. Writing delay = −pos·loopS/n double-counts the elapsed
+         sweep (render ≈ pos + ct·rate — it literally ran 2× fast). The
+         honest seek subtracts the animation's own currentTime so the phase
+         lands on the intended position at this instant. */
+      const writeSeek = (posSteps) => {
+        const anim = carrierEl.getAnimations?.()[0];
+        const ctSec = anim?.currentTime != null ? (anim.currentTime / 1000) : 0;
+        const pSec = (((posSteps % n) + n) % n) * loopS / n;
+        const off = (((pSec - ctSec) % loopS) + loopS) % loopS;
+        strip.style.setProperty('--loop-seconds', `${loopS}s`);
+        strip.style.setProperty('--loop-delay', `${-off}s`);
+        strip.classList.add('is-running');
+      };
+      if (drivePos != null) {
+        /* Driven mode: --loop-delay is rewritten every call — a seek, not a
+           restart — so the running CSS sweep keeps pacing between writes on
+           the compositor while the anchor lands on the caller's true clock
+           each frame. No slack band, no free-run, expanded rows stay free. */
+        carrier = { running: true, seconds: loopS, steps: n, anchorStep: drivePos, anchorAt: now, parked: -1 };
         carrierEl.style.transform = '';
         carrierEl2.style.transform = '';
-        strip.style.setProperty('--loop-seconds', `${loopS}s`);
-        strip.style.setProperty('--loop-delay', `${(-at * loopS) / n}s`);
-        strip.classList.add('is-running');
+        writeSeek(drivePos);
+        implied = drivePos;
+      } else {
+        const drift = Math.abs(implied - at) * stepMs;
+        if (!carrier.running || carrier.seconds !== loopS || carrier.steps !== n || drift > slackMs) {
+          carrier = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now, parked: -1 };
+          carrierEl.style.transform = '';
+          carrierEl2.style.transform = '';
+          writeSeek(at);
+        }
       }
       if (!opts.hardLite()) {
         const local = step % n;
@@ -828,10 +862,7 @@ export function createRhythmStrip(stageEl, options = {}) {
       carrier = { ...carrier, running: false, parked: step };
       strip.classList.remove('is-running');
       const local = step % n;
-      const row = expanded ? Math.floor(local / span()) : 0;
-      const pos = `translateX(${(((local % span()) / span()) - 1) * 100}%)`;
-      carrierEl.style.transform = expanded ? (row === 0 ? pos : 'translateX(-101%)') : pos;
-      carrierEl2.style.transform = expanded && row === 1 ? pos : 'translateX(-101%)';
+      positionCarriers(((local % n) + n) % n);
     }
     return null;
   }

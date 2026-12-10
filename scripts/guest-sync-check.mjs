@@ -2,9 +2,12 @@
  * Guest sync probe: a real host + guest session on the dev server, with
  * 120ms ± 50ms injected inbound latency on the guest's 'host:pulse'
  * listener. Wire pulses arrive every 4th step carrying the ABSOLUTE step —
- * a naive anchor yanks the playhead backward on every late packet, so the
- * check counts carrier re-anchors (--loop-delay writes) during a jittered
- * window: they may only happen at boundaries, never per-packet.
+ * a naive anchor yanks the playhead backward on every late packet. The
+ * playhead is rAF-driven now (the delay is rewritten every frame), so the
+ * check measures the user-visible invariant instead of write counts: on
+ * each --loop-delay write it computes the carrier's rendered position
+ * before and after the write at the animation's current time — a jump
+ * over half a step is a visible yank, which must never happen per-packet.
  *
  * Usage: node scripts/guest-sync-check.mjs  (dev server on :43117)
  */
@@ -138,14 +141,46 @@ try {
   await guest.evaluate(() => document.getElementById('controller-notes')?.click());
   await guest.waitForFunction('!document.getElementById("controller-notes-sheet").hidden', { timeout: 10000, polling: 500 });
 
-  // Count carrier re-anchors on the guest's own rhythm strip.
+  // Watch carrier seeks on the guest's own rhythm strip. Every frame
+  // rewrites --loop-delay, so count VISIBLE yanks: the instantaneous
+  // position jump a write produces at the animation's currentTime.
   await guest.evaluate(() => {
     window.__anchors = 0;
+    window.__yanks = 0;
+    window.__yankLog = [];
+    window.__maxJump = 0;
     window.__running = new Set();
     const strip = document.querySelector('.rhythm-strip');
+    const carriers = [...strip.querySelectorAll('.rhythm-strip__carrier')];
+    const carrier = carriers.find((c) => c.getAnimations().length) || carriers[0];
+    const anim = () => carrier?.getAnimations?.()[0] ?? null;
+    const durSec = () => {
+      const d = anim()?.effect?.getComputedTiming?.().duration;
+      return (Number(d) || parseFloat(getComputedStyle(carrier).animationDuration)) / 1000 || null;
+    };
+    const n = () => Math.max(1, parseFloat(getComputedStyle(strip).getPropertyValue('--steps')) || 16);
+    const posAt = (delaySec) => {
+      const a = anim(), dur = durSec();
+      if (!a || a.currentTime == null || !dur) return null;
+      const ct = a.currentTime / 1000;
+      return (((ct - delaySec) % dur) + dur) % dur / dur * n();
+    };
     const orig = strip.style.setProperty.bind(strip.style);
     strip.style.setProperty = (k, v, p) => {
-      if (k === '--loop-delay') window.__anchors += 1;
+      if (k === '--loop-delay') {
+        window.__anchors += 1;
+        const before = posAt(parseFloat(getComputedStyle(strip).getPropertyValue('--loop-delay')) || 0);
+        const after = posAt(parseFloat(v) || 0);
+        if (before != null && after != null) {
+          const d = Math.abs(after - before);
+          const jump = Math.min(d, n() - d);
+          window.__maxJump = Math.max(window.__maxJump, Math.round(jump * 100) / 100);
+          if (jump > 0.5) {
+            window.__yanks += 1;
+            window.__yankLog.push(`${Math.round(performance.now())}ms ${before.toFixed(2)}->${after.toFixed(2)}`);
+          }
+        }
+      }
       return orig(k, v, p);
     };
     new MutationObserver(() => {
@@ -165,15 +200,19 @@ try {
     pkts: window.__pkts,
     sockState: (() => { const s = globalThis.__jam?.socket?.socket; return s ? { id: s.id, conn: s.connected } : null; })(),
     anchors: window.__anchors,
+    yanks: window.__yanks,
+    yankLog: window.__yankLog,
+    maxJump: window.__maxJump,
     alwaysRunning: !window.__running.has(false),
     runningNow: document.querySelector('.rhythm-strip')?.classList.contains('is-running') ?? null,
   }));
   console.log('guest metrics:', JSON.stringify(res));
 
   check('guest received wire pulses', res.pulses >= 8, `${res.pulses}`);
-  /* ~2 pulses/sec at 120bpm × 9s ≈ 18 packets; with the latency-compensated
-     anchor, only start/boundary pulses retune the carrier — not ~18 yanks. */
-  check('carrier re-anchors stay rare under jitter', res.anchors <= 5, `${res.anchors}`);
+  /* ~2 pulses/sec at 120bpm × 9s ≈ 18 packets; the slew-corrected clock may
+     re-seek every frame but must never produce a visible (>0.5-step) yank —
+     at most the initial snap and a boundary retune may exceed the gate. */
+  check('carrier seeks never yank under jitter', res.yanks <= 2, `yanks=${res.yanks} maxJump=${res.maxJump} writes=${res.anchors}`);
   check('carrier stays is-running throughout', res.alwaysRunning && res.runningNow === true);
 } finally {
   await hostBrowser.close();

@@ -100,6 +100,8 @@ export const EVENTS = {
   control: 'controller:control',
   hostState: 'host:state',
   pulse: 'host:pulse',
+  ping: 'controller:ping',
+  pong: 'host:pong',
   peerJoin: 'peer:join',
   peerLeave: 'peer:leave',
   sessionClosed: 'session:closed',
@@ -284,9 +286,19 @@ export class JamSocket {
     return response;
   }
 
+  /** The guest sets this to its RTT/2 estimator — every packet that can
+   * stamp a note carries the current one-way wire delay so the host can
+   * shift the recorded step back onto the grid the tapper actually saw. */
+  lagProvider = null;
+
+  #lagPayload() {
+    const lag = this.lagProvider?.();
+    return Number.isFinite(lag) && lag > 0 ? { lagMs: Math.round(lag) } : {};
+  }
+
   sendTouch(touch) {
     if (!this.#socket) return;
-    const payload = { ...touch, clientTime: Date.now() };
+    const payload = { ...touch, clientTime: Date.now(), ...this.#lagPayload() };
     if (touch.type === 'move') this.#socket.volatile.emit(EVENTS.touch, payload);
     else this.#socket.emit(EVENTS.touch, payload);
   }
@@ -296,7 +308,7 @@ export class JamSocket {
     // A reliable value supersedes whatever is queued for the same slot —
     // otherwise a stale volatile could flush after it and undo a release.
     this.#controlPending.delete(controlSlotKey(control));
-    this.#socket.emit(EVENTS.control, control);
+    this.#socket.emit(EVENTS.control, { ...control, ...this.#lagPayload() });
   }
 
   /**
@@ -334,9 +346,10 @@ export class JamSocket {
     const sentAt = Date.now();
     const batch = [...this.#controlPending.entries()];
     this.#controlPending.clear();
+    const lag = this.#lagPayload();
     for (const [slot, control] of batch) {
       this.#controlSlotSentAt.set(slot, sentAt);
-      this.#socket?.volatile.emit(EVENTS.control, control);
+      this.#socket?.volatile.emit(EVENTS.control, { ...control, ...lag });
     }
   }
 
@@ -356,6 +369,20 @@ export class JamSocket {
     } else {
       this.#socket.volatile.emit(EVENTS.pulse, payload);
     }
+  }
+
+  /** Guest → host: the clock probe. Reliable — a volatile ping fired during
+   * the join window is dropped silently and the guest stamps uncompensated
+   * notes until the next interval (~3.4s of bad takes). A queued ping keeps
+   * its original t0, so its RTT reads honestly and the median absorbs it. */
+  ping(t0) {
+    this.#socket?.emit(EVENTS.ping, { t0 });
+  }
+
+  /** Host → one guest: the probe's return leg, addressed by peerId. */
+  pong(peerId, t0) {
+    if (!peerId) return;
+    this.#socket?.volatile.emit(EVENTS.pong, { peerId, t0 });
   }
 
   get sharedState() {
