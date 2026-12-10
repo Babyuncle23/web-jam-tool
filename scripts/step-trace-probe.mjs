@@ -38,7 +38,10 @@ async function instrument(page, recKey) {
     const raw = ctx?.rawContext ?? null;
     const M = (window.__m = { caps: [], plays: [], anchors: [], draws: 0, pulses: [] });
     const pos = transport ? () => transport.ticks / TPS : () => null;
-    const aud = transport ? () => transport.getTicksAtTime(raw.currentTime) / TPS : () => null;
+    // The probe's "audible" is the same clock posNow() uses — render time
+    // minus the device's output latency, not raw.currentTime.
+    const audibleAt = () => (jam.audio?.engine?.audibleTime ? jam.audio.engine.audibleTime() : raw?.currentTime ?? 0);
+    const aud = transport ? () => transport.getTicksAtTime(audibleAt()) / TPS : () => null;
     M.posFn = pos;
     const log = (type, lagMs) => M.caps.push({ t: performance.now(), type, pos: pos(), aud: aud(), lag: lagMs ?? null });
     const wrapRec = (rec) => {
@@ -155,7 +158,8 @@ async function tapAtVisual(page, padSel, target, holdMs = 220, pid = 91) {
         const engine = globalThis.__jam?.audio?.engine;
         const tr = engine?.tone?.getTransport?.();
         const raw = engine?.tone?.getContext?.()?.rawContext;
-        if (tr && raw) audAtDown = tr.getTicksAtTime(raw.currentTime) / 48;
+        const at = engine?.audibleTime ? engine.audibleTime() : raw?.currentTime;
+        if (tr && at != null) audAtDown = tr.getTicksAtTime(at) / 48;
       } catch { /* guest pages have no audio engine — aud pairs host-side */ }
       const cap0 = window.__m.caps.length;
       pad.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: pid, clientX: x, clientY: y, isPrimary: true, pointerType: 'touch' }));
@@ -287,10 +291,60 @@ try {
   await sleep(250);
   const afterThaw = await host.evaluate(() => ({
     css: window.__css?.(),
-    aud: (() => { const t = globalThis.__jam.audio.engine.tone.getTransport(); return t.getTicksAtTime(globalThis.__jam.audio.engine.tone.getContext().rawContext.currentTime) / 48; })(),
+    aud: (() => { const e = globalThis.__jam.audio.engine; const t = e.tone.getTransport(); return t.getTicksAtTime(e.audibleTime ? e.audibleTime() : e.tone.getContext().rawContext.currentTime) / 48; })(),
   }));
   console.log(`\n== B2 — 300ms freeze then instant tap ==`);
   console.log(`   css@tap ${fmt(frozen.cssFrozen)} | stamped ${fmt(stampedF)} | cap.pos ${fmt(frozen.capPos)} cap.aud ${fmt(frozen.capAud)} | post-thaw css ${fmt(afterThaw.css)} aud%32 ${fmt(afterThaw.aud % 32)}`);
+
+  /* ================= B3: fake outputLatency + pos<0 =================
+     Stub getOutputTimestamp to report a 120ms pipeline: the audible clock
+     must trail the render clock by ~120ms and stamps must keep landing on
+     the audible grid. Then restart the transport while stubbed so the
+     audible clock sits BEFORE transport start → posNow clamps to 0 and a
+     tap must stamp step 0 (pre-clamp bug: −1 % 32 → step 31). */
+  const latInfo = await host.evaluate(() => {
+    const engine = globalThis.__jam.audio.engine;
+    const raw = engine.tone.getContext().rawContext;
+    if (!raw.getOutputTimestamp.__probeStub) {
+      const orig = raw.getOutputTimestamp?.bind(raw);
+      const stub = () => ({ contextTime: raw.currentTime - 0.12, performanceTime: performance.now() });
+      stub.__probeStub = true;
+      stub.__orig = orig;
+      raw.getOutputTimestamp = stub;
+    }
+    return engine.latencyInfo();
+  });
+  console.log('\n== B3 — fake 120ms output pipeline ==');
+  console.log(`   latencyInfo: ${JSON.stringify(latInfo)}`);
+  const tB3 = await tapAtVisual(host, '#host-pad', 4, 220, 93);
+  const b3 = await readTap(93);
+  console.log(`   →4 css ${fmt(tB3.cssAtDown)} aud@down ${fmt(tB3.audAtDown)} stamped ${fmt(b3.stamp)}`);
+
+  // pos<0 clamp: restart transport while the stubbed audible clock still
+  // sits ~120ms behind → posNow < 0 right after start → clamp → step 0.
+  const neg = await host.evaluate(async () => {
+    const engine = globalThis.__jam.audio.engine;
+    document.getElementById('btn-transport')?.click(); // stop
+    await new Promise((r) => setTimeout(r, 120));
+    document.getElementById('btn-transport')?.click(); // start (pos ≈ 0, aud ≈ −1 step)
+    await new Promise((r) => setTimeout(r, 60));
+    const pad = document.querySelector('#host-pad');
+    const r = pad.getBoundingClientRect();
+    const x = r.left + r.width * 0.42, y = r.top + r.height * 0.55;
+    pad.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 94, clientX: x, clientY: y, isPrimary: true, pointerType: 'touch' }));
+    await new Promise((r2) => setTimeout(r2, 200));
+    pad.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 94, clientX: x, clientY: y, isPrimary: true, pointerType: 'touch' }));
+    await new Promise((r2) => setTimeout(r2, 60));
+    return window.__m.caps.at(-2) ?? null;
+  });
+  await sleep(200);
+  const stampedNeg = await stampedFor(host, 94).then((s) => s.find((m) => m.owner === 'host')?.step ?? null);
+  console.log(`   pos<0 tap → stamped ${fmt(stampedNeg)} (cap.pos ${fmt(neg?.pos)} cap.aud ${fmt(neg?.aud)})`);
+  // Restore the real timestamp for the rest of the suite.
+  await host.evaluate(() => {
+    const raw = globalThis.__jam.audio.engine.tone.getContext().rawContext;
+    if (raw.getOutputTimestamp.__probeStub) raw.getOutputTimestamp = raw.getOutputTimestamp.__orig;
+  });
 
   /* ================= C: BPM churn ================= */
   await host.evaluate(async () => {
@@ -357,6 +411,13 @@ try {
   await instrument(guest, 'guest-visual');
   // Host already instrumented — its wrap-poll catches the guest recorder.
 
+  // The guest's rAF playhead drive only spins when something visible needs
+  // it — a guest staring at the strip is exactly the user this metric
+  // guards. Open the notes sheet (otherwise the carrier updates once per
+  // pulse — a 4-step staircase — and |css−aud| reads a constant ~1).
+  await guest.evaluate(() => document.getElementById('controller-notes')?.click());
+  await guest.waitForFunction('!document.getElementById("controller-notes-sheet")?.hidden', { timeout: 10000, polling: 500 }).catch(() => {});
+
   // Guest Rec ON (its own Rec toggle arms its peer recorder on the host).
   await guest.evaluate(() => document.getElementById('controller-loop')?.click());
   await sleep(400);
@@ -397,15 +458,16 @@ try {
   // a few seconds — must stay ≤ ~0.6 steps and never grow.
   const driftTrail = [];
   const hostAudNow = () => {
-    const t = globalThis.__jam.audio.engine.tone.getTransport();
-    return { aud: t.getTicksAtTime(globalThis.__jam.audio.engine.tone.getContext().rawContext.currentTime) / 48, wt: Date.now() };
+    const engine = globalThis.__jam.audio.engine;
+    const t = engine.tone.getTransport();
+    return { aud: t.getTicksAtTime(engine.audibleTime()) / 48, wt: Date.now() };
   };
   for (let i = 0; i < 8; i += 1) {
     // Bracket the guest sample with two host reads and interpolate the host's
     // audible position AT the guest's instant — Promise.all'd evaluates land
     // 10-40ms apart, which alone fakes ±0.3 steps of drift.
     const h1 = await host.evaluate(hostAudNow);
-    const g = await guest.evaluate(() => ({ css: window.__css?.() ?? window.__vis?.(), wt: Date.now() }));
+    const g = await guest.evaluate(() => ({ css: window.__css?.() ?? window.__vis?.(), dbg: globalThis.__jam?.dbg ?? null, wt: Date.now() }));
     const h2 = await host.evaluate(hostAudNow);
     if (g.css != null && h2.wt > h1.wt) {
       const rate = (h2.aud - h1.aud) / (h2.wt - h1.wt);
@@ -416,6 +478,7 @@ try {
     await sleep(350);
   }
   console.log('   guest|css − hostAud| trail:', JSON.stringify(driftTrail));
+  console.log('   guest dbg:', JSON.stringify(await guest.evaluate(() => globalThis.__jam?.dbg ?? null)));
 
   /* ================= VERDICTS ================= */
   const fails = [];
@@ -460,8 +523,19 @@ try {
   if (driftTrail.length) {
     const worst = Math.max(...driftTrail);
     ok(worst <= 0.6, `D: guest drift worst ${worst} > 0.6`);
-    ok(driftTrail.at(-1) - driftTrail[0] <= 0.3, `D: guest drift grows ${driftTrail[0]}→${driftTrail.at(-1)}`);
+    // Growth = a trend, not an endpoint diff: one jittered sample at the
+    // edge of the window must not read as "drifting away".
+    const mean = (a) => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
+    const head = mean(driftTrail.slice(0, 3));
+    const tail = mean(driftTrail.slice(-3));
+    ok(tail - head <= 0.3, `D: guest drift grows ${head.toFixed(2)}→${tail.toFixed(2)} (means)`);
   }
+
+  // (b3) audible-clock stub: ~120ms trail applied; a stubbed tap still
+  // stamps its intent; the pos<0 restart clamps to step 0, never 31.
+  ok(Math.abs((latInfo?.audibleDelayMs ?? 0) - 120) < 40, `B3: audibleDelayMs ${fmt(latInfo?.audibleDelayMs)} ≉ 120`);
+  ok(b3.stamp === 4, `B3: stubbed tap stamped ${fmt(b3.stamp)} !== intent 4`);
+  ok(stampedNeg === 0, `B3: pos<0 tap stamped ${fmt(stampedNeg)} !== 0`);
 
   if (fails.length) {
     console.log(`\nSTEP-TRACE FAIL (${fails.length}):`);

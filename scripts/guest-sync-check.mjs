@@ -141,9 +141,10 @@ try {
   await guest.evaluate(() => document.getElementById('controller-notes')?.click());
   await guest.waitForFunction('!document.getElementById("controller-notes-sheet").hidden', { timeout: 10000, polling: 500 });
 
-  // Watch carrier seeks on the guest's own rhythm strip. Every frame
-  // rewrites --loop-delay, so count VISIBLE yanks: the instantaneous
-  // position jump a write produces at the animation's currentTime.
+  // Watch the guest carrier's RENDERED position each frame — under the
+  // rAF transform drive the metric is the frame-to-frame jump in the
+  // playhead's on-screen position (what the user sees), regardless of
+  // which mechanism wrote it.
   await guest.evaluate(() => {
     window.__anchors = 0;
     window.__yanks = 0;
@@ -151,38 +152,33 @@ try {
     window.__maxJump = 0;
     window.__running = new Set();
     const strip = document.querySelector('.rhythm-strip');
-    const carriers = [...strip.querySelectorAll('.rhythm-strip__carrier')];
-    const carrier = carriers.find((c) => c.getAnimations().length) || carriers[0];
-    const anim = () => carrier?.getAnimations?.()[0] ?? null;
-    const durSec = () => {
-      const d = anim()?.effect?.getComputedTiming?.().duration;
-      return (Number(d) || parseFloat(getComputedStyle(carrier).animationDuration)) / 1000 || null;
-    };
+    const carrier = strip.querySelector('.rhythm-strip__carrier');
+    const track = strip.querySelector('.rhythm-strip__track') || strip;
     const n = () => Math.max(1, parseFloat(getComputedStyle(strip).getPropertyValue('--steps')) || 16);
-    const posAt = (delaySec) => {
-      const a = anim(), dur = durSec();
-      if (!a || a.currentTime == null || !dur) return null;
-      const ct = a.currentTime / 1000;
-      return (((ct - delaySec) % dur) + dur) % dur / dur * n();
+    const posNow = () => {
+      const w = track.getBoundingClientRect().width;
+      const m = getComputedStyle(carrier).transform.match(/matrix\(([^)]+)\)/);
+      if (!w || !m) return null;
+      const frac = parseFloat(m[1].split(',')[4]) / w + 1; // translateX ∈ [-w, 0] → pos ∈ [0, n)
+      return ((frac % 1) + 1) % 1 * n();
     };
-    const orig = strip.style.setProperty.bind(strip.style);
-    strip.style.setProperty = (k, v, p) => {
-      if (k === '--loop-delay') {
-        window.__anchors += 1;
-        const before = posAt(parseFloat(getComputedStyle(strip).getPropertyValue('--loop-delay')) || 0);
-        const after = posAt(parseFloat(v) || 0);
-        if (before != null && after != null) {
-          const d = Math.abs(after - before);
-          const jump = Math.min(d, n() - d);
-          window.__maxJump = Math.max(window.__maxJump, Math.round(jump * 100) / 100);
-          if (jump > 0.5) {
-            window.__yanks += 1;
-            window.__yankLog.push(`${Math.round(performance.now())}ms ${before.toFixed(2)}->${after.toFixed(2)}`);
-          }
+    let last = null;
+    const frame = () => {
+      const pos = posNow();
+      if (pos != null && last != null) {
+        const d = Math.abs(pos - last);
+        const jump = Math.min(d, n() - d);
+        window.__maxJump = Math.max(window.__maxJump, Math.round(jump * 100) / 100);
+        if (jump > 0.5) {
+          window.__yanks += 1;
+          window.__yankLog.push(`${Math.round(performance.now())}ms ${last.toFixed(2)}->${pos.toFixed(2)}`);
         }
       }
-      return orig(k, v, p);
+      if (pos != null) { last = pos; window.__samples = (window.__samples ?? 0) + 1; }
+      if (window.__watch) requestAnimationFrame(frame);
     };
+    window.__watch = true;
+    requestAnimationFrame(frame);
     new MutationObserver(() => {
       window.__running.add(strip.classList.contains('is-running'));
     }).observe(strip, { attributes: true, attributeFilter: ['class'] });
@@ -199,7 +195,7 @@ try {
     pulses: window.__pulses,
     pkts: window.__pkts,
     sockState: (() => { const s = globalThis.__jam?.socket?.socket; return s ? { id: s.id, conn: s.connected } : null; })(),
-    anchors: window.__anchors,
+    samples: (window.__watch = false, window.__samples ?? 0),
     yanks: window.__yanks,
     yankLog: window.__yankLog,
     maxJump: window.__maxJump,
@@ -212,7 +208,7 @@ try {
   /* ~2 pulses/sec at 120bpm × 9s ≈ 18 packets; the slew-corrected clock may
      re-seek every frame but must never produce a visible (>0.5-step) yank —
      at most the initial snap and a boundary retune may exceed the gate. */
-  check('carrier seeks never yank under jitter', res.yanks <= 2, `yanks=${res.yanks} maxJump=${res.maxJump} writes=${res.anchors}`);
+  check('carrier never yanks under jitter', res.yanks <= 2, `yanks=${res.yanks} maxJump=${res.maxJump} frames=${res.samples}`);
   check('carrier stays is-running throughout', res.alwaysRunning && res.runningNow === true);
 } finally {
   await hostBrowser.close();

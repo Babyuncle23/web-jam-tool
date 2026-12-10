@@ -216,7 +216,7 @@ export async function createControllerView({ code, name } = {}) {
     });
     // The FX rail takes the strip slot; on a lite host the 4px playhead
     // stands in instead (state.lite is the host-advertised flag).
-    strip.el.hidden = fxMode;
+    if (strip) strip.el.hidden = fxMode;
     fxModes.hidden = !fxMode || state.lite;
     fxPlayhead.hidden = !fxMode || !state.lite;
     renderer.setFxMode(state.masterFx.mode);
@@ -1107,20 +1107,25 @@ export async function createControllerView({ code, name } = {}) {
   let lastWireStep = -1;
   /** Tempo for the local 16th extrapolation — pulse.bpm, else the snapshot's. */
   let guestTickBpm = 96;
+  /** The docked strip — assigned far below (after the pad exists); early
+     wire pulses reach applyPulseStep first, so this must not be TDZ-bound. */
+  let strip = null;
+  /** Same for the Lite FX playhead elements — built below, ticked by the
+     pulse path that can run first. */
+  let fxPlayhead = null;
+  let fxCarrier = null;
+  let fxCarrierState = { running: false, seconds: 1, steps: 16, anchorStep: 0, anchorAt: 0 };
   /** True one-way wire latency in ms — the median of the last 5 ping RTTs
      halved, clamped to a sane ceiling. The old implied−pulseStep EWMA
      compared the carrier to its own compensated anchor, so jitter ratcheted
      it forward without bound; a real round-trip measurement cannot. */
   const rttSamples = [];
   let oneWayMs = 0;
-  /* Each pulse's step is posNow-steps at emit — an EXACT truth sample (the
-     jitter lives in packet timing, not the value), so the carrier retunes
-     straight onto step+lag. The slack band absorbs the ~±0.2-step residual
-     from the RTT estimate instead of accumulating it. */
   /** One-way latency in 16ths at the wire tempo — the playhead's anchor
-     offset and (carried in lagMs) the host's stamp-back distance. */
+     offset (median RTT/2: at these jitters packets can't overtake, so the
+     accepted set's mean transit IS the median hop). */
   function guestOneWaySteps() {
-    const stepMs = 60000 / Math.min(200, Math.max(40, guestTickBpm)) / 4;
+    const stepMs = wireStepMs || 60000 / Math.min(200, Math.max(40, guestTickBpm)) / 4;
     return Math.min(3, Math.max(0, oneWayMs / stepMs));
   }
 
@@ -1163,6 +1168,10 @@ export async function createControllerView({ code, name } = {}) {
     const next = Boolean(running);
     if (next === state.transportRunning) return;
     state.transportRunning = next;
+    /* A transport stop resets the host's absolute step count to 0 — clear
+       the wire-sequence guard or every pulse of the next run would read
+       stale (step ≤ old lastWireStep) and the guest clock would freeze. */
+    if (!next) lastWireStep = -1;
     paintGuestTransport();
   }
 
@@ -1244,8 +1253,16 @@ export async function createControllerView({ code, name } = {}) {
      saw-tooth. */
   let guestClock = null; // { base: steps, at: perfMs }
   let guestDriveRaf = 0;
+  /* The extrapolation rate is MEASURED off the wire — ΔwireStep / Δarrival
+     time, EMA'd. pulse.bpm (displayBpm on the host) can disagree with the
+     transport's true rate (preview drags, restored sessions), and any
+     constant rate error shows up as an unbounded lead the slew can't hold. */
+  let wireStepMs = 0;
+  let wireSamples = 0;
+  let lastPulseStep = -1;
+  let lastPulseAt = 0;
   function guestClockPos() {
-    const stepMs = 60000 / Math.min(200, Math.max(40, guestTickBpm)) / 4;
+    const stepMs = wireStepMs || 60000 / Math.min(200, Math.max(40, guestTickBpm)) / 4;
     return guestClock.base + (performance.now() - guestClock.at) / stepMs;
   }
   function ensureGuestDrive() {
@@ -1278,10 +1295,34 @@ export async function createControllerView({ code, name } = {}) {
        measured RTT/2 (in steps). Boundary pulses snap the clock; volatile
        ones slew it — jitter averages out of the position instead of
        saw-ing the carrier. */
-    const target = step + lagSteps;
     const now = performance.now();
-    if (reliable || guestClock == null) guestClock = { base: target, at: now };
-    else guestClock = { base: guestClockPos() + (target - guestClockPos()) * 0.35, at: now };
+    const target = step + lagSteps;
+    const pos = guestClock ? guestClockPos() : null; // old-rate read: continuous
+    if (globalThis.__pulseTrace) {
+      (globalThis.__pulseTrace = globalThis.__pulseTrace === true ? [] : globalThis.__pulseTrace).push({
+        wire: +step.toFixed(2), rel: !!reliable, lag: +lagSteps.toFixed(2),
+        clockBefore: pos == null ? null : +pos.toFixed(2), target: +target.toFixed(2),
+      });
+      if (globalThis.__pulseTrace.length > 60) globalThis.__pulseTrace.shift();
+    }
+    /* Track the wire's real cadence AFTER reading the clock — a rate switch
+       mid-interval would teleport the extrapolation. Fast EMA while the
+       estimate is fresh (warmup lead cost ~0.5 step/s before this exists),
+       slow once settled. */
+    if (lastPulseAt > 0) {
+      const dStep = step - lastPulseStep;
+      const dMs = now - lastPulseAt;
+      if (dStep > 0.5 && dStep < 12 && dMs > 200 && dMs < 3000) {
+        const ms = dMs / dStep;
+        wireSamples += 1;
+        const k = wireSamples < 6 ? 0.5 : 0.15;
+        wireStepMs = wireStepMs ? wireStepMs + (ms - wireStepMs) * k : ms;
+      }
+    }
+    lastPulseStep = step;
+    lastPulseAt = now;
+    if (reliable || pos == null) guestClock = { base: target, at: now };
+    else guestClock = { base: pos + (target - pos) * 0.25, at: now };
     applyPulseStep(guestClockPos(), running, 0, 0, true);
     ensureGuestDrive();
   });
@@ -1760,8 +1801,8 @@ export async function createControllerView({ code, name } = {}) {
       state.noteSteps = Number(payload.loopBars);
       paintGuestBars();
       if (guestStep != null) {
-        strip?.tick({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps) });
-        tickFxPlayhead({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps) });
+        strip?.tick({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps), drivePos: state.transportRunning ? guestStep : null });
+        tickFxPlayhead({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps), drivePos: state.transportRunning ? guestStep : null });
       }
     }
     if (payload?.loopNotes && typeof payload.loopNotes === 'object') {
@@ -1770,8 +1811,8 @@ export async function createControllerView({ code, name } = {}) {
         state.noteSteps = Number(pack.noteSteps);
         paintGuestBars();
         if (guestStep != null) {
-          strip?.tick({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps) });
-          tickFxPlayhead({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps) });
+          strip?.tick({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps), drivePos: state.transportRunning ? guestStep : null });
+          tickFxPlayhead({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps), drivePos: state.transportRunning ? guestStep : null });
         }
       }
       const players = pack.players && typeof pack.players === 'object' ? pack.players : {};
@@ -2332,8 +2373,10 @@ export async function createControllerView({ code, name } = {}) {
      recorded marks render as draggable clusters above the pad; the buttons
      that used to float over the pad now live in the Edit notes sheet. The
      host stays authoritative — gestures send controls and optimistic-mark
-     the strip; the loopNotes echo repaints. */
-  const strip = createRhythmStrip(el.pad.parentElement, {
+     the strip; the loopNotes echo repaints. Declared up top (let, not
+     const): a wire pulse can fire applyPulseStep before this line runs,
+     and a TDZ read would kill the socket handler. */
+  strip = createRhythmStrip(el.pad.parentElement, {
     hardLite: () => Boolean(state.lite),
     onShift: (ids, delta, tag) => guestClusterShift(ids, delta, tag),
     onResize: (ids, duration, tag) => guestClusterResize(ids, duration, tag),
@@ -2357,14 +2400,13 @@ export async function createControllerView({ code, name } = {}) {
     if (chip) setFxMode(chip.dataset.fxmode);
   });
   el.pad.before(fxModes);
-  const fxPlayhead = document.createElement('div');
+  fxPlayhead = document.createElement('div');
   fxPlayhead.className = 'fx-playhead';
   fxPlayhead.hidden = true;
-  const fxCarrier = document.createElement('i');
+  fxCarrier = document.createElement('i');
   fxCarrier.className = 'fx-playhead__carrier';
   fxPlayhead.appendChild(fxCarrier);
   el.pad.before(fxPlayhead);
-  let fxCarrierState = { running: false, seconds: 1, steps: 16, anchorStep: 0, anchorAt: 0 };
 
   function syncFxModeChips() {
     fxModes.querySelectorAll('.fx-mode').forEach((chip) => {
@@ -2393,7 +2435,7 @@ export async function createControllerView({ code, name } = {}) {
   /** Same carrier math as the host's Lite playhead — retuned on
    * start/stop, tempo, steps, or >45ms drift only. */
   function tickFxPlayhead({ step, running, beatSeconds, steps, frac = 0, slackMs = 45, drivePos = null }) {
-    if (fxPlayhead.hidden) return null;
+    if (!fxPlayhead || fxPlayhead.hidden) return null;
     const n = Math.max(1, steps || state.noteSteps);
     const loopS = Math.max(0.25, (n * beatSeconds) / 4);
     if (running) {
@@ -2411,9 +2453,12 @@ export async function createControllerView({ code, name } = {}) {
         fxPlayhead.classList.add('is-running');
       };
       if (drivePos != null) {
+        /* Driven mode: direct transform off the guest clock every frame —
+           the sweep is parked via is-driven (an animation would beat the
+           inline transform; a mid-flight delay write double-counts time). */
         fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: drivePos, anchorAt: now };
-        fxCarrier.style.transform = '';
-        writeSeek(drivePos);
+        fxPlayhead.classList.add('is-running', 'is-driven');
+        fxCarrier.style.transform = `translateX(${(((drivePos % n + n) % n) / n - 1) * 100}%)`;
         return 0;
       }
       const at = step + frac;
@@ -2421,6 +2466,7 @@ export async function createControllerView({ code, name } = {}) {
       const drift = Math.abs(implied - at) * stepMs;
       if (!fxCarrierState.running || fxCarrierState.seconds !== loopS || fxCarrierState.steps !== n || drift > slackMs) {
         fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now };
+        fxPlayhead.classList.remove('is-driven');
         fxCarrier.style.transform = '';
         writeSeek(at);
       }
@@ -2428,7 +2474,7 @@ export async function createControllerView({ code, name } = {}) {
     }
     if (fxCarrierState.running) {
       fxCarrierState = { ...fxCarrierState, running: false };
-      fxPlayhead.classList.remove('is-running');
+      fxPlayhead.classList.remove('is-running', 'is-driven');
       fxCarrier.style.transform = `translateX(${((step % n) / n - 1) * 100}%)`;
     }
     return null;
@@ -2722,7 +2768,7 @@ export async function createControllerView({ code, name } = {}) {
     /** Test hook: the wire-clock plumbing — where the guest's playhead
      * estimate sits relative to the last pulse it accepted. */
     get dbg() {
-      return { guestStep, lastWireStep, oneWayMs, guestTickBpm, running: state.transportRunning };
+      return { guestStep, lastWireStep, oneWayMs, guestTickBpm, wireStepMs, running: state.transportRunning, clock: guestClock ? guestClockPos() : null };
     },
     /** Test hook: Cue state + the local synth's diagnostics. */
     get cue() {

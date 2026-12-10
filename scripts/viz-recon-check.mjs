@@ -72,8 +72,13 @@ const OCCLUSION = `() => {
     clippedBy,
     edgeDelta: Math.round(hr.top + hr.height / 2 - r2r.bottom),
     running: strip.classList.contains('is-running'),
+    // Driven mode: rAF writes the carrier's transform; the @keyframes
+    // sweep is intentionally off. "Animating" = driven + a live transform.
+    driven: strip.classList.contains('is-driven'),
     carrierAnim: getComputedStyle(strip.querySelector('.rhythm-strip__carrier')).animationName,
+    carrierTx: getComputedStyle(strip.querySelector('.rhythm-strip__carrier')).transform,
     carrier2Anim: getComputedStyle(strip.querySelector('.strip-row2 .rhythm-strip__carrier') || strip.querySelectorAll('.rhythm-strip__carrier')[1]).animationName,
+    carrier2Tx: getComputedStyle(strip.querySelector('.strip-row2 .rhythm-strip__carrier') || strip.querySelectorAll('.rhythm-strip__carrier')[1]).transform,
   };
 }`;
 
@@ -152,8 +157,11 @@ try {
     check(`${vp.name}: row2 not clipped`, occ.clippedBy, null);
     check(`${vp.name}: handle on row2 bottom edge`, Math.abs(occ.edgeDelta) <= 12, true);
     check(`${vp.name}: is-running right after expand`, occ.running, true);
-    check(`${vp.name}: row1 carrier anim`, occ.carrierAnim !== 'none' && occ.carrierAnim !== '', true);
-    check(`${vp.name}: row2 carrier anim`, occ.carrier2Anim !== 'none' && occ.carrier2Anim !== '', true);
+    // rAF transform drive: a live transform beats a dead keyframes name —
+    // accept either the sweep animation (non-driven) or driven + matrix.
+    const alive = (anim, tx) => (anim !== 'none' && anim !== '') || (tx && tx !== 'none');
+    check(`${vp.name}: row1 carrier anim`, occ.driven && alive(occ.carrierAnim, occ.carrierTx), true);
+    check(`${vp.name}: row2 carrier anim`, occ.driven && alive(occ.carrier2Anim, occ.carrier2Tx), true);
 
     // Collapse mid-run via real pointer.
     await host.mouse.click(handleBox.x, handleBox.y + 48); // handle moved down with row2

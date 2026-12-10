@@ -1255,6 +1255,7 @@ export class PerformanceRecorder {
   #synth;
   #sampler;
   #tone;
+  #engine;
   #playerId;
   #events = [];
   #byKey = new Map();
@@ -1316,6 +1317,7 @@ export class PerformanceRecorder {
 
   constructor(engine, synth, { playerId = 'host', loopSteps = LOOP_STEPS, onTake, sampler } = {}) {
     this.#tone = engine.tone;
+    this.#engine = engine;
     this.#synth = synth;
     this.#sampler = sampler || null;
     this.#playerId = playerId;
@@ -1378,14 +1380,18 @@ export class PerformanceRecorder {
 
   /**
    * The loop position on the clock the playhead and the player's ears
-   * share: getTicksAtTime(immediate()). transport.ticks reads now() =
-   * currentTime + lookAhead, which stamps every onset lookAhead
-   * (~0.2–0.4 of a step under Lite) ahead of the grid that was aimed at.
+   * share. transport.ticks reads now() = currentTime + lookAhead, which
+   * stamps every onset ~0.2–0.4 of a step (Lite) ahead of the aimed grid.
+   * audibleTime() goes one layer further than immediate(): the speaker
+   * plays samples rendered baseLatency+outputLatency ago, so the heard
+   * beat sits behind the render clock — stamps and the playhead both live
+   * on what is heard, not what is being mixed.
    */
   #posNow() {
     const transport = this.#tone.getTransport();
     const ticksPerStep = (transport.PPQ || 192) / 4;
-    return transport.getTicksAtTime(this.#tone.immediate()) / ticksPerStep;
+    const at = this.#engine?.audibleTime ? this.#engine.audibleTime() : this.#tone.immediate();
+    return transport.getTicksAtTime(at) / ticksPerStep;
   }
 
   /**
@@ -1626,7 +1632,10 @@ export class PerformanceRecorder {
    */
   captureHit(sample, lagMs) {
     if (!this.#recording || !sample) return false;
-    const pos = this.#posNow() - this.#lagSteps(lagMs);
+    // pos can sit below 0 while the transport counts in (or when the
+    // audible clock trails the render clock): a negative quantize wraps
+    // the tap to step loopSteps-1 instead of 0 — clamp before the floor.
+    const pos = Math.max(0, this.#posNow() - this.#lagSteps(lagMs));
     // Same anticipation window as note events — an early hit lands on the
     // coming step instead of dropping a whole 1/16 back. The player's
     // snap grid coarsens it: 1/8 lands on even, 1/4 on every 4th step.
@@ -1708,7 +1717,9 @@ export class PerformanceRecorder {
    */
   capture(event, gesture) {
     if (!this.#recording) return false;
-    const pos = this.#posNow() - this.#lagSteps(event.lagMs);
+    // Same <0 clamp as captureHit: a pre-step-0 press must quantize to
+    // step 0, not wrap to the strip's far end.
+    const pos = Math.max(0, this.#posNow() - this.#lagSteps(event.lagMs));
     // Anticipation window: a press up to 35% early lands on the coming
     // step — floor(pos + 0.35) for 'down' AND 'move' so a quick tap-drag
     // can't write a false back-slide off the 'down'. The release keeps
@@ -2344,7 +2355,10 @@ export class PerformanceRecorder {
    * first note, so a later C disappeared behind the opening D#.
    */
   notes() {
-    if (this.#notesCache) return this.#notesCache.slice();
+    // A held take's endStep moves with the clock — the cache may only
+    // serve a fully closed map or the live bar would freeze mid-grow.
+    const openTake = this.#line.size > 0 || this.#chordTakes.size > 0 || this.#openHits.size > 0;
+    if (this.#notesCache && !openTake) return this.#notesCache.slice();
     const rows = [];
     for (const [voiceId, group] of this.#byVoice) {
       const segments = [];
@@ -2356,12 +2370,19 @@ export class PerformanceRecorder {
         segments.push({ on, key, end: null });
       }
       if (!segments.length) continue;
-      // The 'up' may carry a sub-step frac — gate hits end off-grid.
-      segments[segments.length - 1].end = group.up ? group.up.step + (group.up.frac || 0) : null;
+      // The 'up' may carry a sub-step frac — gate hits end off-grid. A
+      // take with no 'up' is still held: paint it out to the audible
+      // position so the finger reads as a growing bar, not a 1-step nub.
+      segments[segments.length - 1].end = group.up ? group.up.step + (group.up.frac || 0) : this.#posNow();
+      segments[segments.length - 1].open = !group.up;
       const split = segments.length > 1;
       for (const segment of segments) {
         const step = segment.on.step;
         let endStep = segment.end;
+        // An anticipated 'on' can sit a step ahead of the heard position —
+        // a held take that hasn't reached its start is a nub, never a
+        // wrap-around bar. Legit wrapped ends span half the loop or more.
+        if (segment.open && endStep < step && step - endStep < this.#loopSteps / 2) endStep = step;
         if (endStep == null || endStep === step) endStep = (step + 1) % this.#loopSteps;
         rows.push({
           voiceId: split ? `${voiceId}@@${step}` : voiceId,
@@ -2381,8 +2402,9 @@ export class PerformanceRecorder {
     }
     // Numeric creation order breaks step ties — localeCompare profiled hot here.
     rows.sort((a, b) => a.step - b.step || a.seq - b.seq);
-    this.#notesCache = rows.map(({ seq, ...note }) => note);
-    return this.#notesCache.slice();
+    const built = rows.map(({ seq, ...note }) => note);
+    this.#notesCache = openTake ? null : built;
+    return built.slice();
   }
 
   /**

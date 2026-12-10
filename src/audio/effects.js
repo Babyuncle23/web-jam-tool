@@ -44,7 +44,7 @@ export const LITE = {
   lowPolyphony: true, // smaller voice pools: pad 8, organ 8, kalimba 4, synth 6 (synth.js)
   singleFat: true, // fat oscillators drop to count 1 — no ×3 oscillators per note (pad, bass)
   reducedFx: true, // instruments run dry — only the bass cutoff keeps a node; no convolvers at all
-  lowSampleRate: true, // AudioContext runs at 24 kHz — every audio-node cost roughly halves (engine.js)
+  lowSampleRate: true, // Lite runs its own pooled AudioContext (device rate — a forced 24 kHz loses the AAudio fast path on Android) (engine.js)
   wideLookAhead: true, // context lookAhead 0.05 s instead of 0.02 — fewer scheduler wake-ups, more jitter headroom
   lowDpi: true, // the pad canvas is capped at 1.5× device pixels — a 3× phone paints ~4× fewer pixels (touch-pad.js)
   shortTails: true, // pad release 1.4 s instead of 2.2 s — released voices go quiet sooner (synth.js)

@@ -281,11 +281,13 @@ export function createRhythmStrip(stageEl, options = {}) {
       strip.style.setProperty('--loop-seconds', `${carrier.seconds}s`);
       strip.style.setProperty('--loop-delay', `${(-pos * carrier.seconds) / carrier.steps}s`);
       strip.classList.add('is-running');
+      // A driven carrier's animation is off — place it by transform now.
+      if (strip.classList.contains('is-driven')) positionCarriers(pos);
       carrier.anchorStep = pos;
       carrier.anchorAt = now;
     } else {
       carrier.running = false;
-      strip.classList.remove('is-running');
+      strip.classList.remove('is-running', 'is-driven');
     }
   }
 
@@ -316,11 +318,6 @@ export function createRhythmStrip(stageEl, options = {}) {
     for (const el of c.els) if (el) fn(el);
   }
 
-  /* Piece end positions per row — render() fills it so paintCluster can
-     tell whether a head's left edge really abuts a neighbour (only then
-     does the 2px background separator apply). */
-  let pieceEnds = new Map();
-
   /** One cluster's visible segments at (possibly temporary) step+duration. */
   function paintCluster(c, step = c.step, duration = c.duration) {
     const px = stepPx();
@@ -336,14 +333,6 @@ export function createRhythmStrip(stageEl, options = {}) {
     };
     const pieces = rowPieces(step, duration, view.steps, expanded)
       ?? wrapSegments({ step }, duration, view.steps).map((s) => ({ ...s, row: 0 }));
-    const ownEnds = new Map();
-    for (const p of pieces) {
-      const set = ownEnds.get(p.row) ?? ownEnds.set(p.row, new Set()).get(p.row);
-      set.add(p.start + p.len);
-    }
-    const abuts = (piece) =>
-      piece.part === 'head' &&
-      (pieceEnds.get(piece.row)?.has(piece.start) || ownEnds.get(piece.row)?.has(piece.start));
     if (expanded) {
       // A drag can push the note into a row this cluster had no element
       // for at render time — create it lazily so the piece stays visible.
@@ -385,7 +374,7 @@ export function createRhythmStrip(stageEl, options = {}) {
       part.hidden = false;
       for (const piece of mine) {
         const seg = document.createElement('i');
-        seg.className = `cluster__seg cluster__seg--${piece.part}${abuts(piece) ? ' cluster__seg--abuts' : ''}`;
+        seg.className = `cluster__seg cluster__seg--${piece.part}`;
         seg.style.left = `${piece.start * px + 1}px`;
         seg.style.width = `${Math.max(6, piece.len * px - 2)}px`;
         grip(seg, piece.len * px, piece === pieces[pieces.length - 1]);
@@ -458,15 +447,6 @@ export function createRhythmStrip(stageEl, options = {}) {
       });
     track.querySelectorAll('.rhythm-strip__cluster').forEach((el) => el.remove());
     track2.querySelectorAll('.rhythm-strip__cluster').forEach((el) => el.remove());
-    pieceEnds = new Map();
-    for (const c of next) {
-      const list = rowPieces(c.step, c.duration, steps, expanded)
-        ?? wrapSegments({ step: c.step }, c.duration, steps).map((s) => ({ ...s, row: 0 }));
-      for (const p of list) {
-        const set = pieceEnds.get(p.row) ?? pieceEnds.set(p.row, new Set()).get(p.row);
-        set.add(p.start + p.len);
-      }
-    }
     const color = INSTRUMENT_COLORS[view.instrument] || 'var(--sun)';
     for (const c of next) {
       const rows = expanded ? [...new Set(rowPieces(c.step, c.duration, view.steps, true).map((p) => p.row))] : [0];
@@ -819,19 +799,21 @@ export function createRhythmStrip(stageEl, options = {}) {
         strip.classList.add('is-running');
       };
       if (drivePos != null) {
-        /* Driven mode: --loop-delay is rewritten every call — a seek, not a
-           restart — so the running CSS sweep keeps pacing between writes on
-           the compositor while the anchor lands on the caller's true clock
-           each frame. No slack band, no free-run, expanded rows stay free. */
+        /* Driven mode: the caller's rAF loop owns the phase — the carrier
+           is parked off its @keyframes sweep (is-driven kills the CSS
+           animation) and lands on the true clock position by direct
+           transform every frame. No delay-write seeks — a running
+           animation's delay double-counts elapsed time and mobile
+           compositors resync visibly on mid-flight rewrites. */
         carrier = { running: true, seconds: loopS, steps: n, anchorStep: drivePos, anchorAt: now, parked: -1 };
-        carrierEl.style.transform = '';
-        carrierEl2.style.transform = '';
-        writeSeek(drivePos);
+        strip.classList.add('is-running', 'is-driven');
+        positionCarriers(((drivePos % n) + n) % n);
         implied = drivePos;
       } else {
         const drift = Math.abs(implied - at) * stepMs;
         if (!carrier.running || carrier.seconds !== loopS || carrier.steps !== n || drift > slackMs) {
           carrier = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now, parked: -1 };
+          strip.classList.remove('is-driven');
           carrierEl.style.transform = '';
           carrierEl2.style.transform = '';
           writeSeek(at);
@@ -860,7 +842,7 @@ export function createRhythmStrip(stageEl, options = {}) {
     }
     if (carrier.running || carrier.parked !== step) {
       carrier = { ...carrier, running: false, parked: step };
-      strip.classList.remove('is-running');
+      strip.classList.remove('is-running', 'is-driven');
       const local = step % n;
       positionCarriers(((local % n) + n) % n);
     }

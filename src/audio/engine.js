@@ -14,14 +14,18 @@ export const DEFAULT_MASTER_GAIN = 0.78;
  * the convolver, delay lines — bills per sample, so the audio thread roughly
  * halves. The context is kept for re-entries: Chrome caps live AudioContexts.
  */
-const LITE_SAMPLE_RATE = 24000;
 /** Option cascade for the lite context, widest first. Chrome 158+ honors
  * renderSizeHint (256-frame quanta double the per-callback budget); older
- * engines throw on unknown options, so each fallback sheds a flag. */
+ * engines throw on unknown options, so each fallback sheds a flag.
+ * The context deliberately stays at the DEVICE rate: a forced 24 kHz on
+ * Android knocks the output off the AAudio fast path onto a deep resampler
+ * buffer — measured output latency there dwarfs what the cheaper graph
+ * saves. 'interactive' asks for the shortest output pipeline. */
 const LITE_CONTEXT_OPTIONS = [
-  { sampleRate: LITE_SAMPLE_RATE, latencyHint: 'balanced', renderSizeHint: 256 },
-  { sampleRate: LITE_SAMPLE_RATE, latencyHint: 'balanced' },
-  { sampleRate: LITE_SAMPLE_RATE },
+  { latencyHint: 'interactive', renderSizeHint: 256 },
+  { latencyHint: 'interactive' },
+  { latencyHint: 'balanced' },
+  {},
 ];
 /** The full rig gets the same renderSizeHint win on its device-rate context —
  * 256-frame quanta doubled the callback budget with no latency change
@@ -152,6 +156,59 @@ export class AudioEngine {
     return this.#tone.getContext().rawContext.sampleRate;
   }
 
+  /**
+   * The context time of the sample the speaker is playing NOW. The graph
+   * clock (immediate()/currentTime) is the render position; on mobile the
+   * DAC sits 30–250 ms behind it, so a playhead or a recorded stamp read off
+   * the render clock leads the beat the ear actually hears.
+   * Preferred source: getOutputTimestamp()'s contextTime↔performanceTime
+   * pair, extrapolated to now. Android Chrome can report {0,0} right after
+   * start/resume — then, or when the implied delay is insane (a >600 ms
+   * "delay" means a stale pair after a freeze, negative means the pair is
+   * ahead of the render clock), fall back to outputLatency+baseLatency,
+   * clamped 0–500 ms; missing fields just mean audible = render clock.
+   */
+  audibleTime() {
+    const raw = this.#tone.getContext()?.rawContext;
+    const ctxNow = raw?.currentTime ?? 0;
+    let cand = NaN;
+    try {
+      const ts = raw?.getOutputTimestamp?.();
+      if (ts && ts.contextTime > 0 && ts.performanceTime > 0) {
+        cand = ts.contextTime + (performance.now() - ts.performanceTime) / 1000;
+      }
+    } catch {
+      // A thrown timestamp is the same as a missing one.
+    }
+    const delay = ctxNow - cand;
+    if (Number.isFinite(cand)) {
+      if (delay >= 0 && delay <= 0.6) return cand;
+      if (delay < 0) return ctxNow;
+    }
+    const lat = Math.min(0.5, Math.max(0, (raw?.outputLatency || 0) + (raw?.baseLatency || 0)));
+    return ctxNow - lat;
+  }
+
+  /** Probe hook: the device's real output pipeline numbers. */
+  latencyInfo() {
+    const raw = this.#tone.getContext()?.rawContext;
+    let ts = null;
+    try {
+      const got = raw?.getOutputTimestamp?.();
+      if (got) ts = { contextTime: got.contextTime, performanceTime: got.performanceTime };
+    } catch {
+      ts = null;
+    }
+    const ctxNow = raw?.currentTime ?? 0;
+    return {
+      sampleRate: raw?.sampleRate ?? null,
+      baseLatency: raw?.baseLatency ?? null,
+      outputLatency: raw?.outputLatency ?? null,
+      outTs: ts,
+      audibleDelayMs: Math.round((ctxNow - this.audibleTime()) * 10000) / 10,
+    };
+  }
+
   /** Chrome's underrun counters for the live context — perf probes read it.
    * Tone 15's Context facade keeps the real AudioContext under
    * _nativeEventTarget; a directly-injected context is already raw. */
@@ -166,7 +223,7 @@ export class AudioEngine {
 
   /**
    * Point Tone at the right context for this rig before anything is built:
-   * lite gets the shared 24 kHz context, full gets a managed device-rate one
+   * lite gets its own pooled context, full gets a managed device-rate one
    * (256-frame quanta when the engine supports renderSizeHint). Must run
    * before tone.start()/getContext() builds nodes — after a swap the old
    * context strands whatever was constructed on it. The swap back matters on

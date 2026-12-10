@@ -181,17 +181,16 @@ try {
 
   /* ---------- assertions: the attack edge must keep its ink border ------
      A head piece is the note's START — its left edge must read as a real
-     border (1px ink + 5px radius), never the invisible 2px --bg-panel
-     stripe that used to be applied unconditionally. Only a head whose
-     left edge is flush against another painted piece's end keeps the
-     separator (--abuts → 2px). Cut edges are dashed like the note-roll. */
+     border (1px ink + 5px radius) — even flush against a neighbor's end
+     (the old --abuts separator that ate the note's left edge is gone).
+     Cut edges are dashed like the note-roll. */
   const fails = [];
   const want = (cond, msg) => { if (!cond) fails.push(msg); };
   const seamCheck = (s, ctx) => {
     if (/head/.test(s.part)) {
       want(s.rTL === '5px' && s.rBL === '5px', `${ctx}: head left radius ${s.rTL}/${s.rBL}`);
       want(s.sR === 'dashed', `${ctx}: head right style ${s.sR}`);
-      want(s.abuts ? s.bL === '2px' : s.bL === '1px', `${ctx}: head left width ${s.bL} abuts=${s.abuts}`);
+      want(s.bL === '1px' && !s.abuts, `${ctx}: head left width ${s.bL} abuts=${s.abuts}`);
     }
     if (/tail/.test(s.part)) {
       want(s.rTL === '0px' && s.rBL === '0px', `${ctx}: tail left radius ${s.rTL}/${s.rBL}`);
@@ -202,7 +201,7 @@ try {
     for (const s of row.segs) seamCheck(s, row.label);
     if (/abutting head/.test(row.label)) {
       const head = row.segs.find((s) => /head/.test(s.part));
-      want(head?.abuts === true && head.bL === '2px', `abutting head keeps 2px separator: ${JSON.stringify(head)}`);
+      want(head && head.bL === '1px' && head.abuts === false, `abutting head keeps its 1px ink edge: ${JSON.stringify(head)}`);
     }
     if (/wrap/.test(row.label) || /anticip/.test(row.label) || /loopwrap/.test(row.label)) {
       const head = row.segs.find((s) => /head/.test(s.part));

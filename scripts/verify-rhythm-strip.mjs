@@ -877,27 +877,77 @@ try {
   const liteCheck = await lite.evaluate(`(async () => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const strip = document.querySelector('.rhythm-strip');
+    const carrier = strip.querySelector('.rhythm-strip__carrier');
     let mutations = 0;
     const mo = new MutationObserver((list) => {
       for (const m of list) {
-        // The strip element's own retune writes (--loop-seconds/is-running)
-        // are one-shot; anything under it would be per-step work.
         if (m.target === strip) continue;
+        // The driven playhead writes transform on the carrier every frame —
+        // that IS the compositor work this check protects, not DOM churn.
+        if (m.target.classList?.contains('rhythm-strip__carrier')) continue;
         mutations += 1;
       }
     });
     mo.observe(strip, { attributes: true, childList: true, subtree: true });
+    const t0 = getComputedStyle(carrier).transform;
     await sleep(1300); // ≈ 5+ steps at 120bpm
     mo.disconnect();
-    const anim = strip.querySelector('.rhythm-strip__carrier');
-    const cs = getComputedStyle(anim);
-    return { mutations, running: strip.classList.contains('is-running'), anim: cs.animationName };
+    const t1 = getComputedStyle(carrier).transform;
+    return {
+      mutations,
+      running: strip.classList.contains('is-running'),
+      driven: strip.classList.contains('is-driven'),
+      moved: t0 !== t1 && t1 !== 'none',
+    };
   })()`);
   console.log('hard-lite:', JSON.stringify(liteCheck));
-  check('hard-lite carrier animates', liteCheck.running && liteCheck.anim === 'strip-loop', true);
+  check('hard-lite driven playhead moves', liteCheck.running && liteCheck.driven && liteCheck.moved, true);
   check('hard-lite 0 per-step DOM mutations', liteCheck.mutations, 0);
   await lite.close();
   await host.bringToFront();
+
+  /* ---------- note-start edges: bar 2, wrap seam, no --abuts cut ---------- */
+  const segInfo = await host.evaluate(`(() => {
+    const strip = globalThis.__jam.strip;
+    const mk = (voiceId, step, endStep) => ({ voiceId, step, endStep, instrument: 'pad', owner: 'host', midi: 60, x: 0.5, y: 0.5 });
+    const read = () => [...document.querySelectorAll('.rhythm-strip__track .cluster__seg, .rhythm-strip__track--r2 .cluster__seg')].map((s) => {
+      const cs = getComputedStyle(s);
+      return {
+        cls: s.className, left: s.style.left, row: s.closest('.rhythm-strip__track--r2') ? 1 : 0,
+        borderLeftStyle: cs.borderLeftStyle, radiusL: parseFloat(cs.borderTopLeftRadius),
+      };
+    });
+    // 32 steps (2 bars): a note opening bar 2, an abutting pair (16→20, 20→24), a wrap 28→4.
+    strip.setData({
+      notes: [mk('b2', 16, 20), mk('a1', 16, 20), mk('a2', 20, 24), mk('w', 28, 4)],
+      steps: 32, mode: 'notes', instrument: 'pad', canEdit: () => true,
+    });
+    const flat = read();
+    // 64 steps expanded: bar-2 note on row 0, bar-3 note on row 1, wrap 60→8.
+    strip.setData({
+      notes: [mk('b2x', 16, 20), mk('b3x', 40, 44), mk('wx', 60, 8)],
+      steps: 64, mode: 'notes', instrument: 'pad', canEdit: () => true,
+    });
+    strip.setExpanded(true);
+    const exp = read();
+    strip.setExpanded(false);
+    return { flat, exp };
+  })()`);
+  check('bar-2 note paints a main seg (1-row)', segInfo.flat.some((s) => s.cls.includes('--main')), true);
+  check('abutting pair: no --abuts cut anywhere', segInfo.flat.every((s) => !s.cls.includes('--abuts')), true);
+  const wrapHead = segInfo.flat.find((s) => s.cls.includes('--head'));
+  const wrapTail = segInfo.flat.find((s) => s.cls.includes('--tail'));
+  check('wrap note keeps a head piece at its start', Boolean(wrapHead), true);
+  check('wrap note keeps a tail piece at step 0', Boolean(wrapTail) && parseFloat(wrapTail.left) <= 2, true);
+  check('note-start edge: head/main left border solid ink', segInfo.flat.filter((s) => s.cls.includes('--main') || s.cls.includes('--head')).every((s) => s.borderLeftStyle === 'solid' && s.radiusL > 0), true);
+  const row1Note = segInfo.exp.find((s) => s.row === 1 && (s.cls.includes('--main') || s.cls.includes('--head')));
+  check('bar-3 note paints on expanded row 2 with a rounded left edge', Boolean(row1Note) && row1Note.radiusL > 0 && row1Note.borderLeftStyle === 'solid', true);
+  const expWrap = segInfo.exp.filter((s) => s.cls.includes('--head') || s.cls.includes('--tail'));
+  check('64-step wrap splits head(row1)→tail(row0)', expWrap.some((s) => s.row === 1 && s.cls.includes('--head')) && expWrap.some((s) => s.row === 0 && s.cls.includes('--tail')), true);
+  // Restore the strip's real data before the suite moves on.
+  await host.evaluate(`globalThis.__jam.strip.setData({ notes: [], steps: 32, mode: 'notes', instrument: 'pad', canEdit: () => true })`);
+  await host.evaluate(`document.getElementById('btn-notes')?.click()`).catch(() => {});
+  await host.evaluate(`document.getElementById('controller-notes-close')?.click?.() || document.getElementById('notes-close')?.click?.()`).catch(() => {});
 
   /* quiet-touch: computed styles */
   const qt = await host.evaluate(`(() => {

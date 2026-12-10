@@ -998,7 +998,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     const transport = audio?.engine?.tone?.getTransport?.();
     if (!transport) return null;
     const ticksPerStep = (transport.PPQ || 192) / 4;
-    return transport.getTicksAtTime(audio.engine.tone.immediate()) / ticksPerStep;
+    const at = audio.engine.audibleTime ? audio.engine.audibleTime() : audio.engine.tone.immediate();
+    return transport.getTicksAtTime(at) / ticksPerStep;
   }
 
   /* The playhead is driven by rAF straight off posNowSteps() while the
@@ -1817,7 +1818,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     // Read the session position on the clock the voice actually starts on —
     // PadSampler.#when falls back to immediate() for live hits, so sampling
     // the phase at now() would enter the beat lookAhead ahead of the grid.
-    const when = Number.isFinite(at) ? at : audio.engine.tone.immediate();
+    const when = Number.isFinite(at) ? at : (audio.engine.audibleTime ? audio.engine.audibleTime() : audio.engine.tone.immediate());
     let pos = transport.getTicksAtTime(when) / ticksPerStep;
     if (!Number.isFinite(pos) || pos < 0) pos = 0;
     pos %= steps;
@@ -2707,9 +2708,13 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
         fxPlayhead.classList.add('is-running');
       };
       if (drivePos != null) {
+        /* Driven mode: direct transform off the caller's clock every
+           frame — the @keyframes sweep is parked via is-driven (an
+           animation would beat the inline transform, and rewriting
+           animation-delay mid-flight double-counts elapsed time). */
         fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: drivePos, anchorAt: now };
-        fxCarrier.style.transform = '';
-        writeSeek(drivePos);
+        fxPlayhead.classList.add('is-running', 'is-driven');
+        fxCarrier.style.transform = `translateX(${(((drivePos % n + n) % n) / n - 1) * 100}%)`;
         return;
       }
       const at = step + frac;
@@ -2717,12 +2722,13 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       const drift = Math.abs(implied - at) * stepMs;
       if (!fxCarrierState.running || fxCarrierState.seconds !== loopS || fxCarrierState.steps !== n || drift > 45) {
         fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now };
+        fxPlayhead.classList.remove('is-driven');
         fxCarrier.style.transform = '';
         writeSeek(at);
       }
     } else if (fxCarrierState.running) {
       fxCarrierState = { ...fxCarrierState, running: false };
-      fxPlayhead.classList.remove('is-running');
+      fxPlayhead.classList.remove('is-running', 'is-driven');
       fxCarrier.style.transform = `translateX(${((step % n) / n - 1) * 100}%)`;
     }
   }
@@ -3285,12 +3291,14 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       running: Boolean(audio?.engine.transportRunning),
       beatSeconds: beatSeconds(),
       steps: next,
+      drivePos: audio?.engine.transportRunning ? (posNowSteps() ?? 0) % next : null,
     });
     tickFxPlayhead({
       step: (audio?.engine.transportRunning ? litStep % Math.max(1, next) : parkedLoopStep()) ?? 0,
       running: Boolean(audio?.engine.transportRunning),
       beatSeconds: beatSeconds(),
       steps: next,
+      drivePos: audio?.engine.transportRunning ? (posNowSteps() ?? 0) % next : null,
     });
     if (!el.notesSheet.hidden) paintHostRoll();
     publishHarmony();
@@ -4138,12 +4146,14 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       running: Boolean(audio?.engine.transportRunning),
       beatSeconds: beatSeconds(),
       steps: state.noteSteps,
+      drivePos: audio?.engine.transportRunning ? (posNowSteps() ?? 0) % state.noteSteps : null,
     });
     tickFxPlayhead({
       step: (audio?.engine.transportRunning ? litStep % Math.max(1, state.noteSteps) : parkedLoopStep()) ?? 0,
       running: Boolean(audio?.engine.transportRunning),
       beatSeconds: beatSeconds(),
       steps: state.noteSteps,
+      drivePos: audio?.engine.transportRunning ? (posNowSteps() ?? 0) % state.noteSteps : null,
     });
     paintTransport(Boolean(audio?.engine.transportRunning));
 
@@ -5627,6 +5637,10 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     },
     loopFor(playerId) {
       return audio?.loops.get(playerId) ?? null;
+    },
+    /** Test hook: the docked rhythm strip (setData/tick) for DOM probes. */
+    get strip() {
+      return strip;
     },
     /** Test hook: the codec-input snapshot — what autosave/files store. */
     sessionSnapshot,

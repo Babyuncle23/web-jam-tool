@@ -2979,6 +2979,16 @@ input[type='range'] {
     infinite;
 }
 
+/* Driven mode: a rAF loop positions the carrier by transform each frame —
+   the @keyframes sweep must not fight it (an animation beats the inline
+   transform), and rewriting animation-delay mid-flight double-counts
+   elapsed sweep time on mobile compositors. */
+.rhythm-strip.is-running.is-driven .rhythm-strip__carrier,
+.rhythm-strip.is-expanded.is-running.is-driven .rhythm-strip__track .rhythm-strip__carrier,
+.rhythm-strip.is-expanded.is-running.is-driven .rhythm-strip__track--r2 .rhythm-strip__carrier {
+  animation: none;
+}
+
 .rhythm-strip__carrier::after {
   content: '';
   position: absolute;
@@ -3024,13 +3034,6 @@ input[type='range'] {
   border-bottom-right-radius: 0;
   /* Dashed cut edge at the seam — same wrap language as .roll__note--head. */
   border-right-style: dashed;
-}
-
-/* The 2px background edge marks the attack boundary ONLY when another
-   painted piece ends flush at the head's left; an isolated head keeps
-   its regular ink border and radius. */
-.cluster__seg--head.cluster__seg--abuts {
-  border-left: 2px solid var(--bg-panel);
 }
 
 /* Middle piece of a 3+ row-split/wrap note — a continuation on both edges. */
@@ -3367,6 +3370,10 @@ input[type='range'] {
 .fx-playhead.is-running .fx-playhead__carrier {
   animation: strip-loop var(--loop-seconds, 2s) linear var(--loop-delay, 0s)
     infinite;
+}
+
+.fx-playhead.is-running.is-driven .fx-playhead__carrier {
+  animation: none;
 }
 
 .fx-playhead__carrier::after {
