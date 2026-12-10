@@ -2561,6 +2561,7 @@ export async function createControllerView({ code, name } = {}) {
 
   /** The strip paints this guest's own marks for the current view. */
   function syncStrip() {
+    if (!strip) return; // packs can arrive before the view builds the strip
     const mode = state.padMode;
     const instrument = mode === 'sampler' ? SAMPLER_INSTRUMENT : normalizeInstrument(state.instrument);
     const notes =
@@ -2830,6 +2831,10 @@ export async function createControllerView({ code, name } = {}) {
     },
     get harmony() {
       return { root: state.root, scale: state.scale };
+    },
+    /** Test hook: the loop length the strip currently paints against. */
+    get noteSteps() {
+      return Math.max(1, state.noteSteps);
     },
     /** Test hook: the wire-clock plumbing — where the guest's playhead
      * estimate sits relative to the last pulse it accepted. */

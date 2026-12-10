@@ -816,23 +816,34 @@ export function createRhythmStrip(stageEl, options = {}) {
     const px = stepPx();
     const L = view.steps;
     const canAnimate = typeof liveEl.animate === 'function' && Number.isFinite(posNow);
+    const spanMs = Math.max(1, L) * stepMsSafe;
     for (const take of takes) {
+      /* A step outside [0,L) — a loop shrunk mid-hold or a guest grid still
+         on the host's old length — makes wrapSegments emit a ~full-width
+         tail after a 1-step delay. Fold it back into the painted range. */
+      const takeStep = ((Math.round(Number(take.step) || 0) % L) + L) % L;
       const pieces =
-        rowPieces(take.step, L, L, expanded)
-        ?? wrapSegments({ step: take.step }, L, L).map((s) => ({ ...s, row: 0 }));
+        rowPieces(takeStep, L, L, expanded)
+        ?? wrapSegments({ step: takeStep }, L, L).map((s) => ({ ...s, row: 0 }));
       // 1-step anticipation nub: pulses on the quantized target step until
       // the growing bar passes over it (pending state visually covered).
       const nub = document.createElement('i');
       nub.className = 'strip-live__nub is-pending';
       nub.dataset.take = String(take.id);
-      const nubRow = expanded ? Math.floor(take.step / ROW_STEPS) : 0;
+      const nubRow = expanded ? Math.floor(takeStep / ROW_STEPS) : 0;
       nub.style.top = `${ROW_TOP}px`;
       nub.style.height = `${ROW_H}px`;
-      nub.style.left = `${(take.step % ROW_STEPS) * px + 1}px`;
+      nub.style.left = `${(expanded ? takeStep % ROW_STEPS : takeStep) * px + 1}px`;
       nub.style.width = `${Math.max(6, px - 2)}px`;
       (nubRow ? liveEl2 : liveEl).appendChild(nub);
-      const baseWaitMs = Math.max(0, ((take.attackAbs ?? 0) - (posNow ?? 0)) * stepMsSafe);
-      const initElapsedMs = Math.max(0, ((posNow ?? 0) - (take.attackAbs ?? 0)) * stepMsSafe);
+      /* A non-finite or bogus attackAbs (wire echo, stale take) reads as
+         "just pressed" — never seek the pieces into a bogus elapsed. The
+         elapsed is also capped at one full strip so a stale take saturates
+         instead of writing an unbounded currentTime. */
+      const attackAbs = Number(take.attackAbs);
+      const elapsedSteps = Number.isFinite(posNow) && Number.isFinite(attackAbs) ? posNow - attackAbs : 0;
+      const baseWaitMs = Math.min(spanMs, Math.max(0, -elapsedSteps * stepMsSafe));
+      const initElapsedMs = Math.min(spanMs, Math.max(0, elapsedSteps * stepMsSafe));
       let cumPrev = 0;
       for (const piece of pieces) {
         const seg = document.createElement('i');
