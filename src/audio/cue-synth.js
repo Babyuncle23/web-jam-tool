@@ -121,6 +121,13 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
       });
     }
     const onVisibility = () => {
+      if (DOC()?.visibilityState === 'hidden') {
+        // A frozen tab may never deliver the finger-up — held live voices
+        // (releaseAt = Infinity) would ring forever. Scheduled loop blips
+        // self-terminate; only 'live' leases need the cut.
+        silence({ source: 'live' });
+        return;
+      }
       if (DOC()?.visibilityState === 'visible' && ctx && ctx.state !== 'closed') {
         // A suspended context needs a gesture to resume — try anyway: the
         // platform ignores it or silently succeeds, the next touch's
@@ -141,7 +148,11 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
         /* best effort */
       }
     };
-    const onState = () => {};
+    const onState = () => {
+      // iOS 'interrupted' (a call, Siri, a route grab): same stuck-voice
+      // hole as a hidden tab — the finger-up never reaches us.
+      if (ctx?.state === 'interrupted') silence({ source: 'live' });
+    };
     ctx.addEventListener?.('statechange', onState);
     DOC()?.addEventListener?.('visibilitychange', onVisibility);
     NAV()?.mediaDevices?.addEventListener?.('devicechange', onDevice);
@@ -323,6 +334,27 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
     return true;
   }
 
+  /**
+   * Lease-shape parity with the engines: every sounding voice as a
+   * normalized row. The guest's cue synth is local-only, so owner is 'cue'
+   * and there is no gen — stale never fires.
+   */
+  function leases() {
+    const t = ctx?.currentTime ?? 0;
+    return voices
+      .filter((voice) => !free(voice, t))
+      .map((voice, index) => ({
+        leaseId: `cue:${voice.id || index}`,
+        voiceId: voice.id,
+        owner: 'cue',
+        kind: voice.source,
+        gen: 0,
+        stale: false,
+        attackedAt: voice.startedAt,
+        deadlineSteps: null,
+      }));
+  }
+
   function dispose() {
     if (!ctx) return;
     silence();
@@ -363,6 +395,7 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
     release,
     click,
     silence,
+    leases,
     dispose,
   };
 }

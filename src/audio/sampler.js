@@ -123,6 +123,21 @@ export function sampleBpm(id) {
 }
 
 const VOICES_PER_PAD = 3;
+/**
+ * Voice lease shapes shared across engines (the Chat-4 seam): a lease is
+ * { leaseId, owner, kind, gen, stale, attackedAt, deadlineSteps, deadlineAbs }.
+ * owner parses out of the voiceId namespace:
+ *   'smp:{owner}:{sample}:{seq}' — live pad hits (kind 'live' | 'oneshot')
+ *   'loop:{owner}:{voiceId}'   — recorded loop playback (kind 'loop')
+ * deadlineSteps is a recorder-span in 16th steps the watchdog resolves against
+ * the CURRENT step size (bpm drops stretch it); deadlineAbs is a fixed render
+ * clock second for self-terminating one-shots.
+ */
+function leaseOwnerOf(voiceId) {
+  const parts = String(voiceId ?? '').split(':');
+  if (parts[0] === 'loop' || parts[0] === 'smp') return parts[1] || 'host';
+  return parts[0] || 'host';
+}
 // Covers fetch AND decodeAudioData of the 1.9 MB beat wav — a slow 24 kHz
 // resample on a weak lite CPU eats most of this before the network finishes.
 const LOAD_TIMEOUT_MS = 12000;
@@ -203,8 +218,10 @@ export class PadSampler {
   #pending = new Map();
   /** sampleId → pad record; pool/filter stay empty until #ensurePad. */
   #pads = new Map();
-  /** voiceId → { pad, slot } so loop/live voices can be cut by prefix. */
+  /** voiceId → { pad, slot, owner, kind, gen, attackedAt, deadlineSteps, deadlineAbs }. */
   #voices = new Map();
+  /** owner → generation: silence()/releaseOwner() bump it; leases written before the bump report stale. */
+  #ownerGen = new Map();
   /** Called with the sample id each time a pad actually sounds. */
   onFire = null;
   /** Called (sampleId, sounding) when a gate pad starts or stops sounding —
@@ -478,6 +495,51 @@ export class PadSampler {
     return [...this.#pads.entries()].filter(([, pad]) => pad.pool.some((slot) => slot.sounding)).map(([id]) => id);
   }
 
+  /**
+   * Voice-lease contract (shared with TouchSynth — see leaseOwnerOf): every
+   * sounding voice as a normalized row the watchdog can reason about without
+   * knowing Tone.js internals.
+   */
+  leases() {
+    const rows = [];
+    for (const [voiceId, entry] of this.#voices) {
+      rows.push({
+        leaseId: voiceId,
+        // loop:{player}:{voiceId} → the recorder-local voiceId, else the pad.
+        voiceId: String(voiceId).startsWith('loop:') ? String(voiceId).split(':').slice(2).join(':') : entry.pad,
+        owner: entry.owner,
+        kind: entry.kind,
+        gen: entry.gen,
+        stale: entry.gen !== (this.#ownerGen.get(entry.owner) ?? 0),
+        attackedAt: entry.attackedAt,
+        deadlineSteps: entry.deadlineSteps,
+        deadlineAbs: entry.deadlineAbs,
+      });
+    }
+    return rows;
+  }
+
+  /** Current owner generation — leases written before the last bump are stale. */
+  genOf(owner) {
+    return this.#ownerGen.get(owner) ?? 0;
+  }
+
+  /** Invalidate every lease the owner writes from now on's view of history. */
+  bumpGen(owner) {
+    this.#ownerGen.set(owner, (this.#ownerGen.get(owner) ?? 0) + 1);
+  }
+
+  /**
+   * The owner's live voices — `smp:{owner}:` only. Recorded `loop:{owner}:`
+   * voices survive a departing player by design (peer:leave keeps the loop).
+   */
+  releaseOwner(owner) {
+    const n = this.#voices.size;
+    this.releaseMatching(`smp:${owner}:`);
+    this.bumpGen(owner);
+    return n - this.#voices.size;
+  }
+
   /** Retune one pad. A voice that is still sounding follows the new values. */
   setParams(id, { pitch, stretch, volume } = {}) {
     const pad = this.#pads.get(id);
@@ -614,7 +676,7 @@ export class PadSampler {
    * optional voice key so gate pads can be released individually; `phase`
    * and `cycle` land sync pads on the caller's playhead.
    */
-  trigger(id, { time, id: voiceId, phase, cycle } = {}) {
+  trigger(id, { time, id: voiceId, phase, cycle, untilSteps } = {}) {
     this.#ensureLoad();
     const pad = this.#pads.get(id);
     if (!pad?.buffer) {
@@ -623,7 +685,7 @@ export class PadSampler {
         // here. A pad whose earlier load failed gets its retry kicked by the
         // same tap; the parked entry dies only if that retry fails too.
         if (!pad.loading) this.#loadPad(pad);
-        this.#pending.set(voiceId ?? `${id}:tap`, { id, opts: { time, id: voiceId, phase, cycle }, at: performance.now() });
+        this.#pending.set(voiceId ?? `${id}:tap`, { id, opts: { time, id: voiceId, phase, cycle, untilSteps }, at: performance.now() });
       }
       return false;
     }
@@ -735,7 +797,22 @@ export class PadSampler {
     slot.sounding = true;
     if (voiceId) {
       slot.voiceId = voiceId;
-      this.#voices.set(voiceId, { pad: id, slot });
+      const owner = leaseOwnerOf(voiceId);
+      const kind = String(voiceId).startsWith('loop:') ? 'loop' : pad.spec.mode === 'gate' ? 'live' : 'oneshot';
+      this.#voices.set(voiceId, {
+        pad: id,
+        slot,
+        owner,
+        kind,
+        gen: this.#ownerGen.get(owner) ?? 0,
+        attackedAt: when,
+        // 'untilSteps' is the recorder's span in 16th steps — the watchdog
+        // resolves it against the live step size so a bpm drop never
+        // amputates a tail.
+        deadlineSteps: kind === 'loop' && untilSteps != null && Number.isFinite(Number(untilSteps)) ? Number(untilSteps) : null,
+        // A one-shot is self-terminating at buffer end — watchdog margin on top.
+        deadlineAbs: kind === 'oneshot' ? when + (pad.buffer.duration ?? 0) * pad.params.stretch + 0.5 : null,
+      });
     }
     this.#emitVoice(pad);
     this.onFire?.(id);
@@ -759,19 +836,25 @@ export class PadSampler {
   /**
    * End a gate pad by name: every live voice that is not a recorded loop
    * hit fades over the pad's release window. Trigger pads ignore this.
+   * `owner` scopes the release to one player's `smp:{owner}:{id}:` voices —
+   * a finger lift must never cut another player's hold on the same pad.
    */
-  releasePad(id, time) {
+  releasePad(id, time, { owner } = {}) {
     this.#ensureLoad();
+    const owned = (key) =>
+      !String(key).startsWith('loop:') && (!owner || String(key).startsWith(`smp:${owner}:${id}:`));
     for (const [key, entry] of this.#pending) {
       // A finger lift cancels only ITS queued hits — a recorded loop hit
       // parked mid-decode is not the finger's to release.
-      if (entry.id === id && !String(key).startsWith('loop:')) this.#pending.delete(key);
+      if (entry.id === id && owned(key)) this.#pending.delete(key);
     }
     const pad = this.#pads.get(id);
     if (pad?.spec.mode !== 'gate') return;
     const when = time ?? this.#tone.immediate();
     for (const slot of pad.pool) {
-      if (this.#slotActive(slot) && !String(slot.voiceId || '').startsWith('loop:')) {
+      const voiceId = String(slot.voiceId || '');
+      const owned = !voiceId.startsWith('loop:') && (!owner || voiceId.startsWith(`smp:${owner}:${id}:`));
+      if (this.#slotActive(slot) && owned) {
         this.#stopSlot(slot, when);
       }
     }
@@ -828,6 +911,7 @@ export class PadSampler {
     for (const pad of this.#pads.values()) {
       for (const slot of pad.pool) this.#stopSlot(slot, when);
     }
+    for (const entry of this.#voices.values()) this.bumpGen(entry.owner);
     this.#voices.clear();
   }
 

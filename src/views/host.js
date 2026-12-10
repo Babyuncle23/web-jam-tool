@@ -5,6 +5,7 @@
  */
 
 import { AudioEngine, DEFAULT_MASTER_GAIN } from '../audio/engine.js';
+import { createVoiceWatchdog } from '../audio/voice-watchdog.js';
 /** Host-only modules parsed on first use, then shared. */
 const lazyModules = new Map();
 function lazyImport(spec) {
@@ -386,6 +387,20 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   }
 
   const padFingers = new Map();
+  /**
+   * Roll auditions held right now — `preview:{peer}:{pointer}` → midi. The
+   * watchdog's finger-record oracle: a live/preview synth lease outliving
+   * its record by a beat is a stuck note, not a held one.
+   */
+  const previewHolds = new Map();
+  /** peerId → last inbound packet ms — the watchdog's guest-liveness TTL. */
+  const lastHeard = new Map();
+  let watchdog = null;
+
+  /** Any inbound packet proves the peer is alive. */
+  function heardPeer(peerId) {
+    if (peerId) lastHeard.set(peerId, Date.now());
+  }
 
   function sameInstrument(instrument) {
     return normalizeInstrument(instrument) === normalizeInstrument(state.instrument);
@@ -1812,7 +1827,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     if (!audio || !SAMPLE_BANK.some((sample) => sample.id === sampleId)) return false;
     // A hit never knocks a held FX gesture off: the pad modes are exclusive,
     // so the holder can only be another peer whose finger is still down.
-    audio.sampler.trigger(sampleId, { id: `smp:${peerId}:${liveHitSeq++}`, ...sampleLoopClock() });
+    audio.sampler.trigger(sampleId, { id: `smp:${peerId}:${sampleId}:${liveHitSeq++}`, ...sampleLoopClock() });
     const wrote = record && recorderFor(peerId)?.captureHit(sampleId, lagMs);
     if (wrote) {
       markLoopDirty(peerId);
@@ -1913,7 +1928,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     params: (id) => state.sampleParams[id],
     onHit: (id) => fireSample('host', id),
     onRelease: (id) => {
-      audio?.sampler.releasePad(id);
+      audio?.sampler.releasePad(id, undefined, { owner: 'host' });
       // The gate's 'up' lands at the real release spot — not the grid.
       if (recorderFor('host')?.captureRelease(id)) refreshLoops(true);
     },
@@ -2961,12 +2976,14 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   }
 
   function previewRoll(down, midi, pointerId, peerId = 'host', instrument = state.instrument) {
-    if (!audio?.synth || !Number.isFinite(Number(midi))) return;
     const id = `preview:${peerId}:${pointerId ?? 0}`;
     if (!down) {
-      audio.synth.release(id);
+      previewHolds.delete(id);
+      audio?.synth.release(id);
       return;
     }
+    if (!audio?.synth || !Number.isFinite(Number(midi))) return;
+    previewHolds.set(id, Number(midi));
     audio.synth.attack({
       id,
       x: 0.5,
@@ -3811,6 +3828,17 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
         sampler: partial.sampler,
         loops: new Map(),
       };
+      watchdog?.stop();
+      watchdog = createVoiceWatchdog({
+        synth: audio.synth,
+        sampler: audio.sampler,
+        loops: () => audio?.loops,
+        transportRunning: () => audio?.engine.transportRunning,
+        isHeld: (id) => padFingers.has(id) || previewHolds.has(id),
+        lastHeard: () => lastHeard,
+        clock: () => (audio.engine.audibleTime ? audio.engine.audibleTime() : audio.engine.tone.immediate()),
+      });
+      watchdog.start();
       applyStoredEffects();
       applyMix();
       applyMasterFx({ prime: true });
@@ -4723,6 +4751,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     if (audio.engine.transportRunning) {
       audio.engine.stopTransport();
       audio.synth.releaseMatching('loop:');
+      // boombap (gate + source.loop=true) rings forever without this — Stop
+      // must silence recorded sampler voices exactly like synth ones.
+      audio.sampler.releaseMatching('loop:');
       // The clock reset to tick 0: re-anchor every loop strip into the first
       // cycle, or a note armed at bar N stays silent for N bars after resume.
       for (const recorder of audio.loops.values()) recorder.rearm();
@@ -4814,6 +4845,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   applyPadTuning(state.padMode);
 
   function handleTouch(data) {
+    heardPeer(data?.peerId);
     const id = `${data.peerId}:${data.id}`;
     soundTouch({ ...data, id });
     if (data.type !== 'move') {
@@ -4947,6 +4979,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   }
 
   function handleControl(data) {
+    heardPeer(data?.peerId);
     if (data.masterHold) applyGuestHold(data);
     if (data.masterFx) applyGuestMaster(data);
     if (data.drumSet) applyGuestDrumSet(data);
@@ -4966,7 +4999,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     if (data.samplePreview) fireSample(data.peerId, String(data.samplePreview), { record: false });
     if (data.sampleRelease) {
       const releaseId = String(data.sampleRelease);
-      audio?.sampler.releasePad(releaseId);
+      // Owner-scoped: a guest's finger-up must not cut another player's
+      // still-held hit on the same pad.
+      audio?.sampler.releasePad(releaseId, undefined, { owner: data.peerId || 'guest' });
       if (recorderFor(data.peerId)?.captureRelease(releaseId, data.lagMs)) {
         markLoopDirty(data.peerId);
         refreshLoops(true);
@@ -5155,6 +5190,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       if (id.startsWith(prefix)) paintTouch(id, null);
     }
     audio?.synth.releaseMatching(prefix);
+    for (const id of [...previewHolds.keys()]) {
+      if (id.startsWith(`preview:${prefix}`)) previewHolds.delete(id);
+    }
     // A leaving peer can't hold SOLO or keep a live pad voice ringing.
     setSampleSolo(peerId, false);
     audio?.sampler.releaseMatching(`smp:${peerId}:`);
@@ -5315,10 +5353,12 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   // measure the true guest→host→guest RTT and anchor their playhead /
   // stamps at RTT/2 instead of a self-referential drift estimate.
   socket.on(EVENTS.ping, ({ peerId, t0 } = {}) => {
+    heardPeer(peerId);
     if (peerId && Number.isFinite(Number(t0))) socket.pong(peerId, t0);
   });
   socket.on(EVENTS.peerJoin, ({ peerId, name }) => {
     state.peers.set(peerId, name);
+    heardPeer(peerId);
     setPeers();
     // Full snapshot: a late joiner gets drums and loopNotes too, not just the harmony patch.
     socket.broadcastSnapshot();
@@ -5328,6 +5368,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   socket.on(EVENTS.peerLeave, ({ peerId, name }) => {
     state.peers.delete(peerId);
     setPeers();
+    lastHeard.delete(peerId);
     clearPeer(peerId);
     audio?.synth.releaseMatching(`preview:${peerId}`);
     // A guest who leaves mid-recording never sends the note-off: close their
@@ -5503,6 +5544,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     hostPad.releaseHeld();
     fxFingers.clear();
     samplerUi.releaseAll();
+    previewHolds.clear();
     audio?.sampler.stopAll();
     for (const id of [...state.activeTouches]) paintTouch(id, null);
     setLabel('—');
@@ -5580,6 +5622,28 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
 
   document.addEventListener('visibilitychange', onVisibility);
 
+  /**
+   * Window-level barrier for the cases visibilitychange misses: a blur or
+   * pagehide while the tab still reads 'visible'. Held fingers release NOW
+   * — no park, no transport stop: guests keep playing, and a window that
+   * comes back finds the jam exactly where it was.
+   */
+  function releaseHeldInputs() {
+    hostPad.releaseHeld();
+    fxFingers.clear();
+    samplerUi.releaseAll();
+    // Held roll auditions release too — a blur must not leave a preview
+    // voice pinned open.
+    for (const id of [...previewHolds.keys()]) {
+      if (!id.startsWith('preview:host:')) continue;
+      previewHolds.delete(id);
+      audio?.synth.release(id);
+    }
+  }
+  const onWindowGone = () => releaseHeldInputs();
+  window.addEventListener('pagehide', onWindowGone);
+  window.addEventListener('blur', onWindowGone);
+
   const view = {
     get code() {
       // The session dials in the background — '' until it lands (or 'solo'
@@ -5611,6 +5675,14 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     },
     get socket() {
       return socket;
+    },
+    /** Test hook: the voice watchdog — sweep()/actions expose the kills. */
+    get watchdog() {
+      return watchdog;
+    },
+    /** Test hook: peerId → last inbound ms — the watchdog's TTL input. */
+    get lastHeard() {
+      return lastHeard;
     },
     get drumSteps() {
       return state.drumSteps;
@@ -5677,6 +5749,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       document.removeEventListener('visibilitychange', onVisibility);
       document.removeEventListener('keydown', onTempoEscape);
       window.removeEventListener('pagehide', emergencySave);
+      window.removeEventListener('pagehide', onWindowGone);
+      window.removeEventListener('blur', onWindowGone);
       emergencySave();
       clearTimeout(autosaveTimer);
       autosaveTimer = 0;
@@ -5695,6 +5769,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       drumGrid.destroy();
       hostPad.destroy();
       samplerUi.destroy();
+      watchdog?.stop();
+      watchdog = null;
       if (audio) {
         for (const recorder of audio.loops.values()) recorder.clear();
         audio.drums.dispose();

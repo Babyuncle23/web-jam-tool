@@ -639,9 +639,9 @@ function createMonoVoice(tone, SynthClass, options, destination) {
  */
 function createPooledVoice(tone, SynthClass, options, destination, polyphony, { strum = 0 } = {}) {
   const free = [];
-  const pool = Array.from({ length: polyphony }, () => {
+  const pool = Array.from({ length: polyphony }, (_, index) => {
     const synth = new SynthClass(options).connect(destination);
-    const slot = { synth, on: false, releasedAt: -Infinity };
+    const slot = { synth, on: false, releasedAt: -Infinity, index, freq: 0 };
     free.push(slot);
     return slot;
   });
@@ -733,6 +733,7 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony, { 
         // needs a nudge or the throw kills the rest of the chord.
         const at = Math.max(when + index * stagger, (slot.at ?? 0) + 0.0001);
         slot.at = at;
+        slot.freq = frequency;
         slot.synth.triggerAttack(frequency, at, velocity);
         slot.on = true;
         slots.push(slot);
@@ -759,10 +760,37 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony, { 
       }
       held.clear();
     },
-    /** Live cap on checked-out slots; the pool itself never changes size. */
+    /**
+     * Live cap on checked-out slots; the pool itself never changes size.
+     * Shrinking soft-releases the most recently attacked slots until the
+     * sounding count fits the cap — the newest voice's envelope is still
+     * ramping, so cutting it costs the least — and the dropped
+     * {id, frequency} pairs come back so the caller can prune its finger
+     * maps. releaseMatching/silence sweep `held` wholesale, so they already
+     * cover every allocated slot regardless of cap.
+     */
     setPolyphony(next) {
       cap = Math.max(1, Math.min(pool.length, Math.round(Number(next)) || pool.length));
-      return cap;
+      const when = tone.immediate();
+      const dropped = [];
+      let sounding = 0;
+      for (const slots of held.values()) sounding += slots.length;
+      let excess = sounding - cap;
+      if (excess <= 0) return { cap, dropped };
+      const all = [];
+      for (const [id, slots] of held.entries()) for (const slot of slots) all.push({ id, slot });
+      all.sort((a, b) => (b.slot.at ?? 0) - (a.slot.at ?? 0));
+      for (const { id, slot } of all) {
+        if (excess <= 0) break;
+        excess -= 1;
+        dropped.push({ id, frequency: slot.freq });
+        releaseSlot(slot, when);
+        const slots = held.get(id);
+        const i = slots?.indexOf(slot) ?? -1;
+        if (i >= 0) slots.splice(i, 1);
+        if (slots && !slots.length) held.delete(id);
+      }
+      return { cap, dropped };
     },
     /** Retunes the release tail on every slot — lite shortens the pad tail. */
     setRelease(seconds) {
@@ -777,6 +805,27 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony, { 
   };
 }
 
+/**
+ * Voice-lease contract (the Chat-4 seam): every engine reports its sounding
+ * voices as { leaseId, voiceId, owner, kind, gen, stale, attackedAt,
+ * deadlineSteps } rows. Owner and kind come out of the id namespace:
+ *   'loop:{player}:{voiceId}' → loop playback (deadlineSteps = recorder span)
+ *   'preview:{player}:{n}'    → roll auditions
+ *   '{player}:{pointerId}'    → live fingers ('host:' for the host's own)
+ */
+function leaseOwnerOf(id) {
+  const parts = String(id ?? '').split(':');
+  if (parts[0] === 'loop' || parts[0] === 'preview') return parts[1] || 'host';
+  return parts[0] || 'host';
+}
+
+function leaseKindOf(id) {
+  const head = String(id ?? '').split(':')[0];
+  if (head === 'loop') return 'loop';
+  if (head === 'preview') return 'preview';
+  return 'live';
+}
+
 export class TouchSynth {
   #tone;
   #voices;
@@ -787,7 +836,9 @@ export class TouchSynth {
   #scale = 'major';
   #mode = 'single';
   #range = 12;
-  /** @type {Map<string, { instrument: string, frequencies: number[], midis: number[], rootMidi: number, degree: number, direction: string, y: number, chordGroup?: string }>} */
+  /** owner → generation: silence()/releaseOwner() bump it; pre-bump leases report stale. */
+  #ownerGen = new Map();
+  /** @type {Map<string, { instrument: string, frequencies: number[], midis: number[], rootMidi: number, degree: number, direction: string, y: number, chordGroup?: string, owner: string, kind: string, gen: number, attackedAt: number, deadlineSteps: number|null }>} */
   #active = new Map();
   /** Bass notes that are still held. A shorter note can cover a longer one; the longer one stays here. */
   #bassNotes = new Map();
@@ -1053,7 +1104,25 @@ export class TouchSynth {
   }
 
   /**
-   * @param {{ id?: string, x: number, y: number, mode?: string, instrument?: string, direction?: string, time?: number, chordGroup?: string }} touch
+   * Lease bookkeeping for one attack: owner/kind/gen come from the id
+   * namespace, `attackedAt` is the (possibly future) render time, and
+   * `untilSteps` — the recorder's span in 16th steps — arms the watchdog
+   * deadline only for `loop:` voices. Live fingers carry no deadline.
+   */
+  #leaseFields(id, touch, when) {
+    const owner = leaseOwnerOf(id);
+    const kind = leaseKindOf(id);
+    return {
+      owner,
+      kind,
+      gen: this.#ownerGen.get(owner) ?? 0,
+      attackedAt: when,
+      deadlineSteps: kind === 'loop' && touch?.untilSteps != null && Number.isFinite(Number(touch.untilSteps)) ? Number(touch.untilSteps) : null,
+    };
+  }
+
+  /**
+   * @param {{ id?: string, x: number, y: number, mode?: string, instrument?: string, direction?: string, time?: number, chordGroup?: string, untilSteps?: number }} touch
    * @returns {ReturnType<typeof resolveGesture>}
    */
   attack(touch = {}) {
@@ -1078,6 +1147,7 @@ export class TouchSynth {
         direction: gesture.direction,
         y: clamp01(touch.y),
         chordGroup: group,
+        ...this.#leaseFields(id, touch, when),
       });
       return gesture;
     }
@@ -1094,6 +1164,7 @@ export class TouchSynth {
         degree: gesture.degree,
         direction: gesture.direction,
         y: clamp01(touch.y),
+        ...this.#leaseFields(id, touch, when),
       });
       return gesture;
     }
@@ -1107,6 +1178,7 @@ export class TouchSynth {
       degree: gesture.degree,
       direction: gesture.direction,
       y: clamp01(touch.y),
+      ...this.#leaseFields(id, touch, when),
     });
     return gesture;
   }
@@ -1139,6 +1211,11 @@ export class TouchSynth {
         degree: gesture.degree,
         direction: gesture.direction,
         y: clamp01(touch.y),
+        owner: current.owner,
+        kind: current.kind,
+        gen: current.gen,
+        attackedAt: current.attackedAt,
+        deadlineSteps: current.deadlineSteps,
       });
       if (this.#bassLead === id) this.#voices.bass.trigger(gesture.frequencies, when, velocity);
       return gesture;
@@ -1186,6 +1263,7 @@ export class TouchSynth {
     for (const id of [...this.#active.keys()]) {
       if (!String(id).startsWith(prefix)) continue;
       const active = this.#active.get(id);
+      if (active?.owner !== undefined) this.bumpGen(active.owner);
       this.#active.delete(id);
       this.#chopped.delete(id);
       if (active?.instrument === 'bass') {
@@ -1210,11 +1288,56 @@ export class TouchSynth {
 
   /** Drop every oscillator, including ones the finger map no longer knows about. */
   silence() {
+    for (const active of this.#active.values()) this.bumpGen(active.owner);
     this.#active.clear();
     this.#bassNotes.clear();
     this.#bassLead = null;
     this.#chopped.clear();
     for (const voice of Object.values(this.#voices)) voice.silence?.();
+  }
+
+  /**
+   * Voice-lease contract: every sounding voice as a normalized row the
+   * watchdog can reason about without Tone.js internals (see leaseKindOf).
+   */
+  leases() {
+    const rows = [];
+    for (const [id, active] of this.#active) {
+      rows.push({
+        leaseId: id,
+        // loop:{player}:{voiceId} → the recorder-local voiceId, else the id.
+        voiceId: active.kind === 'loop' ? String(id).split(':').slice(2).join(':') : id,
+        owner: active.owner,
+        kind: active.kind,
+        gen: active.gen,
+        stale: active.gen !== (this.#ownerGen.get(active.owner) ?? 0),
+        attackedAt: active.attackedAt,
+        deadlineSteps: active.deadlineSteps,
+      });
+    }
+    return rows;
+  }
+
+  /** Current owner generation — leases written before the last bump are stale. */
+  genOf(owner) {
+    return this.#ownerGen.get(owner) ?? 0;
+  }
+
+  /** Invalidate the owner's lease lineage: post-bump strays report stale. */
+  bumpGen(owner) {
+    this.#ownerGen.set(owner, (this.#ownerGen.get(owner) ?? 0) + 1);
+  }
+
+  /**
+   * The owner's live voices — `{owner}:` fingers and `preview:{owner}` rolls.
+   * Recorded `loop:{owner}:` voices survive a departing player by design.
+   */
+  releaseOwner(owner) {
+    const n = this.#active.size;
+    this.releaseMatching(`${owner}:`);
+    this.releaseMatching(`preview:${owner}`);
+    this.bumpGen(owner);
+    return n - this.#active.size;
   }
 
   /**
@@ -1227,7 +1350,25 @@ export class TouchSynth {
     const caps = lite
       ? { pad: 8, organ: 8, kalimba: 5, synth: 6 }
       : { pad: 16, organ: 16, kalimba: 8, synth: 12 };
-    for (const [instrument, n] of Object.entries(caps)) this.#voices[instrument]?.setPolyphony?.(n);
+    for (const [instrument, n] of Object.entries(caps)) {
+      const result = this.#voices[instrument]?.setPolyphony?.(n);
+      // Prune #active for voices the shrink just released: the finger's row
+      // drops the freed slot's pitch, and an emptied row disappears so the
+      // watchdog and soundingNotes() see the truth.
+      for (const { id, frequency } of result?.dropped ?? []) {
+        const active = this.#active.get(id);
+        if (!active) continue;
+        const at = active.frequencies.indexOf(frequency);
+        if (at >= 0) {
+          active.frequencies.splice(at, 1);
+          active.midis?.splice(at, 1);
+        }
+        if (!active.frequencies.length) {
+          this.#active.delete(id);
+          this.#chopped.delete(id);
+        }
+      }
+    }
     this.#voices.pad?.setRelease?.(lite ? 1.4 : 2.2);
     return lite;
   }
@@ -1384,6 +1525,28 @@ export class PerformanceRecorder {
       if (event.type === 'on' && storedInstrument(event.instrument) === target) return true;
     }
     return false;
+  }
+
+  /**
+   * Does a recorded voice still exist? A lease's voiceId may carry the
+   * `~`/`@`/`@@` descendant suffixes `#perform` mints — they all answer for
+   * their base voice. The watchdog uses this to tell a loop voice from an
+   * orphan with no score left behind it.
+   */
+  hasVoice(voiceId) {
+    if (!voiceId) return false;
+    if (this.#byVoice.has(voiceId)) return true;
+    const base = String(voiceId).split(/[@~]/)[0];
+    if (this.#byVoice.has(base)) return true;
+    for (const key of this.#byVoice.keys()) {
+      if (key.startsWith(`${base}~`) || key.startsWith(`${base}@`)) return true;
+    }
+    return false;
+  }
+
+  /** Seconds one full loop takes at the live transport tempo. */
+  get loopSeconds() {
+    return this.#loopSteps * this.stepSeconds;
   }
 
   /** Length of one 16th note at the current tempo, in seconds. */
@@ -2283,7 +2446,11 @@ export class PerformanceRecorder {
     if (step < 0) step += this.#loopSteps;
     const events = this.#byStep.get(step);
     if (!events) return;
-    for (const event of events) this.#perform(event, time);
+    // 'up' events always perform before 'on' events on the same step: an
+    // on-before-up ordering on the shared mono bass would release the NEW
+    // attack 0.5 ms after it fired. Bucket order inside each class is kept.
+    for (const event of events) if (event.type === 'up') this.#perform(event, time);
+    for (const event of events) if (event.type !== 'up') this.#perform(event, time);
   }
 
   /** Schedule the loop again after the audio clock was parked. */
@@ -2299,14 +2466,22 @@ export class PerformanceRecorder {
   /** Audio-clock time when this bass strip ends, matching the roll length. */
   #bassUntil(event, time) {
     if (normalizeInstrument(event.instrument) !== 'bass') return undefined;
+    return time + this.#eventUntilSteps(event) * this.stepSeconds;
+  }
+
+  /**
+   * This 'on's recorded span in 16th steps (release frac included) — the
+   * watchdog deadline. The step count is fixed at record time; the seconds
+   * are resolved against the live bpm so a tempo drop never amputates it.
+   */
+  #eventUntilSteps(event) {
     const up = this.#byVoice.get(event.voiceId)?.up;
     let span = 1;
     if (up && up.step !== event.step) {
-      span = up.step - event.step;
+      span = up.step - event.step + (up.frac || 0);
       if (span <= 0) span += this.#loopSteps;
     }
-    span = Math.max(1, Math.min(this.#loopSteps, span));
-    return time + span * this.stepSeconds;
+    return Math.max(1, Math.min(this.#loopSteps, span));
   }
 
   /** A note-on only sounds once its note-off exists; an open take has none yet. */
@@ -2366,6 +2541,9 @@ export class PerformanceRecorder {
           id,
           phase: event.step * this.stepSeconds,
           cycle: this.#loopSteps * this.stepSeconds,
+          // A gate pad's lease deadline is its recorded span; a one-shot
+          // rings to its buffer end instead, so it carries no steps bound.
+          untilSteps: sampleMode(event.sample) === 'gate' ? this.#eventUntilSteps(event) : null,
         });
       return;
     }
@@ -2389,6 +2567,7 @@ export class PerformanceRecorder {
       midi: event.midi,
       time,
       until: this.#bassUntil(event, time),
+      untilSteps: this.#eventUntilSteps(event),
       chordGroup: event.group || undefined,
     });
   }

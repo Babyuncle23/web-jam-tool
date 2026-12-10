@@ -2783,6 +2783,28 @@ export async function createControllerView({ code, name } = {}) {
   placeLandscapeChrome();
   landscapeMq.addEventListener('change', placeLandscapeChrome);
 
+  /**
+   * Lifecycle barrier: a hidden/blurred/frozen page may never deliver the
+   * finger-up — releaseHeld emits every held pointer's onEnd NOW, while the
+   * socket is still alive: reliable 'up' touches (the recorder closes the
+   * take), sampler-pad releases, FX-hold off via driveFxPad, and local cue
+   * voices silenced. Nothing here flips state — a page that comes back
+   * finds the jam exactly where the player left it.
+   */
+  function releaseEverything() {
+    pad.releaseHeld();
+    fxFingers.clear();
+    samplerUi.releaseAll();
+    cueSynth?.silence();
+  }
+  const onLifecycleGone = () => releaseEverything();
+  const onLifecycleHidden = () => {
+    if (document.visibilityState === 'hidden') releaseEverything();
+  };
+  document.addEventListener('visibilitychange', onLifecycleHidden);
+  window.addEventListener('pagehide', onLifecycleGone);
+  window.addEventListener('blur', onLifecycleGone);
+
   const view = {
     get code() {
       return joined.code;
@@ -2820,10 +2842,14 @@ export async function createControllerView({ code, name } = {}) {
         on: state.cue.on,
         ctxState: cueSynth?.state ?? 'none',
         attacks: cueSynth?.attackCount ?? 0,
+        voices: cueSynth?.activeVoices ?? 0,
       };
     },
     destroy() {
       landscapeMq.removeEventListener('change', placeLandscapeChrome);
+      document.removeEventListener('visibilitychange', onLifecycleHidden);
+      window.removeEventListener('pagehide', onLifecycleGone);
+      window.removeEventListener('blur', onLifecycleGone);
       document.removeEventListener('keydown', onTempoEscape);
       clearPop?.close();
       pad.destroy();

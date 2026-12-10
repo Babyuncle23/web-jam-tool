@@ -476,6 +476,341 @@ await sleep(200);
 await page.evaluate(() => document.getElementById('btn-transport').click()); // final stop
 record('transport stop/start race (organ)', await checkStuck(page, 600));
 
+/* ================= Phase 2: lease contract, watchdog, barriers =================
+ * The scenarios below assert on the engines' lease tables and the watchdog
+ * action log — a lease row IS the voice's record of why it may sound.
+ */
+
+const leaseTables = () =>
+  page.evaluate(() => ({
+    synth: globalThis.__jam.audio.synth.leases(),
+    sampler: globalThis.__jam.audio.sampler.leases(),
+  }));
+const leaseCount = (tables, pred) => tables.synth.concat(tables.sampler).filter(pred).length;
+
+async function waitLease(pred, timeout = 12000) {
+  return page
+    .waitForFunction(
+      (body) => {
+        const t = globalThis.__jam?.audio;
+        if (!t) return false;
+        const rows = t.synth.leases().concat(t.sampler.leases());
+        // eslint-disable-next-line no-new-func
+        return rows.some(new Function('l', `return ${body}`));
+      },
+      { timeout },
+      pred,
+    )
+    .then(() => true)
+    .catch(() => false);
+}
+
+// --- S1: a recorded boombap gate loop must die on transport Stop -------
+await page.evaluate(() => document.getElementById('btn-transport').click()); // start
+await sleep(500);
+await page.evaluate(() => document.getElementById('btn-loop').click()); // arm rec
+await sleep(200);
+await page.evaluate(() => {
+  document
+    .querySelector('.sampler [data-sample="boombap"]')
+    .dispatchEvent(new PointerEvent('pointerdown', { pointerId: 91, bubbles: true, pointerType: 'touch', button: 0 }));
+});
+await sleep(800);
+await page.evaluate(() => {
+  window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 91, bubbles: true, pointerType: 'touch', button: 0 }));
+});
+await page.evaluate(() => document.getElementById('btn-loop').click()); // disarm
+const s1Playing = await waitLease(`l.kind === 'loop'`, 14000);
+// The hit may still be decoding — give the loop voice every chance to appear.
+await sleep(1500);
+const s1Before = leaseCount(await leaseTables(), (l) => l.kind === 'loop' && String(l.leaseId).startsWith('loop:'));
+await page.evaluate(() => document.getElementById('btn-transport').click()); // STOP
+await sleep(900);
+const s1After = leaseCount(await leaseTables(), (l) => l.kind === 'loop');
+record(
+  'S1 boombap loop dies on Stop',
+  (s1Playing || s1Before > 0) && s1After === 0 ? [] : [`loopAppeared=${s1Playing} before=${s1Before} after=${s1After}`],
+);
+await pressClear(page);
+await sleep(300);
+
+// --- S5: owner-scoped releasePad — a host release must not cut a guest --
+// boombap is the loop-forever gate pad: a held voice still rings at check
+// time, so a natural buffer end cannot masquerade as a release. Same-pad
+// triggers choke each other, so the real hole is ORDER: host holds first,
+// the guest's later hit chokes the host voice, then the host's finger-up
+// must release only its own (already choked) lineage — the guest's still-
+// ringing voice survives.
+await page.evaluate(() => {
+  document
+    .querySelector('.sampler [data-sample="boombap"]')
+    .dispatchEvent(new PointerEvent('pointerdown', { pointerId: 92, bubbles: true, pointerType: 'touch', button: 0 }));
+});
+await sleep(250);
+// Stamp liveness for the synthetic owner — otherwise the watchdog's
+// dead-owner TTL (correctly) sweeps it mid-test.
+await page.evaluate(() => {
+  globalThis.__jam.lastHeard.set('guestX', Date.now());
+  globalThis.__jam.audio.sampler.trigger('boombap', { id: 'smp:guestX:boombap:1', phase: 0, cycle: 4 });
+});
+const s5Armed = await waitLease(`l.leaseId === 'smp:guestX:boombap:1'`, 14000);
+await page.evaluate(() => {
+  window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 92, bubbles: true, pointerType: 'touch', button: 0 }));
+});
+await sleep(400);
+const s5 = await leaseTables();
+const s5Guest = leaseCount(s5, (l) => l.owner === 'guestX');
+const s5Host = leaseCount(s5, (l) => l.owner === 'host' && String(l.leaseId).startsWith('smp:'));
+record('S5 owner-scoped releasePad', s5Armed && s5Guest >= 1 && s5Host === 0 ? [] : [`armed=${s5Armed} guest=${s5Guest} host=${s5Host}`]);
+await page.evaluate(() => globalThis.__jam.audio.sampler.releaseMatching('smp:guestX:'));
+
+// --- Host barrier: blur releases held fingers (no park) ------------------
+await page.evaluate(() => document.getElementById('btn-transport').click()); // running again
+await sleep(400);
+await pickInstrument(page, 'organ');
+await page.evaluate(firePointer, 'pointerdown', 3, 0.45, 0.5);
+await sleep(300);
+const blurBefore = leaseCount(await leaseTables(), (l) => l.owner === 'host' && l.kind === 'live');
+await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+await sleep(500);
+const blurAfter = leaseCount(await leaseTables(), (l) => l.owner === 'host' && l.kind === 'live');
+record('host blur releases held fingers', blurBefore === 1 && blurAfter === 0 ? [] : [`before=${blurBefore} after=${blurAfter}`]);
+
+// --- Watchdog: dead owner -------------------------------------------------
+// A lease whose owner never spoke gets swept by the TTL path.
+await page.evaluate(() => {
+  globalThis.__jam.audio.synth.attack({ id: 'ghostPeer:1', x: 0.5, y: 0.5, instrument: 'organ', mode: 'single' });
+});
+const deadBefore = leaseCount(await leaseTables(), (l) => l.owner === 'ghostPeer');
+await sleep(1200);
+const deadAfter = leaseCount(await leaseTables(), (l) => l.owner === 'ghostPeer');
+record('watchdog dead-owner sweep', deadBefore === 1 && deadAfter === 0 ? [] : [`before=${deadBefore} after=${deadAfter}`]);
+
+// --- Watchdog: finger orphan (host lease with no finger record) -----------
+// attack() bypasses soundTouch, so padFingers never sees host:901 — the
+// ~1 s orphan grace must pass, then the sweep cuts it.
+await page.evaluate(() => {
+  globalThis.__jam.audio.synth.attack({ id: 'host:901', x: 0.5, y: 0.5, instrument: 'organ', mode: 'single' });
+});
+await sleep(400);
+const orphanEarly = leaseCount(await leaseTables(), (l) => l.leaseId === 'host:901');
+// orphanSec + one sweep period + audible-clock slack.
+await sleep(1900);
+const orphanLate = leaseCount(await leaseTables(), (l) => l.leaseId === 'host:901');
+record('watchdog finger-orphan', orphanEarly === 1 && orphanLate === 0 ? [] : [`early=${orphanEarly} late=${orphanLate}`]);
+
+// --- Watchdog: stale generation -------------------------------------------
+// bumpGen marks the whole lineage dead on arrival; the sweep collects it.
+// The stale flag is read inside the same evaluate — JS is single-threaded,
+// so the interval sweep cannot interleave and clear the row first.
+const staleFlag = await page.evaluate(() => {
+  globalThis.__jam.audio.synth.attack({ id: 'host:902', x: 0.5, y: 0.5, instrument: 'organ', mode: 'single' });
+  globalThis.__jam.audio.synth.bumpGen('host');
+  return globalThis.__jam.audio.synth.leases().some((l) => l.leaseId === 'host:902' && l.stale);
+});
+await sleep(900);
+const staleLeft = leaseCount(await leaseTables(), (l) => l.leaseId === 'host:902');
+// host:902 is also a finger-orphan — either reason may take it; what matters
+// is that it is gone and marked stale before the kill.
+record('watchdog stale-gen sweep', staleFlag && staleLeft === 0 ? [] : [`stale=${staleFlag} left=${staleLeft}`]);
+
+// --- Watchdog: loop-stopped ------------------------------------------------
+// A loop lease must not ring while the transport stands still.
+await page.evaluate(() => {
+  globalThis.__jam.audio.synth.attack({ id: 'loop:host:wdstop', x: 0.5, y: 0.5, instrument: 'organ', mode: 'single', untilSteps: 4 });
+});
+// stop the transport so the 'loop-stopped' rule is what fires (transport is
+// currently running from the blur test).
+await page.evaluate(() => document.getElementById('btn-transport').click()); // stop
+await sleep(900);
+const stopLeft = leaseCount(await leaseTables(), (l) => l.leaseId === 'loop:host:wdstop');
+record('watchdog loop-stopped', stopLeft === 0 ? [] : [`left=${stopLeft}`]);
+
+// --- Watchdog: loop-orphan (voice the recorder no longer carries) ---------
+await page.evaluate(() => document.getElementById('btn-transport').click()); // start
+await sleep(500);
+await page.evaluate(() => {
+  globalThis.__jam.audio.synth.attack({ id: 'loop:host:wdorphan', x: 0.5, y: 0.5, instrument: 'organ', mode: 'single', untilSteps: 4 });
+});
+await sleep(400);
+const loopOrphanEarly = leaseCount(await leaseTables(), (l) => l.leaseId === 'loop:host:wdorphan');
+// orphanSec + one sweep period + audible-clock slack — the kill can land as
+// late as ~attack+1.8 s.
+await sleep(2200);
+const loopOrphanLate = leaseCount(await leaseTables(), (l) => l.leaseId === 'loop:host:wdorphan');
+record('watchdog loop-orphan', loopOrphanEarly === 1 && loopOrphanLate === 0 ? [] : [`early=${loopOrphanEarly} late=${loopOrphanLate}`]);
+
+// --- Watchdog: loop-deadline (missed 'up', real recorded voice) -----------
+// Record one short organ note, then impersonate its loop voice with an
+// attack stamped far in the past — its deadline is already blown.
+await page.evaluate(() => document.getElementById('btn-loop').click()); // arm
+await sleep(200);
+await page.evaluate(firePointer, 'pointerdown', 4, 0.55, 0.5);
+await sleep(350);
+await page.evaluate(firePointer, 'pointerup', 4, 0.55, 0.5);
+await page.evaluate(() => document.getElementById('btn-loop').click()); // disarm
+const deadlineVoice = await page.evaluate(() => {
+  const events = globalThis.__jam.audio.loops.get('host')?.exportEvents() ?? [];
+  return events.filter((e) => e.type === 'on').at(-1)?.voiceId ?? null;
+});
+await page.evaluate((voiceId) => {
+  const Tone = globalThis.Tone;
+  globalThis.__jam.audio.synth.attack({
+    id: `loop:host:${voiceId}`,
+    x: 0.5,
+    y: 0.5,
+    instrument: 'organ',
+    mode: 'single',
+    time: Tone.now() - 30,
+    untilSteps: 1,
+  });
+}, deadlineVoice);
+await sleep(900);
+// attackedAt in the past marks the impersonated lease; a fresh loop reattack
+// stamps ~now so only the impersonation shows as ancient — count it directly.
+const deadlineStale = await page.evaluate((voiceId) => {
+  const Tone = globalThis.Tone;
+  return globalThis.__jam.audio.synth
+    .leases()
+    .filter((l) => l.leaseId === `loop:host:${voiceId}` && Tone.now() - l.attackedAt > 20).length;
+}, deadlineVoice);
+record('watchdog loop-deadline', deadlineVoice && deadlineStale === 0 ? [] : [`voice=${deadlineVoice} stale=${deadlineStale}`]);
+await pressClear(page);
+await sleep(300);
+
+// --- setPolyphony: shrinking releases slots past the cap + prunes the map -
+// Six kalimba fingers in single mode exceed the lite cap (5); the shrink
+// must release the excess slot and delete the emptied finger row. (Chords
+// can't stack — a new chord chokes same-instrument chords by design.)
+await pickInstrument(page, 'kalimba');
+for (const [pointerId, x] of [
+  [5, 0.12],
+  [6, 0.3],
+  [7, 0.5],
+  [8, 0.68],
+  [9, 0.86],
+  [10, 0.5],
+]) {
+  await page.evaluate(firePointer, 'pointerdown', pointerId, x, 0.5);
+}
+await sleep(350);
+const polyBefore = await page.evaluate(() =>
+  globalThis.__jam.audio.synth
+    .soundingNotes()
+    .filter((n) => n.instrument === 'kalimba')
+    .reduce((sum, n) => sum + n.midis.length, 0),
+);
+await page.evaluate(() => globalThis.__jam.audio.synth.setLite(true));
+await sleep(350);
+const polyAfter = await page.evaluate(() => ({
+  midis: globalThis.__jam.audio.synth
+    .soundingNotes()
+    .filter((n) => n.instrument === 'kalimba')
+    .reduce((sum, n) => sum + n.midis.length, 0),
+  leases: globalThis.__jam.audio.synth.leases().filter((l) => l.owner === 'host' && l.kind === 'live').length,
+}));
+await page.evaluate(() => globalThis.__jam.audio.synth.setLite(false));
+for (const pointerId of [5, 6, 7, 8, 9, 10]) {
+  await page.evaluate(firePointer, 'pointerup', pointerId, 0.5, 0.5);
+}
+record(
+  'setPolyphony shrink releases + prunes',
+  polyBefore === 6 && polyAfter.midis === 5 && polyAfter.leases === 5
+    ? []
+    : [`before=${polyBefore} after=${JSON.stringify(polyAfter)}`],
+);
+record('post-shrink voices settle', await checkStuck(page, 300));
+
+// --- S3: guest lifecycle barrier — a blurred guest sends its ups ---------
+// A second page joins as a controller; holding a pad finger then blurring
+// the guest window must release the host-side voice over the wire.
+const guest = await browser.newPage();
+await guest.setViewport({ width: 390, height: 844 });
+const joinCode = await page.evaluate(() => globalThis.__jam.code);
+await guest.goto(`${BASE_URL}/?role=controller&code=${joinCode}`, { waitUntil: 'domcontentloaded' });
+await guest.waitForFunction(() => document.getElementById('controller-splash').hidden, { timeout: 20000 });
+await sleep(600); // join + first ping round-trip so lastHeard is seeded
+await guest.evaluate(() => {
+  const pad = document.getElementById('pad');
+  const rect = pad.getBoundingClientRect();
+  pad.dispatchEvent(
+    new PointerEvent('pointerdown', {
+      pointerId: 11,
+      clientX: rect.left + rect.width * 0.5,
+      clientY: rect.top + rect.height * 0.5,
+      bubbles: true,
+      pointerType: 'touch',
+      isPrimary: true,
+    }),
+  );
+});
+await sleep(500);
+const guestLive = leaseCount(await leaseTables(), (l) => l.kind === 'live' && l.owner !== 'host' && l.owner !== 'cue');
+await guest.evaluate(() => window.dispatchEvent(new Event('blur')));
+await sleep(900);
+const guestLiveAfter = leaseCount(await leaseTables(), (l) => l.kind === 'live' && l.owner !== 'host' && l.owner !== 'cue');
+record('S3 guest blur releases host voice', guestLive >= 1 && guestLiveAfter === 0 ? [] : [`before=${guestLive} after=${guestLiveAfter}`]);
+
+// --- S3: guest gate pad blurred mid-hold — the smp voice dies over the wire
+// boombap loops while held, so the voice is still sounding when blur lands.
+await guest.evaluate(() => {
+  const pad = document.querySelector('.sampler [data-sample="boombap"]');
+  pad.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 12, bubbles: true, pointerType: 'touch', button: 0 }));
+});
+await waitLease(`l.owner !== 'host' && l.leaseId.startsWith('smp:')`, 8000);
+await sleep(300);
+const gateHold = await leaseTables();
+const gateGuest = leaseCount(gateHold, (l) => l.owner !== 'host' && String(l.leaseId).startsWith('smp:'));
+await guest.evaluate(() => window.dispatchEvent(new Event('blur')));
+await sleep(900);
+const gateAfter = await leaseTables();
+const gateGuestAfter = leaseCount(gateAfter, (l) => l.owner !== 'host' && String(l.leaseId).startsWith('smp:'));
+record('S3 guest blur releases gate pad', gateGuest >= 1 && gateGuestAfter === 0 ? [] : [`guest=${gateGuest}→${gateGuestAfter}`]);
+
+// --- S4: cue-synth silences held voices on hidden -------------------------
+await guest.evaluate(() => document.querySelector('#cue-segment [data-cue="cue"]')?.click());
+await sleep(150);
+await guest.evaluate(() => document.getElementById('controller-cue-start')?.click());
+await sleep(300);
+await guest.evaluate(() => {
+  const pad = document.getElementById('pad');
+  const rect = pad.getBoundingClientRect();
+  pad.dispatchEvent(
+    new PointerEvent('pointerdown', {
+      pointerId: 13,
+      clientX: rect.left + rect.width * 0.5,
+      clientY: rect.top + rect.height * 0.5,
+      bubbles: true,
+      pointerType: 'touch',
+      isPrimary: true,
+    }),
+  );
+});
+await sleep(400);
+const cueBefore = await guest.evaluate(() => globalThis.__jam.cue);
+await guest.evaluate(() => {
+  Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+  Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+});
+await sleep(500);
+const cueAfter = await guest.evaluate(() => globalThis.__jam.cue);
+await guest.evaluate(() => {
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+  window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 13, bubbles: true, pointerType: 'touch' }));
+});
+record('S4 cue silences on hidden', cueBefore.voices >= 1 && cueAfter.voices === 0 ? [] : [`before=${JSON.stringify(cueBefore)} after=${JSON.stringify(cueAfter)}`]);
+
+await guest.close();
+
+// Watchdog actions must be empty of false positives: nothing may kill a
+// voice while everything it guarded was legit (all leftover scenarios above
+// already verified voice-level behaviour).
+const wdActions = await page.evaluate(() => globalThis.__jam.watchdog?.actions ?? []);
+console.log('watchdog actions:', JSON.stringify(wdActions.slice(-14)));
+
 console.log('\nsummary:', report.filter((r) => r.stuck.length).length, 'of', report.length, 'scenarios stuck');
 const diagnostics = await page.evaluate(() => ({
   missed: window.__missed.slice(-20),
