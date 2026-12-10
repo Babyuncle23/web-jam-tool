@@ -122,6 +122,9 @@ export async function createControllerView({ code, name } = {}) {
     recording: false,
     transportRunning: false,
     marks: [],
+    /** Every player's still-open takes (host pushes them per capture) —
+     *  the live overlay paints them while notes stay committed-only. */
+    openMarks: [],
     noteSteps: LOOP_STEPS,
     bpm: 120,
     masterFx: { mode: 'roll', division: '16n', cutoff: 0, hipass: 0, grit: 0, wah: 0, wahSweep: 0, hold: false, dub: 0, dubDiv: '8n', volume: DEFAULT_MASTER_GAIN },
@@ -1171,7 +1174,10 @@ export async function createControllerView({ code, name } = {}) {
     /* A transport stop resets the host's absolute step count to 0 — clear
        the wire-sequence guard or every pulse of the next run would read
        stale (step ≤ old lastWireStep) and the guest clock would freeze. */
-    if (!next) lastWireStep = -1;
+    if (!next) {
+      lastWireStep = -1;
+      if (guestStepTimer) { clearTimeout(guestStepTimer); guestStepTimer = 0; }
+    }
     paintGuestTransport();
   }
 
@@ -1179,7 +1185,7 @@ export async function createControllerView({ code, name } = {}) {
      extrapolates 16ths locally, but only while a sheet, the sampler grid, or
      recorded marks give them something visible to animate. */
   function pulseVisualsNeeded() {
-    return !el.notesSheet.hidden || !el.drumsSheet.hidden || state.padMode === 'sampler' || state.marks.length > 0;
+    return !el.notesSheet.hidden || !el.drumsSheet.hidden || state.padMode === 'sampler' || state.marks.length > 0 || (state.openMarks?.length ?? 0) > 0;
   }
 
   /** The paint work of one tick — wire pulses and local interpolation both
@@ -1252,7 +1258,7 @@ export async function createControllerView({ code, name } = {}) {
      the carrier never free-runs, so there is no slack-band wander and no
      saw-tooth. */
   let guestClock = null; // { base: steps, at: perfMs }
-  let guestDriveRaf = 0;
+  let guestStepTimer = 0;
   /* The extrapolation rate is MEASURED off the wire — ΔwireStep / Δarrival
      time, EMA'd. pulse.bpm (displayBpm on the host) can disagree with the
      transport's true rate (preview drags, restored sessions), and any
@@ -1265,15 +1271,21 @@ export async function createControllerView({ code, name } = {}) {
     const stepMs = wireStepMs || 60000 / Math.min(200, Math.max(40, guestTickBpm)) / 4;
     return guestClock.base + (performance.now() - guestClock.at) / stepMs;
   }
+  /* The carrier free-runs on the compositor — a single step-boundary
+     timer re-anchors its phase via applyPulseStep's currentTime write,
+     at ~4-8Hz instead of a 60-120Hz rAF loop. */
   function ensureGuestDrive() {
-    if (guestDriveRaf || !state.transportRunning || guestClock == null || !pulseVisualsNeeded()) return;
-    guestDriveRaf = requestAnimationFrame(driveGuest);
-  }
-  function driveGuest() {
-    guestDriveRaf = 0;
-    if (!state.transportRunning || guestClock == null || !pulseVisualsNeeded()) return;
-    applyPulseStep(guestClockPos(), true, 0, 0, true);
-    guestDriveRaf = requestAnimationFrame(driveGuest);
+    if (guestStepTimer || !state.transportRunning || guestClock == null || !pulseVisualsNeeded()) return;
+    const stepMs =
+      wireStepMs || 60000 / Math.min(200, Math.max(40, Number(guestTickBpm))) / 4;
+    const local = guestClockPos();
+    const wait = Math.max(20, (1 - (local % 1)) * stepMs);
+    guestStepTimer = setTimeout(() => {
+      guestStepTimer = 0;
+      if (!state.transportRunning || guestClock == null || !pulseVisualsNeeded()) return;
+      applyPulseStep(guestClockPos(), true, 0, 0, true);
+      ensureGuestDrive();
+    }, wait);
   }
 
   socket.on(EVENTS.pulse, ({ step, running, bpm, reliable }) => {
@@ -1857,10 +1869,13 @@ export async function createControllerView({ code, name } = {}) {
       // fall through to the old always-rebuild behaviour.
       if (applied && (!Number.isFinite(version) || version !== seenVersion)) {
         const marks = [];
+        const openMarks = [];
         for (const [owner, entry] of loopPlayers) {
           for (const note of entry?.notes || []) marks.push({ ...note, owner });
+          for (const take of entry?.open || []) openMarks.push({ ...take, owner });
         }
         state.marks = marks;
+        state.openMarks = openMarks;
         syncPadMarks();
         syncClearEnabled();
         samplerUi.refreshErase();
@@ -2441,24 +2456,32 @@ export async function createControllerView({ code, name } = {}) {
     if (running) {
       const stepMs = (loopS / n) * 1000;
       const now = performance.now();
-      /* The delay seek must offset the animation's own currentTime — see
-         writeSeek in rhythm-strip.tick for why −pos·loopS/n double-counts. */
-      const writeSeek = (posSteps) => {
-        const anim = fxCarrier.getAnimations?.()[0];
-        const ctSec = anim?.currentTime != null ? (anim.currentTime / 1000) : 0;
-        const pSec = (((posSteps % n) + n) % n) * loopS / n;
-        const off = (((pSec - ctSec) % loopS) + loopS) % loopS;
-        fxPlayhead.style.setProperty('--loop-seconds', `${loopS}s`);
-        fxPlayhead.style.setProperty('--loop-delay', `${-off}s`);
-        fxPlayhead.classList.add('is-running');
+      /* Same as the strip: the CSS sweep runs on the compositor; the
+         honest phase write is Animation.currentTime — never
+         animation-delay (double-counts elapsed sweep time) or inline
+         transforms (a running animation beats them). */
+      const applyFxPhase = (posSteps, force = false) => {
+        let anims = fxCarrier.getAnimations?.() ?? [];
+        if (!anims.length) {
+          void fxCarrier.offsetWidth;
+          anims = fxCarrier.getAnimations?.() ?? [];
+        }
+        const loopMs = loopS * 1000;
+        const pMs = ((((posSteps % n) + n) % n) / n) * loopMs;
+        for (const anim of anims) {
+          const have = ((anim.currentTime ?? 0) % loopMs + loopMs) % loopMs;
+          let drift = Math.abs(have - pMs);
+          if (drift > loopMs / 2) drift = loopMs - drift;
+          if (force || drift > 10) anim.currentTime = pMs;
+        }
       };
       if (drivePos != null) {
-        /* Driven mode: direct transform off the guest clock every frame —
-           the sweep is parked via is-driven (an animation would beat the
-           inline transform; a mid-flight delay write double-counts time). */
+        const retune = !fxCarrierState.running || fxCarrierState.seconds !== loopS || fxCarrierState.steps !== n;
         fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: drivePos, anchorAt: now };
         fxPlayhead.classList.add('is-running', 'is-driven');
-        fxCarrier.style.transform = `translateX(${(((drivePos % n + n) % n) / n - 1) * 100}%)`;
+        fxCarrier.style.transform = '';
+        if (retune) fxPlayhead.style.setProperty('--loop-seconds', `${loopS}s`);
+        applyFxPhase(drivePos, retune);
         return 0;
       }
       const at = step + frac;
@@ -2468,7 +2491,9 @@ export async function createControllerView({ code, name } = {}) {
         fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now };
         fxPlayhead.classList.remove('is-driven');
         fxCarrier.style.transform = '';
-        writeSeek(at);
+        fxPlayhead.style.setProperty('--loop-seconds', `${loopS}s`);
+        fxPlayhead.classList.add('is-running');
+        applyFxPhase(at, true);
       }
       return implied - step;
     }
@@ -2544,7 +2569,26 @@ export async function createControllerView({ code, name } = {}) {
         : state.marks
             .filter((mark) => mark.owner === state.peerId && storedInstrument(mark.instrument) === instrument)
             .map(guardMark);
-    strip.setData({ notes, steps: Math.max(1, state.noteSteps || 16), mode, instrument });
+    // Own open takes grow in the overlay — the clock may not exist yet
+    // (pre-first-pulse): posNow null → the strip paints safe static nubs.
+    const live =
+      mode === 'fx'
+        ? []
+        : (state.openMarks ?? []).filter(
+            (take) => take.owner === state.peerId && storedInstrument(take.instrument) === instrument,
+          );
+    strip.setData({
+      notes,
+      steps: Math.max(1, state.noteSteps || 16),
+      mode,
+      instrument,
+      live,
+      liveClock: {
+        posNow: state.transportRunning && guestClock != null ? guestClockPos() : null,
+        stepMs: wireStepMs || 60000 / Math.min(200, Math.max(40, Number(guestTickBpm) || Number(state.bpm) || 96)) / 4,
+        running: Boolean(state.transportRunning),
+      },
+    });
     syncSnapRow();
   }
 
@@ -2787,7 +2831,7 @@ export async function createControllerView({ code, name } = {}) {
       samplerUi.destroy();
       renderer.destroy();
       clearTimeout(guestNotesTimer);
-      cancelAnimationFrame(guestDriveRaf);
+      clearTimeout(guestStepTimer);
       clearInterval(pingTimer);
       clearTimeout(cueToastTimer);
       cueSynth?.dispose();

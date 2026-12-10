@@ -943,13 +943,14 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       const ctxNow = audio?.engine?.tone?.getContext?.().rawContext?.currentTime;
       if (Number.isFinite(ctxNow)) frac = Math.min(8, Math.max(-1, (ctxNow - atTime) / stepDur));
     }
-    /* While the rAF drive loop owns the playheads, per-step retune calls
-       would fight it — the frame writes the true clock position itself. */
-    if (!driveRaf) {
-      strip?.tick({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps, frac });
-      tickFxPlayhead({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps, frac });
-    }
-    if (running) ensurePlayheadDrive();
+    /* The carriers' CSS sweeps free-run on the compositor; each 16th we
+       re-anchor their phase by Animation.currentTime off posNowSteps —
+       no rAF on the main thread. */
+    const n = Math.max(1, state.noteSteps);
+    const pos = posNowSteps();
+    const drivePos = running && pos != null ? ((pos % n) + n) % n : null;
+    strip?.tick({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps, frac, drivePos });
+    tickFxPlayhead({ step: shown ?? 0, running, beatSeconds: beatSeconds(), steps: state.noteSteps, frac, drivePos });
     syncPadPulse(running, step);
     renderer.setLitStep(running && step >= 0 ? step % Math.max(1, state.noteSteps) : -1);
   }
@@ -1000,29 +1001,6 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     const ticksPerStep = (transport.PPQ || 192) / 4;
     const at = audio.engine.audibleTime ? audio.engine.audibleTime() : audio.engine.tone.immediate();
     return transport.getTicksAtTime(at) / ticksPerStep;
-  }
-
-  /* The playhead is driven by rAF straight off posNowSteps() while the
-     transport runs — no CSS-anchor drift between Draw callbacks, no
-     free-run after a CPU freeze or a bpm ramp, and the stamped step and
-     the rendered line share one clock. ~60 writes/s on the composited
-     transform only. */
-  let driveRaf = 0;
-  function ensurePlayheadDrive() {
-    if (driveRaf || !audio?.engine?.transportRunning) return;
-    driveRaf = requestAnimationFrame(drivePlayheads);
-  }
-  function drivePlayheads() {
-    driveRaf = 0;
-    if (!audio?.engine?.transportRunning) return;
-    const pos = posNowSteps();
-    if (pos == null || !Number.isFinite(pos)) return;
-    const n = Math.max(1, state.noteSteps);
-    const beat = beatSeconds();
-    const local = ((pos % n) + n) % n;
-    strip?.tick({ step: Math.floor(local), running: true, beatSeconds: beat, steps: n, drivePos: local });
-    tickFxPlayhead({ step: Math.floor(local), running: true, beatSeconds: beat, steps: n, drivePos: local });
-    driveRaf = requestAnimationFrame(drivePlayheads);
   }
 
   function parkedLoopStep() {
@@ -2685,7 +2663,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
 
   /** The Lite playhead rides the same carrier math as the rhythm strip —
    * retuned only on start/stop, tempo, steps, or >45ms drift. Under
-   * `drivePos` --loop-delay is rewritten every call — a seek, not a
+   * `drivePos` the phase write is Animation.currentTime — a seek, not a
    * restart — so the sweep keeps pacing while the anchor is exact. */
   function tickFxPlayhead({ step, running, beatSeconds, steps, frac = 0, drivePos = null }) {
     if (fxPlayhead.hidden) return;
@@ -2694,27 +2672,32 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     if (running) {
       const stepMs = (loopS / n) * 1000;
       const now = performance.now();
-      /* Same seek-vs-anchor subtlety as the strip: on a running animation
-         --loop-delay is relative to its fixed startTime — the phase lands
-         at (currentTime + |delay|) mod loopS — so the honest write offsets
-         the animation's own elapsed time instead of double-counting it. */
-      const writeSeek = (posSteps) => {
-        const anim = fxCarrier.getAnimations?.()[0];
-        const ctSec = anim?.currentTime != null ? (anim.currentTime / 1000) : 0;
-        const pSec = (((posSteps % n) + n) % n) * loopS / n;
-        const off = (((pSec - ctSec) % loopS) + loopS) % loopS;
-        fxPlayhead.style.setProperty('--loop-seconds', `${loopS}s`);
-        fxPlayhead.style.setProperty('--loop-delay', `${-off}s`);
-        fxPlayhead.classList.add('is-running');
+      /* Same as the strip: the CSS sweep runs on the compositor; the
+         honest phase write is Animation.currentTime — never
+         animation-delay (double-counts elapsed sweep time) or inline
+         transforms (a running animation beats them). */
+      const applyFxPhase = (posSteps, force = false) => {
+        let anims = fxCarrier.getAnimations?.() ?? [];
+        if (!anims.length) {
+          void fxCarrier.offsetWidth;
+          anims = fxCarrier.getAnimations?.() ?? [];
+        }
+        const loopMs = loopS * 1000;
+        const pMs = ((((posSteps % n) + n) % n) / n) * loopMs;
+        for (const anim of anims) {
+          const have = ((anim.currentTime ?? 0) % loopMs + loopMs) % loopMs;
+          let drift = Math.abs(have - pMs);
+          if (drift > loopMs / 2) drift = loopMs - drift;
+          if (force || drift > 10) anim.currentTime = pMs;
+        }
       };
       if (drivePos != null) {
-        /* Driven mode: direct transform off the caller's clock every
-           frame — the @keyframes sweep is parked via is-driven (an
-           animation would beat the inline transform, and rewriting
-           animation-delay mid-flight double-counts elapsed time). */
+        const retune = !fxCarrierState.running || fxCarrierState.seconds !== loopS || fxCarrierState.steps !== n;
         fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: drivePos, anchorAt: now };
         fxPlayhead.classList.add('is-running', 'is-driven');
-        fxCarrier.style.transform = `translateX(${(((drivePos % n + n) % n) / n - 1) * 100}%)`;
+        fxCarrier.style.transform = '';
+        if (retune) fxPlayhead.style.setProperty('--loop-seconds', `${loopS}s`);
+        applyFxPhase(drivePos, retune);
         return;
       }
       const at = step + frac;
@@ -2724,7 +2707,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
         fxCarrierState = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now };
         fxPlayhead.classList.remove('is-driven');
         fxCarrier.style.transform = '';
-        writeSeek(at);
+        fxPlayhead.style.setProperty('--loop-seconds', `${loopS}s`);
+        fxPlayhead.classList.add('is-running');
+        applyFxPhase(at, true);
       }
     } else if (fxCarrierState.running) {
       fxCarrierState = { ...fxCarrierState, running: false };
@@ -2740,20 +2725,32 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     const mode = state.padMode;
     const instrument = mode === 'sampler' ? SAMPLER_INSTRUMENT : normalizeInstrument(state.instrument);
     const notes = [];
+    const live = [];
     if (mode !== 'fx' && audio) {
       for (const recorder of audio.loops.values()) {
         for (const note of recorder.notes()) {
           if (storedInstrument(note.instrument) !== instrument) continue;
           notes.push({ ...note, owner: recorder.playerId });
         }
+        for (const take of recorder.openTakes()) {
+          if (storedInstrument(take.instrument) !== instrument) continue;
+          live.push({ ...take, owner: recorder.playerId });
+        }
       }
     }
+    const pos = posNowSteps();
     strip.setData({
       notes,
       steps: state.noteSteps,
       mode,
       instrument,
       canEdit: (note) => note.owner === 'host' || String(note.owner).startsWith('saved:'),
+      live,
+      liveClock: {
+        posNow: pos != null && Number.isFinite(pos) ? pos : null,
+        stepMs: (beatSeconds() / 4) * 1000,
+        running: Boolean(audio?.engine?.transportRunning),
+      },
     });
     syncSnapRow();
   }
@@ -3361,6 +3358,14 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       const recorder = audio.loops.get(playerId);
       players[playerId] = {
         notes: (recorder?.notes() ?? []).map(wireNote),
+        open: (recorder?.openTakes() ?? []).map((take) => ({
+          id: take.id,
+          segId: take.segId,
+          step: take.step,
+          attackAbs: Math.round(take.attackAbs * 1000) / 1000,
+          kind: take.kind,
+          instrument: take.instrument,
+        })),
         noteSteps: recorder?.loopSteps ?? state.noteSteps,
         canUndo: Boolean(ownPast.get(playerId)?.length),
         canRedo: Boolean(ownFuture.get(playerId)?.length),

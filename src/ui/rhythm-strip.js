@@ -8,7 +8,8 @@
  *     .rhythm-strip__track   overflow:hidden, touch-action:none, pointer veto
  *       .rhythm-strip__carrier   the ONLY animated leaf — CSS translateX
  *                                -100% → 0 over --loop-seconds, ::after = 2px
- *                                playhead. Retuned via --loop-delay.
+ *                                playhead. Phase steered via WAAPI
+ *                                Animation.currentTime (never --loop-delay).
  *       .rhythm-strip__cluster   full-width layer per start step; visible
  *                                .cluster__seg parts positioned inside
  *     .strip-row2              expanded-only overlay row (bars 3-4) laid over
@@ -148,6 +149,12 @@ export function createRhythmStrip(stageEl, options = {}) {
   carrierEl.className = 'rhythm-strip__carrier';
   carrierEl.setAttribute('aria-hidden', 'true');
   track.appendChild(carrierEl);
+  /* Live overlay: still-open takes grow here on the compositor — between
+     the carrier line (below) and the committed clusters (above). */
+  const liveEl = document.createElement('div');
+  liveEl.className = 'strip-live';
+  liveEl.setAttribute('aria-hidden', 'true');
+  track.appendChild(liveEl);
   /* Expanded-only second row: absolute overlay across the pad's top — the
    * strip's own box never grows, so scrollH and .pad-mode never shift. */
   const row2 = document.createElement('div');
@@ -161,6 +168,10 @@ export function createRhythmStrip(stageEl, options = {}) {
   carrierEl2.className = 'rhythm-strip__carrier';
   carrierEl2.setAttribute('aria-hidden', 'true');
   track2.appendChild(carrierEl2);
+  const liveEl2 = document.createElement('div');
+  liveEl2.className = 'strip-live strip-live--r2';
+  liveEl2.setAttribute('aria-hidden', 'true');
+  track2.appendChild(liveEl2);
   row2.append(ruler2.el, track2);
   const expand = pressable('strip-expand');
   expand.type = 'button';
@@ -228,9 +239,15 @@ export function createRhythmStrip(stageEl, options = {}) {
     dismiss();
     setExpanded(false);
   }, true);
+  /* The step timer must not flip classes in a hidden tab — it rearms from
+     the next tick once visible again. */
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && stepTimer) { clearTimeout(stepTimer); stepTimer = 0; }
+  });
 
-  let view = { notes: [], steps: 16, mode: 'notes', instrument: null, canEdit: null };
+  let view = { notes: [], steps: 16, mode: 'notes', instrument: null, canEdit: null, live: [], liveClock: null };
   let clusters = [];
+  let clustersByStep = new Map(); // step → cluster — O(1) is-playing lookup
   let expanded = false;
   let selectedRef = null; // {key, ids}
   let drag = null;
@@ -238,6 +255,10 @@ export function createRhythmStrip(stageEl, options = {}) {
   let lastLitCluster = null;
   let lastLitBar = null;
   let carrier = { running: false, seconds: 1, steps: 16, anchorStep: 0, anchorAt: 0, parked: -1 };
+  let lastNotesSig = '';
+  let lastLiveSig = '';
+  let liveAnims = []; // WAAPI animations driving the live overlay pieces
+  let stepTimer = 0; // audible step-boundary timer for is-playing/is-bar-on
 
   /** The transform for a loop-local (possibly fractional) step — one
    * formula shared by the parked path's row mapping. */
@@ -276,13 +297,14 @@ export function createRhythmStrip(stageEl, options = {}) {
     expand.setAttribute('aria-label', expanded ? 'Collapse to one row' : 'Expand the loop into two rows');
     carrier.parked = -1;
     render();
+    syncLive();
     if (implied != null) {
       const pos = ((implied % carrier.steps) + carrier.steps) % carrier.steps;
       strip.style.setProperty('--loop-seconds', `${carrier.seconds}s`);
-      strip.style.setProperty('--loop-delay', `${(-pos * carrier.seconds) / carrier.steps}s`);
       strip.classList.add('is-running');
-      // A driven carrier's animation is off — place it by transform now.
-      if (strip.classList.contains('is-driven')) positionCarriers(pos);
+      // The animation's keyframes changed with .is-expanded — re-anchor
+      // the same global phase on the new sweep.
+      applyPhase(pos, true);
       carrier.anchorStep = pos;
       carrier.anchorAt = now;
     } else {
@@ -467,6 +489,7 @@ export function createRhythmStrip(stageEl, options = {}) {
       paintCluster(c);
     }
     clusters = next;
+    clustersByStep = new Map(next.map((c) => [c.step, c]));
     expand.hidden = view.steps !== 64 || gate.readonly;
     if (selectedRef) {
       const found = clusters.find((c) => c.ids.some((id) => selectedRef.ids.includes(id)));
@@ -743,6 +766,146 @@ export function createRhythmStrip(stageEl, options = {}) {
   strip.addEventListener('pointerup', endDrag);
   strip.addEventListener('pointercancel', endDrag);
 
+  /* ---------- live overlay (open takes) ---------- */
+
+  /** Tear down every live piece + its animations. */
+  function clearLive() {
+    for (const anim of liveAnims) { try { anim.cancel(); } catch { /* already finished */ } }
+    liveAnims = [];
+    liveEl.textContent = '';
+    liveEl2.textContent = '';
+    lastLiveSig = '';
+  }
+
+  /**
+   * Reconcile the open-take overlay. Each take's full loop capacity is
+   * split into the same pieces the cluster painter uses (rowPieces /
+   * wrapSegments — 1-row, 2-row and wrap come for free). Every piece runs
+   * ONE scaleX animation whose delay chain mirrors the pieces' layout, so
+   * the bar grows on the compositor with zero rAF and zero DOM churn:
+   *
+   *   baseWaitMs  — press captured during anticipation: the bar waits at
+   *                 scaleX(0) until the playhead crosses attackAbs.
+   *   initElapsed — how much of the take already elapsed (≥ 0 always;
+   *                 negative currentTime is never written — Safari-safe).
+   *
+   * fill:'both' saturates at scaleX(1) → a hold ≥ loopSteps saturates the
+   * whole strip instead of resetting to a nub.
+   */
+  function syncLive() {
+    const takes = view.live ?? [];
+    const clock = view.liveClock;
+    const running = clock?.running !== false;
+    if (!takes.length || !running) {
+      clearLive();
+      return;
+    }
+    const stepMs = clock?.stepMs;
+    const posNow = clock?.posNow;
+    const stepMsSafe = Number.isFinite(stepMs) && stepMs > 0 ? stepMs : 500;
+    // Take-set + geometry signature — only real changes rebuild pieces.
+    const sig = [
+      view.steps, expanded, Math.round(stepMsSafe),
+      ...takes.map((t) => `${t.id}>${t.segId}@${t.step}<${t.attackAbs}:${t.kind}:${t.instrument ?? ''}`),
+    ].join('|');
+    if (sig === lastLiveSig) return;
+    lastLiveSig = sig;
+    clearLive();
+    lastLiveSig = sig;
+
+    const px = stepPx();
+    const L = view.steps;
+    const canAnimate = typeof liveEl.animate === 'function' && Number.isFinite(posNow);
+    for (const take of takes) {
+      const pieces =
+        rowPieces(take.step, L, L, expanded)
+        ?? wrapSegments({ step: take.step }, L, L).map((s) => ({ ...s, row: 0 }));
+      // 1-step anticipation nub: pulses on the quantized target step until
+      // the growing bar passes over it (pending state visually covered).
+      const nub = document.createElement('i');
+      nub.className = 'strip-live__nub is-pending';
+      nub.dataset.take = String(take.id);
+      const nubRow = expanded ? Math.floor(take.step / ROW_STEPS) : 0;
+      nub.style.top = `${ROW_TOP}px`;
+      nub.style.height = `${ROW_H}px`;
+      nub.style.left = `${(take.step % ROW_STEPS) * px + 1}px`;
+      nub.style.width = `${Math.max(6, px - 2)}px`;
+      (nubRow ? liveEl2 : liveEl).appendChild(nub);
+      const baseWaitMs = Math.max(0, ((take.attackAbs ?? 0) - (posNow ?? 0)) * stepMsSafe);
+      const initElapsedMs = Math.max(0, ((posNow ?? 0) - (take.attackAbs ?? 0)) * stepMsSafe);
+      let cumPrev = 0;
+      for (const piece of pieces) {
+        const seg = document.createElement('i');
+        seg.className = `strip-live__seg strip-live__seg--${piece.part}`;
+        seg.style.top = `${ROW_TOP}px`;
+        seg.style.height = `${ROW_H}px`;
+        seg.style.left = `${piece.start * px + 1}px`;
+        seg.style.width = `${Math.max(6, piece.len * px - 2)}px`;
+        (piece.row ? liveEl2 : liveEl).appendChild(seg);
+        if (!canAnimate) {
+          // No clock (guest pre-sync): safe static nub only — never NaN.
+          seg.style.transform = 'scaleX(0)';
+        } else {
+          const anim = seg.animate(
+            [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }],
+            {
+              duration: Math.max(20, piece.len * stepMsSafe),
+              delay: baseWaitMs + cumPrev * stepMsSafe,
+              fill: 'both',
+              easing: 'linear',
+            },
+          );
+          anim.currentTime = initElapsedMs;
+          liveAnims.push(anim);
+        }
+        cumPrev += piece.len;
+      }
+    }
+  }
+
+  /* ---------- audible step-boundary timer ---------- */
+
+  /** Flip is-playing/is-bar-on for the step that is sounding right now. */
+  function litAt(local) {
+    const n = Math.max(1, carrier.steps || view.steps);
+    const at = ((Math.floor(local) % n) + n) % n;
+    const hit = clustersByStep.get(at) ?? null;
+    if (hit !== lastLitCluster) {
+      if (lastLitCluster) eachEl(lastLitCluster, (el) => el.classList.remove('is-playing'));
+      if (hit) eachEl(hit, (el) => el.classList.add('is-playing'));
+      lastLitCluster = hit;
+    }
+    if (at % 16 === 0) {
+      const bar = expanded && at >= 32
+        ? barsEl2.children[Math.floor(at / 16) - 2] ?? null
+        : barsEl.children[Math.floor(at / 16)] ?? null;
+      if (bar !== lastLitBar) {
+        lastLitBar?.classList.remove('is-bar-on');
+        bar?.classList.add('is-bar-on');
+        lastLitBar = bar;
+      }
+    }
+  }
+
+  /**
+   * One self-restarting setTimeout aligned to the NEXT whole-step
+   * boundary on the audible clock — replaces the rAF-frame is-playing
+   * updates. Dies on stop/hidden; rearms from any tick while running.
+   */
+  function armStepTimer() {
+    if (stepTimer || opts.hardLite() || !carrier.running) return;
+    const stepMs = (carrier.seconds / Math.max(1, carrier.steps)) * 1000;
+    const local = carrier.anchorStep + (performance.now() - carrier.anchorAt) / stepMs;
+    const wait = Math.max(20, (1 - (local % 1)) * stepMs);
+    stepTimer = setTimeout(() => {
+      stepTimer = 0;
+      if (!carrier.running) return;
+      const now = carrier.anchorStep + (performance.now() - carrier.anchorAt) / stepMs;
+      litAt(now);
+      armStepTimer();
+    }, wait);
+  }
+
   /* ---------- data + playhead ---------- */
 
   function setData(data) {
@@ -757,19 +920,67 @@ export function createRhythmStrip(stageEl, options = {}) {
       capsule.hidden = true;
     }
     if (view.steps !== 64) setExpanded(false);
-    render();
+    // Closed-note signature — a held finger's moves/holds change ONLY the
+    // live overlay, so the whole cluster DOM must not rebuild for them.
+    const canEdit = view.canEdit || (() => true);
+    const sig = [
+      view.steps, expanded, view.mode, view.instrument,
+      ...view.notes
+        .map((n) => `${n.voiceId}@${n.step}>${n.endStep}:${n.instrument}:${n.sample ?? ''}:${!canEdit(n)}`)
+        .sort(),
+    ].join('|');
+    if (swapped || sig !== lastNotesSig) {
+      lastNotesSig = sig;
+      render();
+    }
+    syncLive();
   }
 
   /**
    * Called from the transport paint path every sixteenth. The carrier is
-   * the only compositor leaf: --loop-seconds/--loop-delay are rewritten
-   * only on start/stop, tempo change, steps change, or >slackMs phase drift.
+   * the only compositor leaf: --loop-seconds is rewritten only on start,
+   * tempo change, or steps change; phase moves via Animation.currentTime.
    * Expanded mode runs a second carrier whose keyframes only sweep during
    * the loop's second half. Full/Soft-Lite flash the attacked cluster +
    * active bar; Hard-Lite writes nothing per step. Returns the raw phase
    * gap in steps (implied − step) so wire-driven callers can track a
    * latency estimate; null when the carrier isn't running.
    */
+  /**
+   * The carriers' CSS keyframe animations, captured once .is-running is on.
+   * getAnimations() can lag one style flush right after the class lands —
+   * the offsetWidth read forces it so the first tick never misses.
+   */
+  function carrierAnims() {
+    let anims = carrierEl.getAnimations?.() ?? [];
+    if (!anims.length && strip.classList.contains('is-running')) {
+      void carrierEl.offsetWidth;
+      anims = carrierEl.getAnimations?.() ?? [];
+    }
+    const second = expanded ? (carrierEl2.getAnimations?.() ?? []) : [];
+    return [...anims, ...second];
+  }
+
+  /**
+   * Seek the running keyframe sweep to `posSteps` (loop-local) via
+   * Animation.currentTime — the honest WAAPI phase write. No
+   * animation-delay rewrites (they double-count elapsed sweep time on
+   * mobile compositors) and no inline transform (a running animation
+   * would beat it). Only a >10ms circular drift — or an explicit retune —
+   * writes, so steady-state costs zero DOM mutations.
+   */
+  function applyPhase(posSteps, force = false) {
+    const n = Math.max(1, carrier.steps);
+    const loopMs = carrier.seconds * 1000;
+    const pMs = ((((posSteps % n) + n) % n) / n) * loopMs;
+    for (const anim of carrierAnims()) {
+      const have = ((anim.currentTime ?? 0) % loopMs + loopMs) % loopMs;
+      let drift = Math.abs(have - pMs);
+      if (drift > loopMs / 2) drift = loopMs - drift;
+      if (force || drift > 10) anim.currentTime = pMs;
+    }
+  }
+
   function tick({ step, running, beatSeconds, steps, frac = 0, slackMs = DRIFT_MS, drivePos = null }) {
     const n = Math.max(1, steps || view.steps);
     const loopS = Math.max(0.25, (n * beatSeconds) / 4);
@@ -783,65 +994,41 @@ export function createRhythmStrip(stageEl, options = {}) {
       // delayed pulse packets on the guest).
       const at = step + frac;
       let implied = carrier.anchorStep + (now - carrier.anchorAt) / stepMs;
-      /* animation-delay on a RUNNING animation is relative to its fixed
-         startTime, not to now: the rendered phase is (currentTime + |delay|)
-         mod duration. Writing delay = −pos·loopS/n double-counts the elapsed
-         sweep (render ≈ pos + ct·rate — it literally ran 2× fast). The
-         honest seek subtracts the animation's own currentTime so the phase
-         lands on the intended position at this instant. */
-      const writeSeek = (posSteps) => {
-        const anim = carrierEl.getAnimations?.()[0];
-        const ctSec = anim?.currentTime != null ? (anim.currentTime / 1000) : 0;
-        const pSec = (((posSteps % n) + n) % n) * loopS / n;
-        const off = (((pSec - ctSec) % loopS) + loopS) % loopS;
-        strip.style.setProperty('--loop-seconds', `${loopS}s`);
-        strip.style.setProperty('--loop-delay', `${-off}s`);
-        strip.classList.add('is-running');
-      };
       if (drivePos != null) {
-        /* Driven mode: the caller's rAF loop owns the phase — the carrier
-           is parked off its @keyframes sweep (is-driven kills the CSS
-           animation) and lands on the true clock position by direct
-           transform every frame. No delay-write seeks — a running
-           animation's delay double-counts elapsed time and mobile
-           compositors resync visibly on mid-flight rewrites. */
+        /* Driven mode: the CSS sweep keeps running on the compositor and
+           the caller's clock re-anchors it via currentTime — no rAF on
+           the main thread, no inline transforms, no delay writes. */
+        const retune = !carrier.running || carrier.seconds !== loopS || carrier.steps !== n;
         carrier = { running: true, seconds: loopS, steps: n, anchorStep: drivePos, anchorAt: now, parked: -1 };
         strip.classList.add('is-running', 'is-driven');
-        positionCarriers(((drivePos % n) + n) % n);
+        carrierEl.style.transform = '';
+        carrierEl2.style.transform = '';
+        // The DOM var must track a retune too — without this write the CSS
+        // sweep keeps its stale duration (e.g. a 16-step default on the
+        // guest before host:state lands) and free-runs at the wrong rate,
+        // so every anchor write yanks the playhead.
+        if (retune) strip.style.setProperty('--loop-seconds', `${loopS}s`);
+        applyPhase(drivePos, retune);
         implied = drivePos;
       } else {
         const drift = Math.abs(implied - at) * stepMs;
         if (!carrier.running || carrier.seconds !== loopS || carrier.steps !== n || drift > slackMs) {
           carrier = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now, parked: -1 };
           strip.classList.remove('is-driven');
-          carrierEl.style.transform = '';
-          carrierEl2.style.transform = '';
-          writeSeek(at);
+          strip.style.setProperty('--loop-seconds', `${loopS}s`);
+          strip.classList.add('is-running');
+          applyPhase(at, true);
         }
       }
       if (!opts.hardLite()) {
-        const local = step % n;
-        const hit = clusters.find((c) => c.step === local) ?? null;
-        if (hit !== lastLitCluster) {
-          if (lastLitCluster) eachEl(lastLitCluster, (el) => el.classList.remove('is-playing'));
-          if (hit) eachEl(hit, (el) => el.classList.add('is-playing'));
-          lastLitCluster = hit;
-        }
-        if (local % 16 === 0) {
-          const bar = expanded && local >= 32
-            ? barsEl2.children[Math.floor(local / 16) - 2] ?? null
-            : barsEl.children[Math.floor(local / 16)] ?? null;
-          if (bar !== lastLitBar) {
-            lastLitBar?.classList.remove('is-bar-on');
-            bar?.classList.add('is-bar-on');
-            lastLitBar = bar;
-          }
-        }
+        litAt(at);
+        armStepTimer();
       }
       return implied - step;
     }
     if (carrier.running || carrier.parked !== step) {
       carrier = { ...carrier, running: false, parked: step };
+      if (stepTimer) { clearTimeout(stepTimer); stepTimer = 0; }
       strip.classList.remove('is-running', 'is-driven');
       const local = step % n;
       positionCarriers(((local % n) + n) % n);
@@ -851,6 +1038,8 @@ export function createRhythmStrip(stageEl, options = {}) {
 
   function destroy() {
     clearTimeout(drag?.holdTimer);
+    if (stepTimer) { clearTimeout(stepTimer); stepTimer = 0; }
+    clearLive();
     strip.remove();
     overlay.remove();
   }

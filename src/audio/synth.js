@@ -1289,6 +1289,14 @@ export class PerformanceRecorder {
   /** Take base → unmodded quantized attack position (raw step space) — the
    *  staccato release guard compares the raw release position to it. */
   #takeAttack = new Map();
+  /** Segment id → unmodded absolute attack position — the live overlay
+   *  grows off it and the strictly-positive close formula clamps spans
+   *  off it. Written for the take base, every ~n slide segment and
+   *  micro-segments; pruned when the take commits or is forgotten. */
+  #segAttack = new Map();
+  /** Monotonic counter — bumps whenever closed-note rows could differ so
+   *  views can skip cluster rebuilds on a version match. */
+  #notesVersion = 0;
   #placed = 0;
   /** Unique voice ids for recorded sample hits (`hit:player:n`). */
   #hitSeq = 0;
@@ -1362,6 +1370,11 @@ export class PerformanceRecorder {
   /** Bumped on every committed take — lets the wire re-arm 'last' for views. */
   get takeSeq() {
     return this.#takeSeq;
+  }
+
+  /** Bumped on every closed-note change — a cheap "did the rows move" check. */
+  get notesVersion() {
+    return this.#notesVersion;
   }
 
   /** The player's loop carries at least one note of this instrument. */
@@ -1483,7 +1496,7 @@ export class PerformanceRecorder {
     this.#byVoice.clear();
     for (const event of this.#events) this.#indexEvent(event);
     this.#rebuildStepIndex();
-    this.#notesCache = null;
+    this.#invalidateNotes();
     // Chord takes key #attackStep by the finger id, which never appears as an
     // event voiceId — keep steps for every take that is still open.
     const openTakes = new Set([...this.#line.keys(), ...this.#line.values(), ...this.#chordTakes.keys()]);
@@ -1491,6 +1504,7 @@ export class PerformanceRecorder {
       if (!sounding.has(voiceId) && !openTakes.has(voiceId)) {
         this.#attackStep.delete(voiceId);
         this.#takeAttack.delete(voiceId);
+        this.#segAttack.delete(voiceId);
       }
     }
     for (const [finger, members] of this.#chordTakes) {
@@ -1594,27 +1608,17 @@ export class PerformanceRecorder {
    */
   #closeOpenTakes() {
     const pos = this.#posNow();
-    let step = Math.round(pos + 1e-6) % this.#loopSteps;
-    if (step < 0) step += this.#loopSteps;
-    // Same staccato guard as capture()'s 'up': a take whose attack snapped
-    // ahead of the finger gets a one-step close, never a wrap drone.
-    const closeStep = (voiceId) => {
-      const takeAbs = this.#takeAttack.get(voiceId);
-      if (takeAbs === undefined || pos > takeAbs + 0.15) return step;
-      const attack = ((Math.floor(takeAbs) % this.#loopSteps) + this.#loopSteps) % this.#loopSteps;
-      return (attack + 1) % this.#loopSteps;
-    };
     for (const voiceId of [...this.#line.keys()]) {
       const segment = this.#line.get(voiceId) ?? voiceId;
       const last = this.#byVoice.get(segment)?.ons.at(-1);
-      if (last && this.#closeSingleTake(voiceId, closeStep(voiceId), last)) this.#commitTake(voiceId);
+      if (last && this.#closeSingleTake(voiceId, this.#closeStep(segment, pos), last)) this.#commitTake(voiceId);
       else this.#takePre.delete(voiceId);
     }
     this.#line.clear();
     for (const voiceId of [...this.#chordTakes.keys()]) {
       const member = this.#chordTakes.get(voiceId)?.[0];
       const on = member && this.#byVoice.get(member)?.ons[0];
-      if (on && this.#closeChordTake(voiceId, closeStep(voiceId), on)) this.#commitTake(voiceId);
+      if (on && this.#closeChordTake(voiceId, this.#closeStep(voiceId, pos), on)) this.#commitTake(voiceId);
       else {
         this.#chordTakes.delete(voiceId);
         this.#takePre.delete(voiceId);
@@ -1749,26 +1753,23 @@ export class PerformanceRecorder {
     // A re-press whose previous note-off never arrived must not orphan it.
     if (event.type === 'down' && take > 1) {
       const stale = `${event.id}#${take - 1}`;
-      if (this.#chordTakes.has(stale) && this.#closeChordTake(stale, step, pitched)) this.#commitTake(stale);
-      if (this.#line.has(stale) && this.#closeSingleTake(stale, step, pitched)) this.#commitTake(stale);
+      if (this.#chordTakes.has(stale)
+        && this.#closeChordTake(stale, this.#closeStep(stale, pos), pitched)) this.#commitTake(stale);
+      if (this.#line.has(stale)) {
+        const seg = this.#line.get(stale) ?? stale;
+        if (this.#closeSingleTake(stale, this.#closeStep(seg, pos), pitched)) this.#commitTake(stale);
+      }
     }
 
     // The 'up' closes whichever kind of take is open — its own mode may
     // differ after a Notes/Chords flip while the finger is held.
     if (event.type === 'up') {
-      // Staccato guard: with a coarse snap the take's attack may sit up to
-      // ~1.4 steps ahead of the raw press. A release landing behind that
-      // quantized attack would write 'up' before 'on' — a full-loop drone.
-      // Pin those taps to a one-step note off the attack instead. Held
-      // spans (a real wrap-around sustain) keep the raw rounded step.
-      const takeAbs = this.#takeAttack.get(voiceId);
-      if (takeAbs !== undefined && pos <= takeAbs + 0.15) {
-        const attack = ((Math.floor(takeAbs) % this.#loopSteps) + this.#loopSteps) % this.#loopSteps;
-        step = (attack + 1) % this.#loopSteps;
-      }
+      const segId = this.#chordTakes.has(voiceId)
+        ? voiceId
+        : (this.#line.get(voiceId) ?? voiceId);
       const closed = this.#chordTakes.has(voiceId)
-        ? this.#closeChordTake(voiceId, step, pitched)
-        : this.#closeSingleTake(voiceId, step, pitched);
+        ? this.#closeChordTake(voiceId, this.#closeStep(segId, pos), pitched)
+        : this.#closeSingleTake(voiceId, this.#closeStep(segId, pos), pitched);
       if (closed) this.#commitTake(voiceId);
       // A restore wiped this take's events: nothing to close and the finger
       // is gone, so its stashed undo target is dead weight.
@@ -1778,10 +1779,15 @@ export class PerformanceRecorder {
 
     const chord = this.#chordDegrees(event, heard);
     if (chord) {
-      if (this.#line.has(voiceId)) this.#closeSingleTake(voiceId, step, pitched);
-      return this.#captureChord(event, step, voiceId, chord, attackAbs);
+      if (this.#line.has(voiceId)) {
+        const seg = this.#line.get(voiceId) ?? voiceId;
+        this.#closeSingleTake(voiceId, this.#closeStep(seg, pos), pitched);
+      }
+      return this.#captureChord(event, step, voiceId, chord, attackAbs, pos);
     }
-    if (this.#chordTakes.has(voiceId)) this.#closeChordTake(voiceId, step, pitched);
+    if (this.#chordTakes.has(voiceId)) {
+      this.#closeChordTake(voiceId, this.#closeStep(voiceId, pos), pitched);
+    }
 
     const segment = this.#line.get(voiceId) ?? voiceId;
     const ons = this.#byVoice.get(segment)?.ons ?? [];
@@ -1795,10 +1801,12 @@ export class PerformanceRecorder {
       const next = `${voiceId}~n${step}`;
       this.#line.set(voiceId, next);
       this.#attackStep.set(next, step);
+      this.#segAttack.set(next, attackAbs);
       this.#put(this.#noteEvent(next, step, 'on', pitched));
       return 'note';
     }
     if (!this.#attackStep.has(segment)) this.#attackStep.set(segment, step);
+    if (!this.#segAttack.has(segment)) this.#segAttack.set(segment, attackAbs);
     if (!this.#takeAttack.has(voiceId)) this.#takeAttack.set(voiceId, attackAbs);
     this.#line.set(voiceId, segment);
     this.#put(this.#noteEvent(segment, step, 'on', pitched));
@@ -1859,6 +1867,11 @@ export class PerformanceRecorder {
     this.#lastTake = new Set(takeEvents.map((event) => event.voiceId));
     this.#takeSeq += 1;
     if (!this.#takePre.size) this.#closedLog.length = 0;
+    // Take bookkeeping is dead weight once it commits — prune its
+    // absolute-attack records (base + ~n segments) so nothing leaks.
+    for (const id of [...this.#segAttack.keys()]) {
+      if (id === base || id.startsWith(`${base}~`)) this.#segAttack.delete(id);
+    }
   }
 
   /**
@@ -1881,7 +1894,7 @@ export class PerformanceRecorder {
    * describes where the note ended, so a release pitch differing from the last
    * recorded position is stored as its own tiny segment — same as the old 'up' path.
    */
-  #closeSingleTake(voiceId, step, pitched) {
+  #closeSingleTake(voiceId, up, pitched) {
     this.#silenceTake(voiceId);
     const segment = this.#line.get(voiceId) ?? voiceId;
     const ons = this.#byVoice.get(segment)?.ons ?? [];
@@ -1891,34 +1904,37 @@ export class PerformanceRecorder {
     if (!last) {
       this.#line.delete(voiceId);
       this.#takeAttack.delete(voiceId);
+      this.#segAttack.delete(voiceId);
+      this.#segAttack.delete(segment);
       return false;
     }
-    // Fallback to the recorded on-step: a zero-length on/up pair would ring
-    // almost forever — every cycle the 'up' fires just before the 'on'.
-    const attackStep = this.#attackStep.get(segment) ?? this.#attackStep.get(voiceId) ?? last?.step;
-    let upStep = step;
-    if (attackStep !== undefined && upStep === attackStep) upStep = (attackStep + 1) % this.#loopSteps;
-    if (last && storedPitchKey(last) !== storedPitchKey(pitched) && last.step !== upStep) {
+    // #closeStep guarantees upStep !== the segment's attack step — the old
+    // equality fallback is subsumed by the strictly-positive formula.
+    const upStep = up.upStep;
+    if (storedPitchKey(last) !== storedPitchKey(pitched) && last.step !== upStep) {
       this.#put(this.#noteEvent(segment, upStep, 'up', last));
       const next = `${voiceId}~n${upStep}`;
       this.#line.set(voiceId, next);
       this.#attackStep.set(next, upStep);
+      this.#segAttack.set(next, up.upAbs);
       this.#put(this.#noteEvent(next, upStep, 'on', pitched));
       this.#put(this.#noteEvent(next, (upStep + 1) % this.#loopSteps, 'up', pitched));
       this.#line.delete(voiceId);
       this.#takeAttack.delete(voiceId);
+      this.#segAttack.delete(segment);
       return 'note';
     }
-    if (last && storedPitchKey(last) !== storedPitchKey(pitched)) {
+    if (storedPitchKey(last) !== storedPitchKey(pitched)) {
       this.#put(this.#noteEvent(segment, last.step, 'on', pitched));
     }
     this.#put(this.#noteEvent(segment, upStep, 'up', pitched));
     this.#line.delete(voiceId);
     this.#takeAttack.delete(voiceId);
+    this.#segAttack.delete(segment);
     return 'note';
   }
 
-  #closeChordTake(voiceId, step, event) {
+  #closeChordTake(voiceId, up, event) {
     this.#silenceTake(voiceId);
     const members = this.#chordTakes.get(voiceId) || [];
     // After a mid-take restore only members whose 'on' is still there can
@@ -1927,14 +1943,10 @@ export class PerformanceRecorder {
     if (!sounding.length) {
       this.#chordTakes.delete(voiceId);
       this.#takeAttack.delete(voiceId);
+      this.#segAttack.delete(voiceId);
       return false;
     }
-    const memberStarts = sounding
-      .map((member) => this.#byVoice.get(member)?.ons[0]?.step)
-      .filter((item) => item !== undefined);
-    const attackStep = this.#attackStep.get(voiceId) ?? (memberStarts.length ? Math.min(...memberStarts) : undefined);
-    let upStep = step;
-    if (attackStep !== undefined && upStep === attackStep) upStep = (attackStep + 1) % this.#loopSteps;
+    const upStep = up.upStep;
     const instrument = normalizeInstrument(event.instrument);
     for (const member of sounding) {
       const on = this.#byVoice.get(member)?.ons[0];
@@ -1953,6 +1965,7 @@ export class PerformanceRecorder {
     }
     this.#chordTakes.delete(voiceId);
     this.#takeAttack.delete(voiceId);
+    this.#segAttack.delete(voiceId);
     return 'chord';
   }
 
@@ -1964,8 +1977,8 @@ export class PerformanceRecorder {
     return degrees.length > 1 ? degrees : null;
   }
 
-  #captureChord(event, step, voiceId, degrees, attackAbs = null) {
-    if (event.type === 'up') return this.#closeChordTake(voiceId, step, event);
+  #captureChord(event, step, voiceId, degrees, attackAbs = null, pos = step) {
+    if (event.type === 'up') return this.#closeChordTake(voiceId, this.#closeStep(voiceId, pos), event);
     const instrument = normalizeInstrument(event.instrument);
     const current = this.#chordTakes.get(voiceId) || [];
     const currentDegrees = [];
@@ -1976,7 +1989,7 @@ export class PerformanceRecorder {
     if (current.length && sameDegreeSet(currentDegrees, degrees)) return false;
     // The chord shape changed mid-hold: give the previous members their
     // note-offs before this take starts tracking the new set.
-    if (current.length) this.#closeChordTake(voiceId, step, event);
+    if (current.length) this.#closeChordTake(voiceId, this.#closeStep(voiceId, pos), event);
     const sounding = this.#degreesCovering(instrument, step);
     if (!sameDegreeSet(sounding, degrees)) this.#chopChords(instrument, step);
     const generation = (this.#chordGen.get(voiceId) ?? 0) + 1;
@@ -2000,7 +2013,10 @@ export class PerformanceRecorder {
     });
     this.#chordTakes.set(voiceId, members);
     this.#attackStep.set(voiceId, step);
-    if (attackAbs !== null) this.#takeAttack.set(voiceId, attackAbs);
+    if (attackAbs !== null) {
+      this.#takeAttack.set(voiceId, attackAbs);
+      this.#segAttack.set(voiceId, attackAbs);
+    }
     return 'chord';
   }
 
@@ -2164,7 +2180,7 @@ export class PerformanceRecorder {
       if (at >= 0) entry.ons[at] = next;
       if (entry.up === oldEvent) entry.up = next;
     }
-    this.#notesCache = null;
+    this.#invalidateNotes();
     return next;
   }
 
@@ -2188,7 +2204,7 @@ export class PerformanceRecorder {
   }
 
   #put(event) {
-    this.#notesCache = null;
+    this.#invalidateNotes();
     const key = `${event.voiceId}:${event.step}:${event.type}`;
     const existing = this.#byKey.get(key);
     if (existing) {
@@ -2298,6 +2314,33 @@ export class PerformanceRecorder {
     return this.#byVoice.get(voiceId)?.up != null;
   }
 
+  /** Closed-note rows changed — drop the cache and bump the version. */
+  #invalidateNotes() {
+    this.#notesCache = null;
+    this.#notesVersion += 1;
+  }
+
+  /**
+   * Strictly-positive take close — one formula replacing the 0.15 staccato
+   * windows and the up===attack equality fallbacks. The 'up' lands at least
+   * one step after the segment's absolute attack and at most loopSteps−1
+   * steps later: without the upper clamp a hold ≥ loopSteps would wrap
+   * upAbs onto the attack step, and #tick would fire on+up in the same
+   * bucket (killing the sustain). upStep ≠ attackStep is now invariant
+   * for any hold from 0 to ∞.
+   */
+  #closeStep(segment, pos) {
+    const segAbs =
+      this.#segAttack.get(segment) ?? this.#takeAttack.get(segment) ?? Math.floor(pos);
+    const minUp = segAbs + 1;
+    const maxUp = segAbs + Math.max(1, this.#loopSteps - 1);
+    const upAbs = Math.min(maxUp, Math.max(minUp, Math.round(pos + 1e-6)));
+    return {
+      upAbs,
+      upStep: ((upAbs % this.#loopSteps) + this.#loopSteps) % this.#loopSteps,
+    };
+  }
+
   /** Finger up: the take's loop voices die now, not when the recorded 'up' step comes around. */
   #silenceTake(voiceId) {
     this.#synth.release(`loop:${this.#playerId}:${voiceId}`);
@@ -2354,11 +2397,14 @@ export class PerformanceRecorder {
    * One strip per pitch. A bass or pad slide used to keep every step on the
    * first note, so a later C disappeared behind the opening D#.
    */
+  /**
+   * Committed rows only — a still-open segment is not a note yet: the live
+   * overlay paints it via openTakes() instead. endStep stays mod-space
+   * (up.step + frac), so every consumer's span math is honest and the
+   * cache is always trustworthy.
+   */
   notes() {
-    // A held take's endStep moves with the clock — the cache may only
-    // serve a fully closed map or the live bar would freeze mid-grow.
-    const openTake = this.#line.size > 0 || this.#chordTakes.size > 0 || this.#openHits.size > 0;
-    if (this.#notesCache && !openTake) return this.#notesCache.slice();
+    if (this.#notesCache) return this.#notesCache.slice();
     const rows = [];
     for (const [voiceId, group] of this.#byVoice) {
       const segments = [];
@@ -2370,20 +2416,16 @@ export class PerformanceRecorder {
         segments.push({ on, key, end: null });
       }
       if (!segments.length) continue;
-      // The 'up' may carry a sub-step frac — gate hits end off-grid. A
-      // take with no 'up' is still held: paint it out to the audible
-      // position so the finger reads as a growing bar, not a 1-step nub.
-      segments[segments.length - 1].end = group.up ? group.up.step + (group.up.frac || 0) : this.#posNow();
-      segments[segments.length - 1].open = !group.up;
+      // The 'up' may carry a sub-step frac — gate hits end off-grid.
+      segments[segments.length - 1].end = group.up ? group.up.step + (group.up.frac || 0) : null;
       const split = segments.length > 1;
       for (const segment of segments) {
         const step = segment.on.step;
         let endStep = segment.end;
-        // An anticipated 'on' can sit a step ahead of the heard position —
-        // a held take that hasn't reached its start is a nub, never a
-        // wrap-around bar. Legit wrapped ends span half the loop or more.
-        if (segment.open && endStep < step && step - endStep < this.#loopSteps / 2) endStep = step;
-        if (endStep == null || endStep === step) endStep = (step + 1) % this.#loopSteps;
+        // end == null → the segment's take is still open: skip — the
+        // overlay owns it until the 'up' lands.
+        if (endStep == null) continue;
+        if (endStep === step) endStep = (step + 1) % this.#loopSteps;
         rows.push({
           voiceId: split ? `${voiceId}@@${step}` : voiceId,
           x: segment.on.x,
@@ -2403,8 +2445,58 @@ export class PerformanceRecorder {
     // Numeric creation order breaks step ties — localeCompare profiled hot here.
     rows.sort((a, b) => a.step - b.step || a.seq - b.seq);
     const built = rows.map(({ seq, ...note }) => note);
-    this.#notesCache = openTake ? null : built;
+    this.#notesCache = built;
     return built.slice();
+  }
+
+  /**
+   * Cheap snapshot of every still-open segment for the live overlay.
+   * Singles expose their current ~n segment; chord takes aggregate to one
+   * row per finger (never overlapping member overlays); gate pads one row
+   * per held hit. attackAbs lives in #posNow's absolute step domain so the
+   * UI grows the bar by posNow - attackAbs without touching #events.
+   */
+  openTakes() {
+    const takes = [];
+    const noteRow = (id, segId, kind) => {
+      const step = this.#attackStep.get(segId);
+      const attackAbs = this.#segAttack.get(segId) ?? this.#takeAttack.get(id);
+      if (step === undefined || attackAbs === undefined) return;
+      const on = this.#byVoice.get(segId)?.ons.at(-1);
+      if (!on) return;
+      takes.push({ id, segId, step, attackAbs, kind, instrument: on.instrument, x: on.x });
+    };
+    for (const [voiceId, segment] of this.#line) noteRow(voiceId, segment, 'note');
+    for (const voiceId of this.#chordTakes.keys()) {
+      const step = this.#attackStep.get(voiceId);
+      const attackAbs = this.#segAttack.get(voiceId) ?? this.#takeAttack.get(voiceId);
+      if (step === undefined || attackAbs === undefined) continue;
+      const member = this.#chordTakes.get(voiceId)?.[0];
+      const on = member && this.#byVoice.get(member)?.ons[0];
+      takes.push({
+        id: voiceId,
+        segId: voiceId,
+        step,
+        attackAbs,
+        kind: 'chord',
+        instrument: on?.instrument,
+        x: on?.x,
+      });
+    }
+    for (const opens of this.#openHits.values()) {
+      for (const hit of opens) {
+        takes.push({
+          id: hit.voiceId,
+          segId: hit.voiceId,
+          step: ((hit.onAbs % this.#loopSteps) + this.#loopSteps) % this.#loopSteps,
+          attackAbs: hit.onAbs,
+          kind: 'hit',
+          instrument: hit.on?.instrument ?? SAMPLER_INSTRUMENT,
+          x: hit.on?.x,
+        });
+      }
+    }
+    return takes;
   }
 
   /**
@@ -2430,10 +2522,11 @@ export class PerformanceRecorder {
     this.#byKey.clear();
     this.#byStep.clear();
     this.#byVoice.clear();
-    this.#notesCache = null;
+    this.#invalidateNotes();
     this.#sampleCounts.clear();
     this.#attackStep.clear();
     this.#takeAttack.clear();
+    this.#segAttack.clear();
     this.#chordTakes.clear();
     this.#chordGen.clear();
     this.#line.clear();
@@ -2583,7 +2676,7 @@ export class PerformanceRecorder {
     if (entry?.up) removed.push(entry.up);
     this.#events = this.#events.filter((event) => event.voiceId !== voiceId);
     this.#byVoice.delete(voiceId);
-    this.#notesCache = null;
+    this.#invalidateNotes();
     for (const event of removed) {
       this.#byKey.delete(`${event.voiceId}:${event.step}:${event.type}`);
       this.#unindexEvent(event);
@@ -2591,6 +2684,7 @@ export class PerformanceRecorder {
     }
     this.#attackStep.delete(voiceId);
     this.#takeAttack.delete(voiceId);
+    this.#segAttack.delete(voiceId);
     this.#syncTick();
     this.#synth.release(`loop:${this.#playerId}:${voiceId}`);
   }
@@ -2600,7 +2694,7 @@ export class PerformanceRecorder {
     const ons = entry?.ons ?? [];
     const index = ons.findIndex((event) => event.step === fromStep);
     if (index < 0) return false;
-    this.#notesCache = null;
+    this.#invalidateNotes();
     const target = ons[index];
     const next = ons[index + 1];
     const up = entry.up;
@@ -2637,7 +2731,7 @@ export class PerformanceRecorder {
 
   /** Drop one recorded note and its note-off. The rest of the loop stays. */
   removeNote(voiceId) {
-    this.#notesCache = null;
+    this.#invalidateNotes();
     const segment = segmentVoice(voiceId);
     // A deliberate delete must not come back on a later regrow.
     this.#dropped = this.#dropped.filter((event) => event.voiceId !== (segment?.base ?? voiceId));
@@ -2798,7 +2892,7 @@ export class PerformanceRecorder {
     this.#byVoice.clear();
     for (const event of this.#events) this.#indexEvent(event);
     this.#rebuildStepIndex();
-    this.#notesCache = null;
+    this.#invalidateNotes();
     this.#rebaseTakeStashes();
     for (const voiceId of movedVoices) {
       const id = `loop:${this.#playerId}:${voiceId}`;
@@ -2957,11 +3051,12 @@ export class PerformanceRecorder {
     this.#byKey.clear();
     this.#byStep.clear();
     this.#byVoice.clear();
-    this.#notesCache = null;
+    this.#invalidateNotes();
     this.#sampleCounts.clear();
     this.#takes.clear();
     this.#attackStep.clear();
     this.#takeAttack.clear();
+    this.#segAttack.clear();
     this.#chordTakes.clear();
     this.#chordGen.clear();
     this.#line.clear();

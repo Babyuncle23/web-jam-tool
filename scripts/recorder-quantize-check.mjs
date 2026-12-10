@@ -11,7 +11,9 @@ const TICKS_PER_STEP = 48; // PPQ 192 / 4
 
 const clock = { ticks: 0 };
 const engine = {
+  audibleTime: () => 0,
   tone: {
+    immediate: () => 0,
     getTransport: () => ({
       PPQ: 192,
       ticks: clock.ticks,
@@ -424,6 +426,106 @@ const noteAt = (recorder, step) => recorder.notes().find((note) => note.step ===
   tap(held, 'a', 3.0); // on@4
   lift(held, 'a', 9.4); // long hold → round(9.4) = 9
   assert.equal(eventsOf(held, 'a#1', 'up')[0].step, 9, 'held span keeps raw release');
+}
+
+// ---------- openTakes() + notes() contract ----------
+{
+  const rec = fresh();
+  tap(rec, 'a', 4.66); // on@5 — take still open
+  assert.equal(rec.notes().length, 0, 'open take is not a committed note');
+  const open = rec.openTakes();
+  assert.equal(open.length, 1, 'one open take');
+  assert.equal(open[0].step, 5);
+  assert.equal(open[0].kind, 'note');
+  assert.ok(Number.isFinite(open[0].attackAbs) && open[0].attackAbs > 4, 'absolute attackAbs');
+  assert.ok(open[0].attackAbs % 1 === 0, 'quantized attackAbs');
+
+  at(60.0); // posNow past the loop boundary — used to blow up endStep
+  assert.equal(rec.notes().length, 0, 'cycle ≥2 hold still yields no committed row');
+
+  // Slide: base segment closes at the move, ~n28 opens — base IS committed.
+  drag(rec, 'a', 60.5, { degree: 2 }); // floor(60.5+.35)=60 → step 28
+  const open2 = rec.openTakes();
+  assert.equal(open2.length, 1, 'slide still one live take');
+  assert.equal(rec.notes().length, 1, 'closed base segment is committed');
+  assert.equal(rec.notes()[0].step, 5);
+  assert.equal(rec.notes()[0].endStep, 28);
+  lift(rec, 'a', 62.4);
+  assert.equal(rec.openTakes().length, 0, 'up ends the open take');
+  assert.ok(rec.notes().length >= 2, 'all segments committed after up');
+
+  // Chord take aggregates to ONE overlay row.
+  const chord = fresh();
+  tap(chord, 'c', 4.66, { mode: 'chords', extension: 'triad' });
+  const chordOpen = chord.openTakes();
+  assert.equal(chordOpen.length, 1, 'chord take → one aggregated overlay row');
+  assert.equal(chordOpen[0].kind, 'chord');
+  lift(chord, 'c', 8.2);
+  assert.equal(chord.openTakes().length, 0);
+
+  // Gate hit shows as a live take.
+  const gate = fresh();
+  at(4.7);
+  gate.captureHit('omg');
+  const hitOpen = gate.openTakes();
+  assert.equal(hitOpen.length, 1, 'held gate pad is a live take');
+  assert.equal(hitOpen[0].kind, 'hit');
+  assert.equal(hitOpen[0].step, 5, 'anticipated hit lands on 5');
+  gate.captureRelease('omg');
+  assert.equal(gate.openTakes().length, 0);
+}
+
+// ---------- unified close: dead zone, anticipation, saturation ----------
+{
+  // Dead zone: release in (takeAbs+0.15, takeAbs+0.5) → strictly-positive up.
+  const rec = fresh();
+  tap(rec, 'a', 4.1); // floor(4.1+.35)=4 → attackAbs=4, takeAbs=4
+  lift(rec, 'a', 4.4); // pos 4.4 ∈ (4.15, 4.5) — the old dead zone
+  const up = eventsOf(rec, 'a#1', 'up')[0];
+  assert.equal(up.step, 5, 'dead-zone release lands attack+1, never zero-gap');
+
+  // Anticipated attack + release before it → still strictly positive.
+  const stac = fresh();
+  stac.setSnapSteps(4);
+  tap(stac, 'a', 3.0); // attackAbs=4
+  lift(stac, 'a', 3.3); // before the quantized attack
+  assert.equal(eventsOf(stac, 'a#1', 'up')[0].step, 5, 'pre-attack release pins attack+1');
+
+  // Upper clamp: hold ≥ loopSteps saturates at loopSteps-1 after attack —
+  // upStep can NEVER equal attackStep (the old wrap-drone collision).
+  const longHold = fresh();
+  tap(longHold, 'a', 4.1); // attackAbs=4
+  lift(longHold, 'a', 40.0); // held 36 steps ≥ 32
+  const longUp = eventsOf(longHold, 'a#1', 'up')[0];
+  const longOn = eventsOf(longHold, 'a#1', 'on')[0];
+  assert.notEqual(longUp.step, longOn.step, 'saturated hold keeps upStep ≠ attackStep');
+  assert.equal(longUp.step, (4 + 31) % 32, 'clamps to attack+loopSteps-1');
+
+  // Boundary release after the wrap: takeAbs=30, release at 62.4 → round=62%32=30
+  // would collide with attackStep 30 → clamped to 31.
+  const seam = fresh();
+  tap(seam, 'a', 30.2); // floor(30.55)=30 → attackAbs=30
+  lift(seam, 'a', 62.4); // pos 62.4 → round 62 ≡ 30 mod 32 — collides with attack
+  const seamUp = eventsOf(seam, 'a#1', 'up')[0];
+  assert.notEqual(seamUp.step, 30, 'wrap-length hold never collides with attack');
+
+  // stop() closes open takes strictly-positive too.
+  const st = fresh();
+  tap(st, 'a', 4.1);
+  st.stop();
+  const stUp = eventsOf(st, 'a#1', 'up')[0];
+  assert.notEqual(stUp.step, 4, 'stop() close is strictly positive');
+}
+
+// ---------- notesVersion ----------
+{
+  const rec = fresh();
+  const v0 = rec.notesVersion;
+  tap(rec, 'a', 4.66);
+  assert.ok(rec.notesVersion > v0, 'capture bumps notesVersion');
+  const v1 = rec.notesVersion;
+  rec.notes(); // cache fill must not bump
+  assert.equal(rec.notesVersion, v1, 'cached read is stable');
 }
 
 // ---------- #dropped stash stays verbatim ----------

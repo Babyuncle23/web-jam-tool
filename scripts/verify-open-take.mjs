@@ -17,6 +17,7 @@ function instrumentVoices() {
   const Tone = globalThis.Tone;
   window.__voices = new Set();
   window.__attacks = 0;
+  window.__releases = 0;
   for (const Ctor of [Tone.Synth, Tone.FMSynth]) {
     const proto = Ctor.prototype;
     const origAttack = proto.triggerAttack;
@@ -28,6 +29,7 @@ function instrumentVoices() {
       return origAttack.apply(this, args);
     };
     proto.triggerRelease = function (...args) {
+      window.__releases += 1;
       this.__held = false;
       return origRelease.apply(this, args);
     };
@@ -86,18 +88,30 @@ await page.evaluate(firePointer, 'pointerup', 1, 0.5, 0.5);
 await sleep(300);
 const justUp = await page.evaluate(heldCount);
 console.log(`held voices right after finger up: ${justUp} (want 0 — nothing may keep ringing)`);
-// The recorded strip must still play: count attacks across one full loop.
+// The recorded strip must still play: count attacks across ~2.1 loops. The
+// probe's ~4.6s hold exceeds the 4s loop (32 steps @120bpm), so the recorded
+// 'up' saturates at attack+loopSteps-1 — a 31-step span whose release sits
+// one step before its attack. "It ends at its own 'up'" therefore means a
+// real on→up pair fires in steady state, not "nothing is held at this
+// instant" — a one-loop window can sample mid-sustain or catch the first
+// 'up' ticking before its 'on'.
 const attacksBefore = await page.evaluate(() => window.__attacks);
-await sleep(4600);
+const releasesBefore = await page.evaluate(() => window.__releases);
+await sleep(8600);
 const attacksAfter = await page.evaluate(() => window.__attacks);
-const loopPlayed = attacksAfter > attacksBefore;
-console.log(`loop voices attacked during the pass: ${attacksAfter - attacksBefore} (want > 0 — the recording plays back)`);
-const later = await page.evaluate(heldCount);
-console.log(`held voices after a full pass: ${later} (want 0 — it ends at its own 'up')`);
+const releasesAfter = await page.evaluate(() => window.__releases);
+const attacksDuring = attacksAfter - attacksBefore;
+const releasesDuring = releasesAfter - releasesBefore;
+const loopPlayed = attacksDuring > 0;
+// The saturated 'up' lags its 'on' by ~31 steps, so the last attack of the
+// window hasn't released yet — ≥1 observed on→up pair proves no drone.
+const loopEnded = releasesDuring >= 1 && releasesDuring >= attacksDuring - 1;
+console.log(`loop voices attacked during the pass: ${attacksDuring} (want > 0 — the recording plays back)`);
+console.log(`loop voices released during the pass: ${releasesDuring} (want ≥1 — the note ends at its own 'up' each cycle)`);
 
 await page.evaluate(() => document.getElementById('btn-loop').click());
 await page.evaluate(() => document.getElementById('btn-loop-clear').click());
 await browser.close();
-const pass = whileHeld === 1 && justUp === 0 && loopPlayed && later === 0;
+const pass = whileHeld === 1 && justUp === 0 && loopPlayed && loopEnded;
 console.log(pass ? 'PASS' : 'FAIL');
 process.exit(pass ? 0 : 1);

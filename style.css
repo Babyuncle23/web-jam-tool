@@ -2979,15 +2979,11 @@ input[type='range'] {
     infinite;
 }
 
-/* Driven mode: a rAF loop positions the carrier by transform each frame —
-   the @keyframes sweep must not fight it (an animation beats the inline
-   transform), and rewriting animation-delay mid-flight double-counts
-   elapsed sweep time on mobile compositors. */
-.rhythm-strip.is-running.is-driven .rhythm-strip__carrier,
-.rhythm-strip.is-expanded.is-running.is-driven .rhythm-strip__track .rhythm-strip__carrier,
-.rhythm-strip.is-expanded.is-running.is-driven .rhythm-strip__track--r2 .rhythm-strip__carrier {
-  animation: none;
-}
+/* Driven mode: the @keyframes sweep keeps running on the compositor and
+   JS re-anchors it via Animation.currentTime — no inline transform (an
+   animation would beat it) and no animation-delay rewrites (they
+   double-count elapsed sweep time on mobile compositors). .is-driven is
+   a semantic marker of that phase-sync, not an animation override. */
 
 .rhythm-strip__carrier::after {
   content: '';
@@ -3007,6 +3003,63 @@ input[type='range'] {
   to {
     transform: translateX(0);
   }
+}
+
+/* Live overlay: still-open takes grow in place — a dedicated clipped
+   layer between the carrier (below) and committed clusters (above).
+   Pieces are compositor-grown via scaleX (transform-origin left), so a
+   held note widens with zero rAF and zero DOM churn. */
+.strip-live {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.strip-live__seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 5px;
+  background: rgb(var(--sun-rgb) / 0.45);
+  border: 1px solid rgb(var(--ink-rgb) / 0.45);
+  box-sizing: border-box;
+  transform: scaleX(0);
+  transform-origin: left center;
+}
+
+.strip-live__seg--head {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right-style: dashed;
+}
+
+.strip-live__seg--tail {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left-style: dashed;
+  opacity: 0.85;
+}
+
+.strip-live__seg--body {
+  border-radius: 0;
+  opacity: 0.85;
+}
+
+/* Anticipation marker: a compact 1-step pulse on the quantized target
+   step until the growing bar passes over it. */
+.strip-live__nub {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 5px;
+  background: rgb(var(--sun-rgb) / 0.5);
+  border: 1px solid rgb(var(--ink-rgb) / 0.5);
+  box-sizing: border-box;
+}
+
+.strip-live__nub.is-pending {
+  animation: strip-cluster-held 0.55s ease-in-out infinite alternate;
 }
 
 /* A cluster is a full-width positioning layer; its .cluster__seg parts are
@@ -3372,9 +3425,8 @@ input[type='range'] {
     infinite;
 }
 
-.fx-playhead.is-running.is-driven .fx-playhead__carrier {
-  animation: none;
-}
+/* .is-driven marks WAAPI phase-sync (currentTime re-anchoring) — the
+   keyframe sweep keeps running; never parked by animation:none. */
 
 .fx-playhead__carrier::after {
   content: '';
