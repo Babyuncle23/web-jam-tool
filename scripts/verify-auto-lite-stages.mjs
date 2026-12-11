@@ -53,6 +53,7 @@ const stateExpr = `({
   toastAction: document.querySelector('#host-toast .toast__action')?.textContent?.trim() ?? null,
   loops: globalThis.__jam.loopFor('host')?.notes().length ?? 0,
   transport: globalThis.__jam.audio?.engine.transportRunning ?? null,
+  backend: globalThis.__jam.audio?.synth?.backend ?? null,
 })`;
 
 try {
@@ -101,6 +102,7 @@ try {
   if (!/auto/i.test(s1.pillText || '')) errors.push(`stage1: pill should read "lite · auto", got "${s1.pillText}"`);
   if (!s1.isLite) errors.push('stage1: .is-lite missing');
   if (!s1.toastAction) errors.push('stage1: toast lacks Back-to-full action');
+  if (s1.backend !== 'tone') errors.push(`stage1: synth.backend ${s1.backend} — want 'tone' (soft-lite keeps the Tone rig)`);
 
   // --- Windows 3-4: stage 2 = rebuild onto hard-lite context -----------
   const st3 = await feed();
@@ -129,6 +131,7 @@ try {
   if (s2.loops !== loopBefore) errors.push(`stage2: loop notes ${s2.loops} ≠ ${loopBefore} — replay lost`);
   if (s2.transport !== true) errors.push('stage2: transport did not restart');
   if (!s2.toastAction) errors.push('stage2: toast lacks Back-to-full action');
+  if (s2.backend !== 'native') errors.push(`stage2: synth.backend ${s2.backend} — want 'native' (hard-lite rebuild must swap to Web Audio pools)`);
 
   // --- One-time: more distress must NOT rebuild again -------------------
   await host.evaluate(() => { globalThis.__t1 = globalThis.__jam.audio; });
@@ -156,6 +159,7 @@ try {
   if (!/full/i.test(back.pillText || '')) errors.push(`back: pill should read "full", got "${back.pillText}"`);
   if (back.loops !== loopBefore) errors.push(`back: loop notes ${back.loops} ≠ ${loopBefore}`);
   if (back.transport !== true) errors.push('back: transport did not restart');
+  if (back.backend !== 'tone') errors.push(`back: synth.backend ${back.backend} — want 'tone' (full rig restored)`);
 
 } catch (e) {
   errors.push(`fatal: ${e.message}`);

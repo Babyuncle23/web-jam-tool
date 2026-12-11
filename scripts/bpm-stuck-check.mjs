@@ -9,6 +9,7 @@
 import puppeteer from 'puppeteer-core';
 
 const BASE = process.argv[2] ?? 'http://127.0.0.1:43117';
+const QUERY = process.argv[3] ?? '?role=host';
 const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -30,7 +31,7 @@ try {
   const page = await browser.newPage();
   page.on('pageerror', (e) => console.log(`  [pageerror] ${e.message}`));
   await page.setViewport({ width: 390, height: 844 });
-  await page.goto(`${BASE}/?role=host`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${BASE}/${QUERY}`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction('document.body.dataset.view === "host" && Boolean(globalThis.__jam)', { timeout: 20000 });
   await page.click('#splash-start');
   await page.waitForFunction('Boolean(globalThis.__jam && globalThis.__jam.audio)', { timeout: 20000 });

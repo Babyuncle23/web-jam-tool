@@ -51,6 +51,7 @@ export const LITE = {
   coarseTouch: true, // host pad moves throttle to ~21 Hz — fewer retriggers and repaints per slide (touch-pad.js)
   cheapViz: true, // pad renderer: desync canvas, baked note layer, flat finger dot, ~30 fps paint cap (touch-pad.js)
   oneDynamics: true, // preGain + zero-delay soft-clip shaper replaces compressor+limiter — no lookahead anywhere (engine.js)
+  nativeSynth: true, // melodic voices run on raw Web Audio pools — no Tone synths at all (native-synth.js)
 };
 
 /**

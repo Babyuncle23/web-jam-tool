@@ -12,7 +12,8 @@
  */
 import puppeteer from 'puppeteer-core';
 
-const BASE_URL = 'http://127.0.0.1:43117';
+const BASE_URL = process.argv[2] ?? 'http://127.0.0.1:43117';
+const QUERY = process.argv[3] ?? '?role=host';
 const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const results = [];
@@ -30,7 +31,7 @@ const browser = await puppeteer.launch({
 const page = await browser.newPage();
 await page.setViewport({ width: 1280, height: 800 });
 page.on('pageerror', (e) => console.log('[pageerror]', e.message));
-await page.goto(`${BASE_URL}/?role=host`, { waitUntil: 'networkidle2' });
+await page.goto(`${BASE_URL}/${QUERY}`, { waitUntil: 'networkidle2' });
 await page.evaluate(() => {
   window.__freqs = [];
   for (const Ctor of [Tone.Synth, Tone.FMSynth]) {
@@ -44,6 +45,20 @@ await page.evaluate(() => {
 });
 await page.evaluate(() => document.getElementById('splash-start').click());
 await page.waitForFunction(() => document.getElementById('host-audio-status').dataset.state === 'online', { timeout: 20000 });
+// Native backend (Hard-Lite): Tone prototypes never fire — capture the
+// frequencies TouchSynth actually plays via the attack() return value.
+await page.evaluate(() => {
+  const synth = globalThis.__jam?.audio?.synth;
+  if (synth?.backend !== 'native') return;
+  const orig = synth.attack.bind(synth);
+  synth.attack = (...rest) => {
+    const gesture = orig(...rest);
+    for (const f of gesture?.frequencies ?? []) {
+      if (Number.isFinite(f)) window.__freqs.push(f);
+    }
+    return gesture;
+  };
+});
 
 // Record one chord take on the pad (host boots into chords mode).
 await page.evaluate(() => document.getElementById('btn-loop').click());

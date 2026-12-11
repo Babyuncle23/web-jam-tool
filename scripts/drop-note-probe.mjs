@@ -44,6 +44,8 @@ function instrument() {
     }
   }
   // Count voices that really attacked (Synth + FMSynth cover every pool).
+  // On the native backend (Hard-Lite) sounded voices come from
+  // synth.nativeStats.started — the pool-level slot starts.
   for (const Ctor of [Tone.Synth, Tone.FMSynth]) {
     const proto = Ctor.prototype;
     const orig = proto.triggerAttack;
@@ -66,6 +68,21 @@ function instrument() {
 
 function resetStats() {
   window.__stats = { requested: 0, sounded: 0, polyDropped: 0 };
+  const synth = globalThis.__jam?.audio?.synth;
+  window.__natBase = synth?.nativeStats?.started ?? 0;
+  window.__backend = synth?.backend ?? 'tone';
+}
+
+/** Backend-aware sounded count — nativeStats.started delta on native. */
+function readStats() {
+  const stats = { ...window.__stats };
+  if (window.__backend === 'native') {
+    stats.sounded = (globalThis.__jam?.audio?.synth?.nativeStats?.started ?? window.__natBase) - window.__natBase;
+    // The native pool steals instead of dropping — a "drop" is a slot that
+    // never started, which missing>0 already covers.
+    stats.polyDropped = 0;
+  }
+  return stats;
 }
 
 function firePointer(type, pointerId, x, y) {
@@ -146,7 +163,7 @@ for (const instrument of ['pad', 'organ', 'kalimba', 'synth']) {
   await page.evaluate(firePointer, 'pointerup', 1, 0.05, 0.85);
   if (fingers > 1) await page.evaluate(firePointer, 'pointerup', 2, 0.05, 0.6);
   await sleep(400);
-  const stats = await page.evaluate(() => ({ ...window.__stats }));
+  const stats = await page.evaluate(readStats);
   stats.moves = i;
   stats.missing = stats.requested - stats.sounded;
   results.push({ instrument, ...stats });

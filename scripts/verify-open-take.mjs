@@ -9,7 +9,8 @@
  */
 import puppeteer from 'puppeteer-core';
 
-const BASE_URL = 'http://127.0.0.1:43117';
+const BASE_URL = process.argv[2] ?? 'http://127.0.0.1:43117';
+const QUERY = process.argv[3] ?? '?role=host';
 const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -36,10 +37,25 @@ function instrumentVoices() {
   }
 }
 
+/** Backend-aware held count: Tone counts __held voices; native counts
+ * non-stale leases (single mode = 1 note per lease row). */
 function heldCount() {
+  const synth = globalThis.__jam?.audio?.synth;
+  if (synth?.backend === 'native') {
+    return synth.leases().filter((row) => !row.stale).length;
+  }
   let n = 0;
   for (const voice of window.__voices) if (voice.__held) n += 1;
   return n;
+}
+
+/** Backend-aware attack/release counters — nativeStats on the native rig. */
+function counters() {
+  const synth = globalThis.__jam?.audio?.synth;
+  if (synth?.backend === 'native' && synth.nativeStats) {
+    return { attacks: synth.nativeStats.started, releases: synth.nativeStats.released };
+  }
+  return { attacks: window.__attacks, releases: window.__releases };
 }
 
 function firePointer(type, pointerId, x, y) {
@@ -66,7 +82,7 @@ const browser = await puppeteer.launch({
 const page = await browser.newPage();
 await page.setViewport({ width: 1280, height: 800 });
 page.on('pageerror', (error) => console.log(`  [pageerror] ${error.message}`));
-await page.goto(`${BASE_URL}/?role=host`, { waitUntil: 'networkidle2' });
+await page.goto(`${BASE_URL}/${QUERY}`, { waitUntil: 'networkidle2' });
 await page.evaluate(instrumentVoices);
 await page.waitForSelector('#splash-start');
 await page.evaluate(() => document.getElementById('splash-start').click());
@@ -95,11 +111,13 @@ console.log(`held voices right after finger up: ${justUp} (want 0 — nothing ma
 // real on→up pair fires in steady state, not "nothing is held at this
 // instant" — a one-loop window can sample mid-sustain or catch the first
 // 'up' ticking before its 'on'.
-const attacksBefore = await page.evaluate(() => window.__attacks);
-const releasesBefore = await page.evaluate(() => window.__releases);
+const before = await page.evaluate(counters);
 await sleep(8600);
-const attacksAfter = await page.evaluate(() => window.__attacks);
-const releasesAfter = await page.evaluate(() => window.__releases);
+const after = await page.evaluate(counters);
+const attacksBefore = before.attacks;
+const releasesBefore = before.releases;
+const attacksAfter = after.attacks;
+const releasesAfter = after.releases;
 const attacksDuring = attacksAfter - attacksBefore;
 const releasesDuring = releasesAfter - releasesBefore;
 const loopPlayed = attacksDuring > 0;

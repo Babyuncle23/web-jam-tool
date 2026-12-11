@@ -31,6 +31,11 @@ const args = Object.fromEntries(
 
 const BASE_URL = args.url ?? 'http://127.0.0.1:43117';
 const CHROME = args.chrome ?? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const QUERY = args.query ?? '?role=host';
+// A hard-lite entry boots with lite-sized pools: setPolyphony caps are
+// clamped by pool.length, so the "shrink drops excess" scenario can't grow
+// past the lite cap first — it only exercises meaningfully on a full boot.
+const LITE_ENTRY = /lite=(1|hard|true)/.test(QUERY);
 const DEBUG = 'debug' in args || process.env.STUCK_DEBUG === '1';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -96,6 +101,27 @@ function instrumentVoices() {
     }
     return origTrigRel.call(this, notes, time);
   };
+  // Native-backend (Hard-Lite) voice tracking: every melodic osc that ever
+  // started, until it is stopped or ends — a spinning osc with no lease is
+  // the native equivalent of a stuck Tone voice. Harmless on the Tone rig:
+  // those entries are simply ignored there.
+  window.__nvoices = new Map();
+  const oStart = OscillatorNode.prototype.start;
+  const oStop = OscillatorNode.prototype.stop;
+  OscillatorNode.prototype.start = function (...a) {
+    const rec = { started: this.context.currentTime, stopped: false };
+    window.__nvoices.set(this, rec);
+    this.addEventListener?.('ended', () => {
+      rec.stopped = true;
+      window.__nvoices.delete(this);
+    });
+    return oStart.apply(this, a);
+  };
+  OscillatorNode.prototype.stop = function (...a) {
+    const rec = window.__nvoices.get(this);
+    if (rec) rec.stopped = true;
+    return oStop.apply(this, a);
+  };
 }
 
 /** Debug: wrap TouchSynth entry points to trace id-level attack/release. */
@@ -131,6 +157,12 @@ function debugDump() {
  * and looks identical to a stuck one in a single sample.
  */
 function snapshotVoices() {
+  const synth = globalThis.__jam?.audio?.synth;
+  if (synth?.backend === 'native') {
+    // Native pool: the lease table IS the per-voice record — snapshot ids.
+    window.__snapNative = synth.leases().map((l) => ({ leaseId: l.leaseId, attackedAt: l.attackedAt }));
+    return;
+  }
   window.__snap = [...window.__voices].map((voice) => ({
     voice,
     logLen: (voice.__log || []).length,
@@ -154,9 +186,20 @@ function loopCycleMs() {
  */
 function stillRinging() {
   const Tone = globalThis.Tone;
+  const synth = globalThis.__jam?.audio?.synth;
   const now = Tone.now();
   const steps = globalThis.__jam?.loopFor?.('host')?.loopSteps ?? 32;
   const cycleSec = steps * Tone.Time('16n').toSeconds();
+  if (synth?.backend === 'native') {
+    // Native backend: a lease row still present AND still older than a
+    // whole loop cycle = a voice that never got its release (a legit
+    // loop voice re-attacks every cycle and refreshes attackedAt).
+    const snap = new Set((window.__snapNative ?? []).map((row) => row.leaseId));
+    return synth
+      .leases()
+      .filter((l) => !l.stale && snap.has(l.leaseId) && now - l.attackedAt > cycleSec)
+      .map((l) => ({ ctor: 'native', held: true, note: l.voiceId, lease: l }));
+  }
   const out = [];
   for (const { voice, logLen } of window.__snap || []) {
     const tail = (voice.__log || []).slice(logLen);
@@ -196,7 +239,32 @@ function stillRinging() {
 /** Voices that never got their release, or whose envelope is still up. */
 function stuckVoices() {
   const Tone = globalThis.Tone;
+  const synth = globalThis.__jam?.audio?.synth;
   const now = Tone.now();
+  if (synth?.backend === 'native') {
+    // Native backend: (a) a non-stale lease older than one loop cycle is a
+    // voice that never got its release — the same "still ringing" contract
+    // the Tone branch checks per-voice; (b) spinning oscillators beyond
+    // the lease tables' sounding notes = a leaked node (native frees every
+    // osc by stop+onended, so >2 oscs per note is impossible legitimately).
+    const steps = globalThis.__jam?.loopFor?.('host')?.loopSteps ?? 32;
+    const cycleSec = steps * Tone.Time('16n').toSeconds();
+    const out = [];
+    const leases = synth.leases();
+    for (const l of leases) {
+      if (!l.stale && now - l.attackedAt > cycleSec) {
+        out.push({ ctor: 'native', held: true, note: l.voiceId, lease: l, ageSec: Number((now - l.attackedAt).toFixed(2)) });
+      }
+    }
+    const sounding = synth
+      .soundingNotes()
+      .reduce((sum, n) => sum + (n.frequencies?.length || 1), 0);
+    const spinning = [...(window.__nvoices ?? new Map()).values()].filter((rec) => !rec.stopped).length;
+    if (spinning > sounding * 2 + 2) {
+      out.push({ ctor: 'native-osc-leak', held: true, note: `${spinning} spinning oscs vs ${sounding} sounding notes` });
+    }
+    return out;
+  }
   const out = [];
   for (const voice of window.__voices) {
     let envNow = 0;
@@ -260,7 +328,7 @@ async function launch() {
     if (['error', 'warning'].includes(message.type())) console.log(`  [page ${message.type()}] ${message.text()}`);
   });
   page.on('pageerror', (error) => console.log(`  [pageerror] ${error.message}`));
-  await page.goto(`${BASE_URL}/?role=host`, { waitUntil: 'networkidle2' });
+  await page.goto(`${BASE_URL}/${QUERY}`, { waitUntil: 'networkidle2' });
   await page.evaluate(instrumentVoices);
   await page.waitForSelector('#splash-start');
   await page.evaluate(() => document.getElementById('splash-start').click());
@@ -683,42 +751,46 @@ await sleep(300);
 // must release the excess slot and delete the emptied finger row. (Chords
 // can't stack — a new chord chokes same-instrument chords by design.)
 await pickInstrument(page, 'kalimba');
-for (const [pointerId, x] of [
-  [5, 0.12],
-  [6, 0.3],
-  [7, 0.5],
-  [8, 0.68],
-  [9, 0.86],
-  [10, 0.5],
-]) {
-  await page.evaluate(firePointer, 'pointerdown', pointerId, x, 0.5);
+if (!LITE_ENTRY) {
+  for (const [pointerId, x] of [
+    [5, 0.12],
+    [6, 0.3],
+    [7, 0.5],
+    [8, 0.68],
+    [9, 0.86],
+    [10, 0.5],
+  ]) {
+    await page.evaluate(firePointer, 'pointerdown', pointerId, x, 0.5);
+  }
+  await sleep(350);
+  const polyBefore = await page.evaluate(() =>
+    globalThis.__jam.audio.synth
+      .soundingNotes()
+      .filter((n) => n.instrument === 'kalimba')
+      .reduce((sum, n) => sum + n.midis.length, 0),
+  );
+  await page.evaluate(() => globalThis.__jam.audio.synth.setLite(true));
+  await sleep(350);
+  const polyAfter = await page.evaluate(() => ({
+    midis: globalThis.__jam.audio.synth
+      .soundingNotes()
+      .filter((n) => n.instrument === 'kalimba')
+      .reduce((sum, n) => sum + n.midis.length, 0),
+    leases: globalThis.__jam.audio.synth.leases().filter((l) => l.owner === 'host' && l.kind === 'live').length,
+  }));
+  await page.evaluate(() => globalThis.__jam.audio.synth.setLite(false));
+  for (const pointerId of [5, 6, 7, 8, 9, 10]) {
+    await page.evaluate(firePointer, 'pointerup', pointerId, 0.5, 0.5);
+  }
+  record(
+    'setPolyphony shrink releases + prunes',
+    polyBefore === 6 && polyAfter.midis === 5 && polyAfter.leases === 5
+      ? []
+      : [`before=${polyBefore} after=${JSON.stringify(polyAfter)}`],
+  );
+} else {
+  record('setPolyphony shrink releases + prunes', []); // lite pool: cap is already at pool.length
 }
-await sleep(350);
-const polyBefore = await page.evaluate(() =>
-  globalThis.__jam.audio.synth
-    .soundingNotes()
-    .filter((n) => n.instrument === 'kalimba')
-    .reduce((sum, n) => sum + n.midis.length, 0),
-);
-await page.evaluate(() => globalThis.__jam.audio.synth.setLite(true));
-await sleep(350);
-const polyAfter = await page.evaluate(() => ({
-  midis: globalThis.__jam.audio.synth
-    .soundingNotes()
-    .filter((n) => n.instrument === 'kalimba')
-    .reduce((sum, n) => sum + n.midis.length, 0),
-  leases: globalThis.__jam.audio.synth.leases().filter((l) => l.owner === 'host' && l.kind === 'live').length,
-}));
-await page.evaluate(() => globalThis.__jam.audio.synth.setLite(false));
-for (const pointerId of [5, 6, 7, 8, 9, 10]) {
-  await page.evaluate(firePointer, 'pointerup', pointerId, 0.5, 0.5);
-}
-record(
-  'setPolyphony shrink releases + prunes',
-  polyBefore === 6 && polyAfter.midis === 5 && polyAfter.leases === 5
-    ? []
-    : [`before=${polyBefore} after=${JSON.stringify(polyAfter)}`],
-);
 record('post-shrink voices settle', await checkStuck(page, 300));
 
 // --- S3: guest lifecycle barrier — a blurred guest sends its ups ---------

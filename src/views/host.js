@@ -1012,10 +1012,14 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
 
   function transportAbsoluteStep() {
     if (!audio?.engine.started) return -1;
-    const transport = audio.engine.tone.getTransport();
-    const ticksPerStep = (transport.PPQ || 192) / 4;
-    const value = Math.floor(Math.max(0, Number(transport.ticks) || 0) / ticksPerStep);
-    return value < 0 ? 0 : value;
+    try {
+      const transport = audio.engine.tone.getTransport();
+      const ticksPerStep = (transport.PPQ || 192) / 4;
+      const value = Math.floor(Math.max(0, Number(transport.ticks) || 0) / ticksPerStep);
+      return value < 0 ? 0 : value;
+    } catch {
+      return -1;
+    }
   }
 
   /**
@@ -1027,22 +1031,29 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   function posNowSteps() {
     const transport = audio?.engine?.tone?.getTransport?.();
     if (!transport) return null;
-    const ticksPerStep = (transport.PPQ || 192) / 4;
-    const at = audio.engine.audibleTime ? audio.engine.audibleTime() : audio.engine.tone.immediate();
-    const pos = transport.getTicksAtTime(at) / ticksPerStep;
-    // Same dead-region guard as PerformanceRecorder.#posNow: inside a
-    // stopped window or before a restart, getTicksAtTime resolves to the
-    // frozen pre-stop position — above the live render position, which the
-    // trailing audible clock can never legitimately exceed. Fold back onto
-    // the live timeline so pulses and playheads never ship a stale step.
-    const now = audio.engine.tone.immediate();
-    const nowPos = transport.getTicksAtTime(now) / ticksPerStep;
-    if (pos > nowPos) {
-      const ticksPerSecond =
-        transport.frequency?.getValueAtTime?.(now) ?? ((transport.bpm?.value || 120) * (transport.PPQ || 192)) / 60;
-      return nowPos - ((now - at) * ticksPerSecond) / ticksPerStep;
+    try {
+      const ticksPerStep = (transport.PPQ || 192) / 4;
+      const at = audio.engine.audibleTime ? audio.engine.audibleTime() : audio.engine.tone.immediate();
+      const pos = transport.getTicksAtTime(at) / ticksPerStep;
+      // Same dead-region guard as PerformanceRecorder.#posNow: inside a
+      // stopped window or before a restart, getTicksAtTime resolves to the
+      // frozen pre-stop position — above the live render position, which the
+      // trailing audible clock can never legitimately exceed. Fold back onto
+      // the live timeline so pulses and playheads never ship a stale step.
+      const now = audio.engine.tone.immediate();
+      const nowPos = transport.getTicksAtTime(now) / ticksPerStep;
+      if (pos > nowPos) {
+        const ticksPerSecond =
+          transport.frequency?.getValueAtTime?.(now) ?? ((transport.bpm?.value || 120) * (transport.PPQ || 192)) / 60;
+        return nowPos - ((now - at) * ticksPerSecond) / ticksPerStep;
+      }
+      return pos;
+    } catch {
+      // Tone's tick timeline can briefly be empty right after (re)start —
+      // getTicksAtTime throws reading .time of a missing event. Same as
+      // "no transport": callers already degrade on null.
+      return null;
     }
-    return pos;
   }
 
   function parkedLoopStep() {

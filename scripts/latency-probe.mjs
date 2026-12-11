@@ -532,7 +532,13 @@ const check = (name, value, pass, display) => {
 };
 const atMost = (v, bound) => v != null && v <= bound;
 
-check('host ctx renderQuantumSize = 256', report.host.ctx?.quantum, report.host.ctx?.quantum === 256);
+check(
+  'host ctx renderQuantumSize (full 256 / lite hardware)',
+  report.host.ctx?.quantum,
+  // Lite asks for renderSizeHint:'hardware' — the device's own quantum,
+  // 128 on most Chrome stacks. Full pins 256 explicitly.
+  LITE ? report.host.ctx?.quantum === 128 || report.host.ctx?.quantum === 256 : report.host.ctx?.quantum === 256,
+);
 check(
   'host ctx lookAhead tier (full .025 / lite .06)',
   report.host.ctx?.lookAhead,

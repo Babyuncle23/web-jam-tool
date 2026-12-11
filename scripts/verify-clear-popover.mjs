@@ -11,6 +11,7 @@
 import puppeteer from 'puppeteer-core';
 
 const BASE = process.argv[2] ?? 'http://127.0.0.1:43117';
+const QUERY = process.argv[3] ?? '?role=host';
 const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const results = [];
@@ -47,7 +48,7 @@ async function bootHost(browser, { width, height, hasTouch = false, isMobile = f
   const page = await browser.newPage();
   page.on('pageerror', (error) => console.log(`  [host pageerror] ${error.message}`));
   await page.setViewport({ width, height, hasTouch, isMobile });
-  await page.goto(`${BASE}/?role=host`, { waitUntil: 'networkidle2' });
+  await page.goto(`${BASE}/${QUERY}`, { waitUntil: 'networkidle2' });
   await page.waitForSelector('#splash-start');
   await page.evaluate(() => document.getElementById('splash-start').click());
   await page.waitForFunction(() => document.getElementById('host-audio-status').dataset.state === 'online', {
@@ -180,9 +181,15 @@ const browser = await puppeteer.launch({
 {
   const page = await bootHost(browser, { width: 1360, height: 860 });
   // Attack counter: every synth triggerAttack registers — a stray pad note
-  // from a swallowed backdrop tap would show up here.
+  // from a swallowed backdrop tap would show up here. On the native backend
+  // (Hard-Lite) the counter reads nativeStats.started instead.
   await page.evaluate(() => {
     window.__attacks = 0;
+    window.__attacksNow = () => {
+      const synth = globalThis.__jam?.audio?.synth;
+      if (synth?.backend === 'native') return synth.nativeStats?.started ?? 0;
+      return window.__attacks;
+    };
     for (const Ctor of [Tone.Synth, Tone.FMSynth]) {
       const orig = Ctor.prototype.triggerAttack;
       Ctor.prototype.triggerAttack = function (...args) {
@@ -209,10 +216,10 @@ const browser = await puppeteer.launch({
   check('desktop: inst label names Pad', /Clear my Pad/.test(rows1[0]?.label ?? ''), true);
 
   // Outside tap over the pad (mouse path): closes, no stray attack.
-  let attacks0 = await page.evaluate('window.__attacks');
+  let attacks0 = await page.evaluate('window.__attacksNow()');
   await tapOutside(page, '#host-pad', false);
   check('desktop: outside tap closes', await page.evaluate(popOpen), false);
-  check('desktop: no stray pad note', (await page.evaluate('window.__attacks')) === attacks0, true);
+  check('desktop: no stray pad note', (await page.evaluate('window.__attacksNow()')) === attacks0, true);
 
   // Escape closes.
   await clickSelector(page, '#btn-loop-clear');
@@ -316,6 +323,11 @@ const browser = await puppeteer.launch({
   const page = await bootHost(browser, { width: 390, height: 844, hasTouch: true, isMobile: true });
   await page.evaluate(() => {
     window.__attacks = 0;
+    window.__attacksNow = () => {
+      const synth = globalThis.__jam?.audio?.synth;
+      if (synth?.backend === 'native') return synth.nativeStats?.started ?? 0;
+      return window.__attacks;
+    };
     for (const Ctor of [Tone.Synth, Tone.FMSynth]) {
       const orig = Ctor.prototype.triggerAttack;
       Ctor.prototype.triggerAttack = function (...args) {
@@ -328,10 +340,10 @@ const browser = await puppeteer.launch({
   await checkAnchoring(page, '#btn-loop-clear', '#btn-loop', '#host-pad', 'mobile-p');
 
   // Real touch tap outside over the pad: backdrop swallows, zero attacks.
-  const attacks0 = await page.evaluate('window.__attacks');
+  const attacks0 = await page.evaluate('window.__attacksNow()');
   await tapOutside(page, '#host-pad', true);
   check('mobile-p: touch outside-tap closes', await page.evaluate(popOpen), false);
-  check('mobile-p: zero stray attacks on touch', (await page.evaluate('window.__attacks')) === attacks0, true);
+  check('mobile-p: zero stray attacks on touch', (await page.evaluate('window.__attacksNow()')) === attacks0, true);
   check('mobile-p: aria-expanded reset', await page.evaluate(`document.getElementById('btn-loop-clear').getAttribute('aria-expanded')`), 'false');
   await page.close();
 }
@@ -341,6 +353,11 @@ const browser = await puppeteer.launch({
   const page = await bootHost(browser, { width: 844, height: 390, hasTouch: true, isMobile: true });
   await page.evaluate(() => {
     window.__attacks = 0;
+    window.__attacksNow = () => {
+      const synth = globalThis.__jam?.audio?.synth;
+      if (synth?.backend === 'native') return synth.nativeStats?.started ?? 0;
+      return window.__attacks;
+    };
     for (const Ctor of [Tone.Synth, Tone.FMSynth]) {
       const orig = Ctor.prototype.triggerAttack;
       Ctor.prototype.triggerAttack = function (...args) {
@@ -352,10 +369,10 @@ const browser = await puppeteer.launch({
   check('landscape: grid layout matched', await page.evaluate(`matchMedia('(orientation: landscape) and (max-height: 560px) and (pointer: coarse)').matches`), true);
   await seedNote(page, 'pad');
   await checkAnchoring(page, '#btn-loop-clear', '#btn-loop', '#host-pad', 'landscape');
-  const attacks0 = await page.evaluate('window.__attacks');
+  const attacks0 = await page.evaluate('window.__attacksNow()');
   await tapOutside(page, '#host-pad', true);
   check('landscape: touch outside-tap closes', await page.evaluate(popOpen), false);
-  check('landscape: zero stray attacks', (await page.evaluate('window.__attacks')) === attacks0, true);
+  check('landscape: zero stray attacks', (await page.evaluate('window.__attacksNow()')) === attacks0, true);
   await page.close();
 }
 
@@ -364,6 +381,11 @@ const browser = await puppeteer.launch({
   const host = await bootHost(browser, { width: 1360, height: 860 });
   await host.evaluate(() => {
     window.__attacks = 0;
+    window.__attacksNow = () => {
+      const synth = globalThis.__jam?.audio?.synth;
+      if (synth?.backend === 'native') return synth.nativeStats?.started ?? 0;
+      return window.__attacks;
+    };
     for (const Ctor of [Tone.Synth, Tone.FMSynth]) {
       const orig = Ctor.prototype.triggerAttack;
       Ctor.prototype.triggerAttack = function (...args) {
@@ -477,11 +499,11 @@ const browser = await puppeteer.launch({
   check('guest: disabled label', /No Bass notes/.test(g3[0]?.label ?? ''), true);
 
   // Guest outside-tap over its pad: closes, no touch reaches the host.
-  const attacks0 = await host.evaluate('window.__attacks');
+  const attacks0 = await host.evaluate('window.__attacksNow()');
   await tapOutside(guest, '#pad', true);
   check('guest: touch outside-tap closes', await guest.evaluate(popOpen), false);
   await sleep(150);
-  check('guest: zero stray attacks on host', (await host.evaluate('window.__attacks')) === attacks0, true);
+  check('guest: zero stray attacks on host', (await host.evaluate('window.__attacksNow()')) === attacks0, true);
 
   // Escape + padMode switch close on guest too.
   await clickSelector(guest, '#controller-loop-clear');

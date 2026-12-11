@@ -5,6 +5,7 @@
  * Audio nodes are built once in the constructor and reused for every touch.
  */
 import { sampleMode } from './sampler.js';
+import { createNativeVoices } from './native-synth.js';
 
 
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -829,6 +830,8 @@ function leaseKindOf(id) {
 export class TouchSynth {
   #tone;
   #voices;
+  /** Non-null on Hard-Lite: { voices, stats } from createNativeVoices. */
+  #native = null;
   #output;
   #root = 'C';
   #octave = DEFAULT_OCTAVE;
@@ -860,7 +863,11 @@ export class TouchSynth {
     const fat = lite?.singleFat ? 1 : 0;
     /** Lite cuts the pad tail: a released voice still burns an oscillator. */
     const padRelease = lite?.shortTails ? 1.4 : 2.2;
-    this.#voices = {
+    /** Hard-Lite swaps the Tone pools for raw Web Audio voices — same
+     * trigger/release/choke/silence/setPolyphony interface, so every lease
+     * and gesture rule below works on either backend (native-synth.js). */
+    this.#native = lite?.nativeSynth ? createNativeVoices(this.#tone, inputs, poly) : null;
+    this.#voices = this.#native?.voices ?? {
       pad: createPooledVoice(
         this.#tone,
         this.#tone.Synth,
@@ -933,6 +940,16 @@ export class TouchSynth {
 
   get output() {
     return this.#output;
+  }
+
+  /** Which engine sounds the melodic voices — probes read this. */
+  get backend() {
+    return this.#native ? 'native' : 'tone';
+  }
+
+  /** Native pool counters ({started, stolen}) — null on the Tone backend. */
+  get nativeStats() {
+    return this.#native?.stats ?? null;
   }
 
   get settings() {
@@ -1567,21 +1584,28 @@ export class PerformanceRecorder {
     const transport = this.#tone.getTransport();
     const ticksPerStep = (transport.PPQ || 192) / 4;
     const at = this.#engine?.audibleTime ? this.#engine.audibleTime() : this.#tone.immediate();
-    const pos = transport.getTicksAtTime(at) / ticksPerStep;
-    // Dead-region guard: when `at` sits inside a stopped window or before a
-    // restart, getTicksAtTime resolves to the frozen pre-stop position —
-    // ordering the heard stamp ABOVE the live render position, which the
-    // trailing audible clock can never legitimately do. Fold that case back
-    // onto the live timeline by backing the lag off the render position, so
-    // a pre-start stamp goes negative and the capture clamps land it on 0.
-    const now = this.#tone.immediate();
-    const nowPos = transport.getTicksAtTime(now) / ticksPerStep;
-    if (pos > nowPos) {
-      const ticksPerSecond =
-        transport.frequency?.getValueAtTime?.(now) ?? ((transport.bpm?.value || 120) * (transport.PPQ || 192)) / 60;
-      return nowPos - ((now - at) * ticksPerSecond) / ticksPerStep;
+    try {
+      const pos = transport.getTicksAtTime(at) / ticksPerStep;
+      // Dead-region guard: when `at` sits inside a stopped window or before a
+      // restart, getTicksAtTime resolves to the frozen pre-stop position —
+      // ordering the heard stamp ABOVE the live render position, which the
+      // trailing audible clock can never legitimately do. Fold that case back
+      // onto the live timeline by backing the lag off the render position, so
+      // a pre-start stamp goes negative and the capture clamps land it on 0.
+      const now = this.#tone.immediate();
+      const nowPos = transport.getTicksAtTime(now) / ticksPerStep;
+      if (pos > nowPos) {
+        const ticksPerSecond =
+          transport.frequency?.getValueAtTime?.(now) ?? ((transport.bpm?.value || 120) * (transport.PPQ || 192)) / 60;
+        return nowPos - ((now - at) * ticksPerSecond) / ticksPerStep;
+      }
+      return pos;
+    } catch {
+      // getTicksAtTime throws on a transport whose tick timeline has no
+      // event yet (fresh rig, just-rebuilt context) — before any history
+      // the position is simply 0.
+      return 0;
     }
-    return pos;
   }
 
   /**
@@ -1596,7 +1620,11 @@ export class PerformanceRecorder {
     const transport = this.#tone.getTransport();
     const ticksPerStep = (transport.PPQ || 192) / 4;
     const now = this.#tone.immediate();
-    return (transport.getTicksAtTime(now) - transport.getTicksAtTime(now - ms / 1000)) / ticksPerStep;
+    try {
+      return (transport.getTicksAtTime(now) - transport.getTicksAtTime(now - ms / 1000)) / ticksPerStep;
+    } catch {
+      return 0;
+    }
   }
 
   get loopSteps() {
@@ -2448,11 +2476,20 @@ export class PerformanceRecorder {
   #tick(time) {
     const transport = this.#tone.getTransport();
     const ticksPerStep = (transport.PPQ || 192) / 4;
-    const real = transport.ticks;
+    let real;
+    try {
+      real = transport.ticks;
+    } catch {
+      real = this.#realTicks ?? 0;
+    }
     const restarted = real < (this.#realTicks ?? real) - ticksPerStep;
     this.#realTicks = real;
     if (this.#tickCount == null || restarted) {
-      this.#tickCount = Math.round(transport.getTicksAtTime(time) / ticksPerStep);
+      try {
+        this.#tickCount = Math.round(transport.getTicksAtTime(time) / ticksPerStep);
+      } catch {
+        this.#tickCount = Math.round(real / ticksPerStep);
+      }
     } else {
       this.#tickCount += 1;
     }
