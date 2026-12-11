@@ -174,6 +174,13 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     drumPresets: document.getElementById('drum-presets'),
     drumPresetsMain: document.getElementById('host-drum-presets'),
     drumFxBox: document.getElementById('host-drum-fx'),
+    drumUndo: document.getElementById('host-drum-undo'),
+    drumRedo: document.getElementById('host-drum-redo'),
+    drumClear: document.getElementById('host-drum-clear'),
+    drumSheetUndo: document.getElementById('host-drum-sheet-undo'),
+    drumSheetRedo: document.getElementById('host-drum-sheet-redo'),
+    drumSheetClear: document.getElementById('host-drum-sheet-clear'),
+    drumKitHead: document.getElementById('host-drum-kit-head'),
     hostScreen: document.getElementById('host-screen'),
     topbar: document.querySelector('#host-screen .topbar'),
     secHarmonyValue: document.getElementById('sec-harmony-value'),
@@ -249,7 +256,6 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     drumPitch: document.getElementById('host-drum-pitch'),
     drumPitchLabel: document.getElementById('host-drum-pitch-label'),
     drumKitRow: document.getElementById('host-drum-kit'),
-    drumKitSecRow: document.getElementById('host-drum-kit-sec'),
     masterSheet: document.getElementById('host-master-sheet'),
     masterSliders: document.getElementById('host-master-sliders'),
     masterClose: document.getElementById('host-master-close'),
@@ -577,6 +583,13 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   const globalPast = [];
   /** Redo is personal like undo: each editor gets back only their own undos. */
   const ownFuture = new Map();
+  /**
+   * Chronological redo: every undo lands here too, so the top-bar ↷ replays
+   * notes and drums in the order they were undone. Entries are the same
+   * objects the ownFuture/drum stacks hold — a per-editor redo splices them
+   * out of both, like dropEntry does for pasts.
+   */
+  const globalFuture = [];
   let litStep = -1;
   let lastBeatSeconds = 0;
   /** Live tempo preview while scrubbing — the committed state.bpm moves only
@@ -598,9 +611,19 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     return [...playerIds].map((id) => ({ playerId: id, events: audio?.loops.get(id)?.exportEvents() ?? null }));
   }
 
-  function pushEdit(editorId, targets, { dirty = true } = {}) {
-    if (dirty) markDirty();
-    const entry = { targets, editorId };
+  /** Every entry of a kind disappears from `stack` — kind-scoped clearing. */
+  function dropKind(stack, kind) {
+    for (let i = stack.length - 1; i >= 0; i -= 1) if (stack[i].kind === kind) stack.splice(i, 1);
+  }
+
+  /** A new edit kills same-kind redos everywhere: the shared future plus
+      every editor's own lane (a per-peer redo would apply a dead entry). */
+  function clearKindFutures(kind) {
+    dropKind(globalFuture, kind);
+    for (const future of ownFuture.values()) dropKind(future, kind);
+  }
+
+  function pushPast(editorId, entry) {
     let own = ownPast.get(editorId);
     if (!own) {
       own = [];
@@ -610,8 +633,29 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     // The shared stack serves 'undo all' — keep it deeper so one player
     // spamming taps cannot evict everyone's history.
     pushCapped(globalPast, entry, 120);
-    const future = ownFuture.get(editorId);
-    if (future) future.length = 0;
+  }
+
+  function pushEdit(editorId, targets, { dirty = true } = {}) {
+    if (dirty) markDirty();
+    const entry = { kind: 'notes', targets, editorId };
+    pushPast(editorId, entry);
+    // A new notes edit only kills notes redos — drum redos stay alive.
+    clearKindFutures('notes');
+    return entry;
+  }
+
+  /**
+   * A drums change worth undoing: preset, clear, gesture write or repeat
+   * flip. before/after are drumsSnapshot()s — kit and pitch deliberately
+   * excluded so undo never retunes the room.
+   */
+  function pushDrumEdit(editorId, before, after) {
+    markDirty();
+    const entry = { kind: 'drums', before, after, editorId };
+    pushPast(editorId, entry);
+    clearKindFutures('drums');
+    // The drumUndo/drumRedo guest flags ride the loop pack — re-arm it.
+    queueLoopPush();
     return entry;
   }
 
@@ -659,20 +703,32 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   }
 
   /** The future entry an undo leaves for its editor to redo. */
-  function pushFuture(editorId, targets) {
+  function pushFuture(editorId, targets, entryEditor = editorId) {
     let future = ownFuture.get(editorId);
     if (!future) {
       future = [];
       ownFuture.set(editorId, future);
     }
-    future.push({ targets, editorId });
+    const entry = { kind: 'notes', targets, editorId: entryEditor, futureEditor: editorId };
+    future.push(entry);
+    globalFuture.push(entry);
+  }
+
+  /** A drums change landing in the redo lane (shared — the grid is shared). */
+  function pushDrumFuture(entry) {
+    globalFuture.push(entry);
   }
 
   function undoOwn(editorId) {
     const entry = ownPast.get(editorId)?.pop();
     if (!entry || !audio) return false;
     dropEntry(globalPast, entry);
-    pushFuture(editorId, snapshotOf(entry.targets.map((item) => item.playerId)));
+    if (entry.kind === 'drums') {
+      pushDrumFuture(entry);
+      restoreDrums(entry.before);
+      return true;
+    }
+    pushFuture(editorId, snapshotOf(entry.targets.map((item) => item.playerId)), entry.editorId);
     markLoopDirty(editorId);
     restoreTargets(entry.targets);
     refreshLoops();
@@ -684,9 +740,66 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     const entry = globalPast.pop();
     if (!entry || !audio) return false;
     dropEntry(ownPast.get(entry.editorId), entry);
+    if (entry.kind === 'drums') {
+      pushDrumFuture(entry);
+      restoreDrums(entry.before);
+      return true;
+    }
     // Whoever pressed 'undo all' gets the redo — a stray press is theirs to
     // take back, not the original author's.
-    pushFuture(editorId, snapshotOf(entry.targets.map((item) => item.playerId)));
+    pushFuture(editorId, snapshotOf(entry.targets.map((item) => item.playerId)), entry.editorId);
+    markLoopDirty(editorId, entry.editorId);
+    restoreTargets(entry.targets);
+    refreshLoops();
+    flushLoopPush();
+    return true;
+  }
+
+  /**
+   * Local drum undo: splice the newest drums entry out of the chronological
+   * stack (not just the top) so a following global undo hits the last NOTE,
+   * never a bit that was already undone.
+   */
+  function undoDrums() {
+    if (!audio) return false;
+    for (let i = globalPast.length - 1; i >= 0; i -= 1) {
+      const entry = globalPast[i];
+      if (entry.kind !== 'drums') continue;
+      globalPast.splice(i, 1);
+      dropEntry(ownPast.get(entry.editorId), entry);
+      pushDrumFuture(entry);
+      restoreDrums(entry.before);
+      return true;
+    }
+    return false;
+  }
+
+  /** Local drum redo: newest drums entry out of the shared future, applied. */
+  function redoDrums() {
+    if (!audio) return false;
+    for (let i = globalFuture.length - 1; i >= 0; i -= 1) {
+      const entry = globalFuture[i];
+      if (entry.kind !== 'drums') continue;
+      globalFuture.splice(i, 1);
+      pushPast(entry.editorId, entry);
+      restoreDrums(entry.after);
+      return true;
+    }
+    return false;
+  }
+
+  /** Chronological redo for the top bar — whichever kind comes off first. */
+  function redoAll(editorId) {
+    const entry = globalFuture.pop();
+    if (!entry || !audio) return false;
+    if (entry.kind === 'drums') {
+      pushPast(entry.editorId, entry);
+      restoreDrums(entry.after);
+      return true;
+    }
+    dropEntry(ownFuture.get(entry.futureEditor), entry);
+    const back = { kind: 'notes', targets: snapshotOf(entry.targets.map((item) => item.playerId)), editorId: entry.editorId };
+    pushPast(entry.editorId, back);
     markLoopDirty(editorId, entry.editorId);
     restoreTargets(entry.targets);
     refreshLoops();
@@ -697,14 +810,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   function redoOwn(editorId) {
     const entry = ownFuture.get(editorId)?.pop();
     if (!entry || !audio) return false;
-    const back = { targets: snapshotOf(entry.targets.map((item) => item.playerId)), editorId: entry.editorId };
-    let own = ownPast.get(entry.editorId);
-    if (!own) {
-      own = [];
-      ownPast.set(entry.editorId, own);
-    }
-    pushCapped(own, back);
-    pushCapped(globalPast, back, 120);
+    dropEntry(globalFuture, entry);
+    const back = { kind: 'notes', targets: snapshotOf(entry.targets.map((item) => item.playerId)), editorId: entry.editorId };
+    pushPast(entry.editorId, back);
     markLoopDirty(editorId, entry.editorId);
     restoreTargets(entry.targets);
     refreshLoops();
@@ -821,6 +929,51 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     publishDrums();
   }
 
+  /**
+   * History snapshot for the shared drum grid — preset + repeat + the
+   * packed cell string (same '0'/'1'/'3' format as drumsPayload). Kit and
+   * pitch are deliberately absent: undo never retunes the room.
+   */
+  function drumsSnapshot() {
+    return {
+      steps: state.drumSteps,
+      preset: state.drumPreset,
+      repeat: state.drumRepeat,
+      gridFmt: 'str',
+      grid: Object.fromEntries(
+        TRACKS.map(({ id }) => [
+          id,
+          (state.grid[id] || [])
+            .slice(0, state.drumSteps)
+            .map((slot) => (!slot?.on ? '0' : slot.division === 3 ? '3' : '1'))
+            .join(''),
+        ]),
+      ),
+    };
+  }
+
+  /** Steps change outside history — fit a snapshot to the live length. */
+  function restoreDrums(snap) {
+    flushDrumPush();
+    markDirty();
+    for (const { id } of TRACKS) {
+      const row = typeof snap.grid?.[id] === 'string' ? snap.grid[id] : '';
+      for (let i = 0; i < state.drumSteps; i += 1) {
+        const ch = i < (snap.steps ?? row.length) ? row[i] : '0';
+        setDrumCell(id, i, ch === '3' ? { on: true, division: 3 } : { on: ch === '1', division: 1 });
+      }
+    }
+    state.drumPreset = typeof snap.preset === 'string' ? snap.preset : '';
+    state.drumRepeat = snap.repeat ?? 1;
+    markDrumPreset(state.drumPreset);
+    paintDrumEditRows();
+    renderSequencer();
+    publishDrums();
+    // Undo/redo flipped the shared flags — guests need a fresh pack.
+    queueLoopPush();
+    syncHostHistory();
+  }
+
   function setDrumCell(track, step, value) {
     const row = state.grid[track];
     if (!row || step < 0 || step >= state.drumSteps) return false;
@@ -839,16 +992,33 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     markDrumPreset('');
   }
 
+  /** Open gesture's snapshot + dirty flag (grid writes group into one entry). */
+  let drumGestureSnap = null;
+  let drumGestureDirty = false;
+
   /** One write from the grid; repeat mode lands it on every matching bar. */
   function applyDrumCell(track, step, value) {
+    // A write that arrives with no open gesture is its own history entry.
+    const wrap = !drumGestureSnap;
+    if (wrap) drumGestureSnap = drumsSnapshot();
     let changed = false;
     for (const s of repeatTargets(state.drumRepeat, state.drumSteps, step)) {
       changed = setDrumCell(track, s, value) || changed;
     }
-    if (!changed) return;
+    if (!changed) {
+      if (wrap) drumGestureSnap = null;
+      return;
+    }
+    drumGestureDirty = true;
     markDrumEdited();
     markDirty();
     queueDrumPush();
+    if (wrap) {
+      pushDrumEdit('host', drumGestureSnap, drumsSnapshot());
+      drumGestureSnap = null;
+      drumGestureDirty = false;
+      syncHostHistory();
+    }
   }
 
   const drumGrid = createDrumGrid(el.sequencer, {
@@ -861,7 +1031,19 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     writeMode: () => state.drumWrite,
     applyCell: applyDrumCell,
     onGesture: (phase) => {
-      if (phase === 'end') flushDrumPush();
+      if (phase === 'start') {
+        drumGestureSnap = drumsSnapshot();
+        drumGestureDirty = false;
+      }
+      if (phase === 'end') {
+        flushDrumPush();
+        if (drumGestureDirty && drumGestureSnap) {
+          pushDrumEdit('host', drumGestureSnap, drumsSnapshot());
+          syncHostHistory();
+        }
+        drumGestureSnap = null;
+        drumGestureDirty = false;
+      }
     },
     onZoom: applyDrumCellPx,
   });
@@ -938,7 +1120,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   }
 
   function paintDrumKit() {
-    for (const row of [el.drumKitRow, el.drumKitSecRow]) {
+    for (const row of [el.drumKitRow, el.drumKitHead]) {
       row?.querySelectorAll('[data-kit]').forEach((chip) => {
         const picked = chip.dataset.kit === state.drumKit;
         chip.classList.toggle('is-picked', picked);
@@ -969,7 +1151,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     if (republish) publishDrums();
   }
 
-  for (const row of [el.drumKitRow, el.drumKitSecRow]) {
+  for (const row of [el.drumKitRow, el.drumKitHead]) {
     row?.addEventListener('click', (event) => {
       const chip = event.target.closest('[data-kit]');
       if (chip) setDrumKit(chip.dataset.kit);
@@ -984,15 +1166,18 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   /* The Loop-length chips bind tap/hold below, next to the bars button —
      that is where setSharedLength lives. */
 
-  function setDrumRepeat(mode) {
+  function setDrumRepeat(mode, editor = 'host') {
     const next = mode === 'off' || mode === '0' || mode === 0 ? 'off' : Math.min(2, Math.max(1, Number(mode) || 1));
     if (next === state.drumRepeat) return;
+    const before = drumsSnapshot();
     state.drumRepeat = next;
     markDirty();
     paintDrumEditRows();
     if (next !== 'off') tileDrumRepeat();
     renderSequencer();
     publishDrums();
+    pushDrumEdit(editor, before, drumsSnapshot());
+    syncHostHistory();
   }
 
   function setDrumWrite(mode) {
@@ -1177,9 +1362,10 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     paintSecValues();
   }
 
-  function pickDrumPreset(id) {
+  function pickDrumPreset(id, editor = 'host') {
     const preset = DRUM_PRESETS[id];
     if (!preset) return;
+    const before = drumsSnapshot();
     state.drumPreset = id;
     // Every pattern ships with a repeat default: one bar everywhere but
     // Jersey Club, which repeats its two bars over a 4-bar loop.
@@ -1189,6 +1375,23 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     applyPattern(preset.pattern, preset.span);
     markDrumPreset(id);
     publishDrums();
+    pushDrumEdit(editor, before, drumsSnapshot());
+    syncHostHistory();
+  }
+
+  /** 🗑 — the whole grid to zeros; the 'clear' preset keeps the codec honest. */
+  function clearDrums(editor = 'host') {
+    const before = drumsSnapshot();
+    for (const { id } of TRACKS) {
+      for (let s = 0; s < state.drumSteps; s += 1) setDrumCell(id, s, { on: false, division: 1 });
+    }
+    state.drumPreset = 'clear';
+    markDrumPreset('clear');
+    markDirty();
+    renderSequencer();
+    publishDrums();
+    pushDrumEdit(editor, before, drumsSnapshot());
+    syncHostHistory();
   }
 
   function renderDrumPresets() {
@@ -1196,6 +1399,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       if (!row) continue;
       row.replaceChildren();
       for (const preset of Object.values(DRUM_PRESETS)) {
+        if (preset.hidden) continue;
         const button = pressable(`chip${preset.id === state.drumPreset ? ' is-picked' : ''}`);
         button.dataset.preset = preset.id;
         button.textContent = preset.label;
@@ -3169,16 +3373,54 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     if (chip && el.hostScreen.contains(chip)) setSnapSteps(chip.dataset.snap);
   });
 
+  // Top-bar ↶/↷ follow the single chronological history — notes AND drums.
   el.loopUndo.addEventListener('click', () => {
-    if (undoOwn('host')) log('change undone', 'loop');
+    if (undoAll('host')) log('change undone', 'loop');
+    syncHostHistory();
   });
   el.loopRedo.addEventListener('click', () => {
-    if (redoOwn('host')) log('change redone', 'loop');
+    if (redoAll('host')) log('change redone', 'loop');
+    syncHostHistory();
   });
-  bindHistoryPreview(el.loopUndo, () => ownPast.get('host')?.at(-1));
-  bindHistoryPreview(el.loopRedo, () => ownFuture.get('host')?.at(-1));
-  bindHistoryPreview(el.noteUndo, () => ownPast.get('host')?.at(-1));
-  bindHistoryPreview(el.noteUndoAll, () => globalPast.at(-1));
+  // Local drum-history buttons (section + sheet): drums entries only —
+  // notes written after the bit stay untouched.
+  for (const b of [el.drumUndo, el.drumSheetUndo]) {
+    b?.addEventListener('click', () => {
+      if (undoDrums()) log('drums undone', 'drums');
+      syncHostHistory();
+    });
+  }
+  for (const b of [el.drumRedo, el.drumSheetRedo]) {
+    b?.addEventListener('click', () => {
+      if (redoDrums()) log('drums redone', 'drums');
+      syncHostHistory();
+    });
+  }
+  for (const b of [el.drumClear, el.drumSheetClear]) {
+    b?.addEventListener('click', () => {
+      clearDrums();
+      log('drums cleared', 'drums');
+    });
+  }
+  // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) — same chronological history.
+  document.addEventListener('keydown', (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const key = event.key.toLowerCase();
+    const tag = event.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) return;
+    if (key === 'z' && !event.shiftKey) {
+      if (undoAll('host')) log('change undone', 'loop');
+      event.preventDefault();
+    } else if ((key === 'z' && event.shiftKey) || key === 'y') {
+      if (redoAll('host')) log('change redone', 'loop');
+      event.preventDefault();
+    }
+    syncHostHistory();
+  });
+  bindHistoryPreview(el.loopUndo, () => (globalPast.at(-1)?.kind === 'notes' ? globalPast.at(-1) : null));
+  bindHistoryPreview(el.loopRedo, () => (globalFuture.at(-1)?.kind === 'notes' ? globalFuture.at(-1) : null));
+  bindHistoryPreview(el.noteUndo, () => (ownPast.get('host')?.at(-1)?.kind === 'notes' ? ownPast.get('host').at(-1) : null));
+  bindHistoryPreview(el.noteUndoAll, () => (globalPast.at(-1)?.kind === 'notes' ? globalPast.at(-1) : null));
   bindHistoryPreview(el.noteRedo, () => ownFuture.get('host')?.at(-1));
 
   function rollFocusMidi() {
@@ -3391,11 +3633,16 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   }
 
   function syncHostHistory() {
+    const drumPast = globalPast.some((entry) => entry.kind === 'drums');
+    const drumFuture = globalFuture.some((entry) => entry.kind === 'drums');
     setControlEnabled(el.noteUndo, Boolean(ownPast.get('host')?.length));
     setControlEnabled(el.noteUndoAll, globalPast.length > 0);
     setControlEnabled(el.noteRedo, Boolean(ownFuture.get('host')?.length));
-    setControlEnabled(el.loopUndo, Boolean(ownPast.get('host')?.length));
-    setControlEnabled(el.loopRedo, Boolean(ownFuture.get('host')?.length));
+    setControlEnabled(el.loopUndo, globalPast.length > 0);
+    setControlEnabled(el.loopRedo, globalFuture.length > 0);
+    for (const b of [el.drumUndo, el.drumSheetUndo]) setControlEnabled(b, drumPast);
+    for (const b of [el.drumRedo, el.drumSheetRedo]) setControlEnabled(b, drumFuture);
+    for (const b of [el.drumClear, el.drumSheetClear]) setControlEnabled(b, state.drumSteps > 0);
   }
 
   function hostNoteStepPx() {
@@ -3674,6 +3921,10 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       noteSteps: state.noteSteps,
       players,
       canUndoAll: globalPast.length > 0,
+      canRedoAll: globalFuture.length > 0,
+      // The drum grid is shared — its history flags are room-wide, not per player.
+      drumUndo: globalPast.some((entry) => entry.kind === 'drums'),
+      drumRedo: globalFuture.some((entry) => entry.kind === 'drums'),
       addedFor,
     };
     // A partial push is based on the previous version — a guest whose
@@ -3935,7 +4186,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
 
   function describeSamples(sampleState) {
     const kit = sampleState?.kit === 'kit2' ? 'Kit 2' : 'Kit 1';
-    return sampleState?.fallback ? `drums: ${kit} — procedural cymbals` : `drums: ${kit}`;
+    if (!sampleState?.fallback) return `drums: ${kit}`;
+    return `drums: ${kit} — ${sampleState.kit === 'kit2' ? 'procedural cymbals' : 'procedural'}`;
   }
 
   function setSplashPhase(phase, message = '') {
@@ -5255,7 +5507,16 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   }
 
   /** Guests write drum cells like the host brush: value + repeat expansion. */
+  const drumGuestClusters = new Map(); // peerId → { before, timer }
   function applyGuestDrumSet(data) {
+    const peer = data.peerId || 'guest';
+    // A cluster folds one guest gesture (their drumSet flush batches) into
+    // a single history entry — the window closes after 1.2 s of quiet.
+    let cluster = drumGuestClusters.get(peer);
+    if (!cluster) {
+      cluster = { before: drumsSnapshot(), timer: 0 };
+      drumGuestClusters.set(peer, cluster);
+    }
     const list = Array.isArray(data.drumSet) ? data.drumSet : [data.drumSet];
     let changed = false;
     for (const entry of list) {
@@ -5272,6 +5533,12 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     markDrumEdited();
     markDirty();
     queueDrumPush();
+    clearTimeout(cluster.timer);
+    cluster.timer = setTimeout(() => {
+      drumGuestClusters.delete(peer);
+      pushDrumEdit(peer, cluster.before, drumsSnapshot());
+      syncHostHistory();
+    }, 1200);
   }
 
   function handleControl(data) {
@@ -5280,10 +5547,24 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     if (data.masterFx) applyGuestMaster(data);
     if (data.drumSet) applyGuestDrumSet(data);
     if (typeof data.drumPreset === 'string' && DRUM_PRESETS[data.drumPreset]) {
-      pickDrumPreset(data.drumPreset);
+      pickDrumPreset(data.drumPreset, data.peerId || 'host');
       log(`${data.name ?? 'guest'} · drums ${DRUM_PRESETS[data.drumPreset].label}`, 'drums');
     }
-    if (data.drumRepeat !== undefined) setDrumRepeat(data.drumRepeat);
+    if (data.drumClear) {
+      clearDrums(data.peerId || 'host');
+      log(`${data.name ?? 'guest'} · drums cleared`, 'drums');
+    }
+    if (data.drumMixFlag) {
+      const mix = data.drumMixFlag.mix === 'mute' ? 'mute' : 'solo';
+      const on = Boolean(data.drumMixFlag.on);
+      const bucket = mix === 'mute' ? state.mute : state.solo;
+      bucket.drums = on;
+      if (on) (mix === 'mute' ? state.solo : state.mute).drums = false;
+      paintMixFlags();
+      applyMix();
+      markDirty();
+    }
+    if (data.drumRepeat !== undefined) setDrumRepeat(data.drumRepeat, data.peerId || 'host');
     if (Number.isFinite(Number(data.drumLength))) {
       setSharedLength(Number(data.drumLength), { duplicate: data.duplicate === true, editor: data.peerId || 'host' });
     }
@@ -5424,6 +5705,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     if (data.history === 'undo' && audio) undoOwn(data.peerId);
     if (data.history === 'undo-all' && audio) undoAll(data.peerId);
     if (data.history === 'redo' && audio) redoOwn(data.peerId);
+    if (data.history === 'drum-undo' && audio) undoDrums();
+    if (data.history === 'drum-redo' && audio) redoDrums();
+    if (data.history === 'redo-all' && audio) redoAll(data.peerId);
     if (data.transport === 'toggle' && audio) toggleTransport();
     if (data.syncRequest) socket.broadcastSnapshot();
     // 'show' needs the full map — a partial push would leave the sheet stale.

@@ -268,20 +268,22 @@
             <div class="tool-sec__head" tabindex="0" aria-expanded="true">
               <span class="tool-sec__title">Drums</span>
               <span class="tool-sec__value" id="sec-drums-value">Break</span>
+              <span class="tool-row drum-kit drum-kit--head" id="host-drum-kit-head" role="group" aria-label="Drum kit">
+                <button class="chip is-picked" type="button" data-kit="kit1">Kit 1</button>
+                <button class="chip" type="button" data-kit="kit2">Kit 2</button>
+              </span>
               <span class="tool-sec__chev" aria-hidden="true"></span>
             </div>
             <div class="tool-sec__body">
               <div class="tool-row drum-presets" id="host-drum-presets" role="group" aria-label="Drum patterns"></div>
-              <div class="tool-row drum-kit" id="host-drum-kit-sec" role="group" aria-label="Drum kit">
-                <span class="tool-row__label">Kit</span>
-                <button class="chip is-picked" type="button" data-kit="kit1">Kit 1</button>
-                <button class="chip" type="button" data-kit="kit2">Kit 2</button>
-              </div>
               <div class="drum-sec__row">
                 <div class="mix-flags drum-sec__mix">
                   <button class="mix-flag" type="button" data-mix="solo" data-voice="drums" aria-pressed="false">S</button>
                   <button class="mix-flag" type="button" data-mix="mute" data-voice="drums" aria-pressed="false">M</button>
                 </div>
+                <button id="host-drum-undo" class="btn btn--ghost btn--icon" type="button" aria-label="Undo drums" disabled>↶</button>
+                <button id="host-drum-redo" class="btn btn--ghost btn--icon" type="button" aria-label="Redo drums" disabled>↷</button>
+                <button id="host-drum-clear" class="btn btn--ghost btn--icon" type="button" aria-label="Clear drums" disabled>🗑</button>
                 <button id="btn-drums" class="btn btn--ghost drum-sec__open" type="button">Edit drums</button>
               </div>
             </div>
@@ -303,7 +305,6 @@
               <button class="mix-flag" type="button" data-mix="mute" data-voice="drums" aria-pressed="false">M</button>
             </div>
             <button id="host-drums-transport" class="btn btn--ghost" type="button" disabled>Play</button>
-            <button id="host-drums-close" class="btn btn--primary" type="button">Done</button>
           </div>
           <div class="tool-row" id="drum-presets"></div>
           <div class="tool-row drum-kit" id="host-drum-kit" role="group" aria-label="Drum kit">
@@ -347,6 +348,12 @@
           </div>
           <p class="seq-hint">Tap a cell to write. Drag to move around, pinch or Ctrl+scroll to zoom.</p>
           <div class="sequencer" id="sequencer"></div>
+          <div class="stage-bar">
+            <button id="host-drum-sheet-undo" class="btn btn--ghost" type="button" disabled>Undo</button>
+            <button id="host-drum-sheet-redo" class="btn btn--ghost" type="button" disabled>Redo</button>
+            <button id="host-drum-sheet-clear" class="btn btn--ghost" type="button" disabled>Clear</button>
+            <button id="host-drums-close" class="btn btn--primary" type="button">Done</button>
+          </div>
         </div>
       </div>
 
@@ -661,16 +668,24 @@
           <div class="tool-sec__head" tabindex="0" aria-expanded="true">
             <span class="tool-sec__title">Drums</span>
             <span class="tool-sec__value" id="sec-guest-drums-value">Break</span>
+            <span class="tool-row drum-kit drum-kit--head" id="controller-drum-kit-head" role="group" aria-label="Drum kit">
+              <button class="chip is-picked" type="button" data-kit="kit1">Kit 1</button>
+              <button class="chip" type="button" data-kit="kit2">Kit 2</button>
+            </span>
             <span class="tool-sec__chev" aria-hidden="true"></span>
           </div>
           <div class="tool-sec__body">
             <div class="tool-row drum-presets" id="controller-drum-presets-main" role="group" aria-label="Drum patterns"></div>
-            <div class="tool-row drum-kit" id="controller-drum-kit-sec" role="group" aria-label="Drum kit">
-              <span class="tool-row__label">Kit</span>
-              <button class="chip is-picked" type="button" data-kit="kit1">Kit 1</button>
-              <button class="chip" type="button" data-kit="kit2">Kit 2</button>
+            <div class="drum-sec__row">
+              <div class="mix-flags drum-sec__mix">
+                <button class="mix-flag" type="button" data-mix="solo" data-voice="drums" aria-pressed="false">S</button>
+                <button class="mix-flag" type="button" data-mix="mute" data-voice="drums" aria-pressed="false">M</button>
+              </div>
+              <button id="guest-drum-undo" class="btn btn--ghost btn--icon" type="button" aria-label="Undo drums" disabled>↶</button>
+              <button id="guest-drum-redo" class="btn btn--ghost btn--icon" type="button" aria-label="Redo drums" disabled>↷</button>
+              <button id="guest-drum-clear" class="btn btn--ghost btn--icon" type="button" aria-label="Clear drums" disabled>🗑</button>
+              <button id="controller-drums" class="btn btn--ghost drum-sec__open" type="button">Edit drums</button>
             </div>
-            <button id="controller-drums" class="btn btn--ghost btn--xl" type="button">Edit drums</button>
           </div>
         </section>
 
@@ -722,7 +737,6 @@
           <div class="stage-head">
             <h2>Drums</h2>
             <button id="controller-drums-transport" class="btn btn--ghost" type="button">Play</button>
-            <button id="controller-drums-close" class="btn btn--primary" type="button">Done</button>
           </div>
           <div class="tool-row" id="controller-drum-presets"></div>
           <div class="tool-row drum-kit" id="controller-drum-kit" role="group" aria-label="Drum kit">
@@ -765,6 +779,12 @@
           </div>
           <p class="seq-hint">Tap a cell to write. Drag to move around, pinch or Ctrl+scroll to zoom.</p>
           <div class="sequencer" id="controller-sequencer"></div>
+          <div class="stage-bar">
+            <button id="controller-drum-sheet-undo" class="btn btn--ghost" type="button" disabled>Undo</button>
+            <button id="controller-drum-sheet-redo" class="btn btn--ghost" type="button" disabled>Redo</button>
+            <button id="controller-drum-sheet-clear" class="btn btn--ghost" type="button" disabled>Clear</button>
+            <button id="controller-drums-close" class="btn btn--primary" type="button">Done</button>
+          </div>
         </div>
       </div>
 

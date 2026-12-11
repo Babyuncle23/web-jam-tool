@@ -1434,16 +1434,50 @@ input[type='range'] {
 .drum-sec__row {
   display: flex;
   align-items: stretch;
-  gap: 8px;
+  gap: 6px;
+  flex-wrap: nowrap;
 }
 
 .drum-sec__mix {
-  flex: 0 0 112px;
+  flex: 0 0 auto;
+  width: 74px;
+}
+
+/* S M ↶ ↷ 🗑 squeeze ahead of Edit — the row must stay one line at 320 px. */
+.drum-sec__row .btn--icon {
+  flex: 0 0 auto;
+  width: 40px;
+  min-height: 40px;
+  font-size: 17px;
 }
 
 .drum-sec__open {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+/* Kit chips live in the section head now: compact ~54 px pills that must
+   never wrap — the head stays one line down to 320 px. */
+.tool-sec__head .drum-kit--head {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.tool-sec__head .drum-kit--head .chip {
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 34px;
+  height: 34px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* The chev follows the kit group — keep it hugging the right edge. */
+.tool-sec__head .drum-kit--head + .tool-sec__chev {
+  margin-left: 2px;
 }
 
 .host-pad {
@@ -1550,17 +1584,30 @@ input[type='range'] {
   padding: 6px 6px;
 }
 
-/* Preset chips keep a readable minimum and wrap onto as many rows as the
-   width allows — a squeezed single row clipped every label to letters. */
+/* Nine visible patterns on a fixed 3×3 grid at every width — the hidden
+   'clear' preset keeps its DRUM_PRESETS slot but never renders a chip. */
+.drum-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
 .drum-presets .chip {
-  flex: 1 1 84px;
+  flex: none;
   min-width: 0;
+  min-height: 40px;
   padding-left: 2px;
   padding-right: 2px;
   font-size: 13px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (pointer: coarse) {
+  .drum-presets .chip {
+    min-height: 44px;
+  }
 }
 
 .tool-row__label {

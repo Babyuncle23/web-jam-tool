@@ -154,8 +154,9 @@ try {
   if (liteAudio.usingSamples !== true) errors.push('lite host: drum kit buffers did not load');
   if (liteAudio.mode !== 'kit') errors.push(`lite host: drums must run in kit mode, got ${liteAudio.mode}`);
   if (liteAudio.kit !== 'kit1') errors.push(`lite host: default kit must be kit1, got ${liteAudio.kit}`);
-  if (liteAudio.openhat !== 'baked') errors.push('lite host: the kit-1 open-hat buffer did not bake');
-  if (liteAudio.kick !== 'baked') errors.push('lite host: kick should play the baked kit-1 buffer');
+  // Kit-1 voices are local WAVs now — 'wav' means the decode landed.
+  if (liteAudio.openhat !== 'wav') errors.push('lite host: the kit-1 open-hat buffer did not load');
+  if (liteAudio.kick !== 'wav') errors.push('lite host: kick should play the kit-1 buffer');
 
   // Regression (chat-8 bug #1): on the lean rig the transport UI must MOVE —
   // the strip's carrier playhead, the pad pulse and the note-roll playhead

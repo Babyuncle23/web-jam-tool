@@ -538,13 +538,17 @@ export function degreeForMidi(midi, root = 'C', octave = 1, scale = 'major') {
 /* ============================ rhythm-grid analysis ============================ */
 
 /** Per-preset genre tempo for the BPM feature — the grid alone can't carry it. */
-const PRESET_BPM = { four: 120, break: 92, offbeat: 123, drill: 142, dnb: 174, jersey: 140, trap: 140, clear: 96 };
+const PRESET_BPM = { four: 120, break: 92, offbeat: 123, house: 124, techno: 135, drill: 142, dnb: 174, jersey: 140, trap: 140, clear: 96 };
 
 /** Continuous bass behaviour each reference style pulls toward. */
 const PRESET_PARAMS = {
   four: { kickLock: 1, offbeatPump: 0.6, sustainCap: 0.7, staccato: 0.2, slideProb: 0.1, snareDodge: 0.4, ghostProb: 0.15, heavy808: 0 },
   break: { kickLock: 0.9, offbeatPump: 0.3, sustainCap: 0.55, staccato: 0.35, slideProb: 0.2, snareDodge: 0.5, ghostProb: 0.3, heavy808: 0 },
   offbeat: { kickLock: 0.8, offbeatPump: 0.9, sustainCap: 0.6, staccato: 0.3, slideProb: 0.15, snareDodge: 0.5, ghostProb: 0.2, heavy808: 0 },
+  // House pumps hard on the offbeat open hats; techno stays a staccato,
+  // locked driving machine with a weaker pump (its hats run the 16ths).
+  house: { kickLock: 1, offbeatPump: 0.9, sustainCap: 0.65, staccato: 0.3, slideProb: 0.12, snareDodge: 0.5, ghostProb: 0.2, heavy808: 0 },
+  techno: { kickLock: 1, offbeatPump: 0.55, sustainCap: 0.55, staccato: 0.5, slideProb: 0.1, snareDodge: 0.55, ghostProb: 0.15, heavy808: 0 },
   drill: { kickLock: 0.85, offbeatPump: 0.06, sustainCap: 0.88, staccato: 0.08, slideProb: 0.65, snareDodge: 0.96, ghostProb: 0.05, heavy808: 1 },
   dnb: { kickLock: 0.7, offbeatPump: 0.3, sustainCap: 0.8, staccato: 0.15, slideProb: 0.35, snareDodge: 0.3, ghostProb: 0.45, heavy808: 0 },
   jersey: { kickLock: 0.9, offbeatPump: 0.5, sustainCap: 0.5, staccato: 0.5, slideProb: 0.25, snareDodge: 0.4, ghostProb: 0.4, heavy808: 0 },

@@ -5,7 +5,7 @@ and `cowbell` (Ride) tracks when the room is on Kit 2.
 
 | File | Source (sgossner/VCSL, `master`) | Processing |
 |---|---|---|
-| `hat.wav` | `Idiophones/Struck Idiophones/Hi-Hat Cymbal/HiHat_Close_rr1_Mid.wav` | onset trim (−26 dB), mono, 300 Hz HPF, envelope leveling (floor −24 dB → peak 0.92), 32 kHz resample, 6-bit + TPDF dither, 10.5 kHz 4-pole LPF **post-quantization**, original-envelope VCA restore + tail fade, −1 dBFS norm, 0.14 s |
+| `hat.wav` | `Idiophones/Struck Idiophones/Hi-Hat Cymbal/HiHat_Close_rr1_Mid.wav` | onset trim (−26 dB), mono, 300 Hz HPF, envelope leveling (floor −24 dB → peak 0.92), 32 kHz resample, **no quantization (clean 16-bit)** — the 6-bit step was measured as the "8-bit crunch" (tail SNR 4.5 dB) — 11.5 kHz 4-pole LPF, original-envelope VCA restore + tail fade, −1 dBFS norm, 0.14 s |
 | `openhat.wav` | `Idiophones/Struck Idiophones/Hi-Hat Cymbal/HiHat_HitLoose_rr1_Mid.wav` | same pipeline, 0.45 s |
 | `ride.wav` | `Idiophones/Struck Idiophones/Suspended Cymbal 1/susCymb1_hit_bell_fff1.wav` | same pipeline but 450 Hz HPF and 8-bit + TPDF (cleaner for the tonal tail), 0.65 s — bell strike, reads as a 909-style ride ping |
 

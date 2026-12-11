@@ -1,13 +1,12 @@
 /**
  * Drum kits — HOST only.
- * Every voice of both kits is a mono Float32Array baked at init on the
- * current context sampleRate — zero network, zero RT synthesis. Kit 1
- * reproduces the musical character of the old built-in #voices (kick/tom
- * membrane sweeps, noise snare/clap, FM-metal hats/cowbell/rimshot) with
- * level skews removed and a phone-readable micro-click on the kick.
- * Kit 2 is a 909-style hybrid: 5 procedural voices (round-robin clap ×3)
- * plus 3 real cymbal micro-samples under samples/kit-2/ — the procedural
- * fallbacks below stand in until the WAVs decode (or permanently if fetch
+ * Every voice of both kits starts as a mono Float32Array baked at init on
+ * the current context sampleRate — zero network, zero RT synthesis. Kit 1
+ * then swaps all eight voices for the local one-shot WAVs under
+ * samples/kit-1/ (the original recorded kit); Kit 2 is a 909-style hybrid
+ * whose 5 procedural voices (round-robin clap ×3) stay baked while its 3
+ * cymbal slots upgrade to the samples/kit-2/ micro-samples. The procedural
+ * fallbacks stand in until the WAVs decode (or permanently if fetch
  * fails), so a track is never silent.
  *
  * Internal buffers are peak-normalized to −1 dBFS; the musical balance
@@ -487,12 +486,27 @@ export const KIT_LABELS = { kit1: 'Kit 1', kit2: 'Kit 2' };
 export const DEFAULT_KIT = 'kit1';
 export const normalizeKit = (id) => (id === 'kit2' ? 'kit2' : 'kit1');
 
-/** Local 6-bit cymbal WAVs for Kit 2 (relative — works on GH Pages + LAN). */
+/** Local sample WAVs for Kit 1 — all eight voices (relative — 100% offline/LAN). */
+export const KIT1_SAMPLE_WAVS = {
+  kick: './samples/kit-1/kick.wav',
+  snare: './samples/kit-1/snare.wav',
+  hat: './samples/kit-1/hat.wav',
+  clap: './samples/kit-1/clap.wav',
+  openhat: './samples/kit-1/openhat.wav',
+  tom: './samples/kit-1/tom.wav',
+  cowbell: './samples/kit-1/cowbell.wav',
+  rimshot: './samples/kit-1/rimshot.wav',
+};
+
+/** Local cymbal WAVs for Kit 2 (relative — works on GH Pages + LAN). */
 export const KIT2_CYMBAL_WAVS = {
   hat: './samples/kit-2/hat.wav',
   openhat: './samples/kit-2/openhat.wav',
   cowbell: './samples/kit-2/ride.wav',
 };
+
+/** Per-kit WAV slots the loader upgrades from procedural to decoded audio. */
+export const KIT_WAVS = { kit1: KIT1_SAMPLE_WAVS, kit2: KIT2_CYMBAL_WAVS };
 
 /**
  * Per-voice gain (linear) per kit — the musical balance. Buffers are
@@ -503,7 +517,7 @@ export const KIT2_CYMBAL_WAVS = {
  * the synthetic kit-1 metal. Calibrated through scripts/verify-drum-kits.mjs.
  */
 export const KIT_GAINS = {
-  kit1: { kick: 0.41, snare: 0.31, hat: 0.20, clap: 0.34, openhat: 0.25, tom: 0.38, cowbell: 0.27, rimshot: 0.28 },
+  kit1: { kick: 0.35, snare: 0.29, hat: 0.125, clap: 0.31, openhat: 0.155, tom: 0.34, cowbell: 0.25, rimshot: 0.25 },
   kit2: { kick: 0.36, snare: 0.41, hat: 0.15, clap: 0.35, openhat: 0.12, tom: 0.37, cowbell: 0.23, rimshot: 0.34 },
 };
 
@@ -545,11 +559,12 @@ export function bakeKitBuffers(kitId, ctx) {
   return out;
 }
 
-/** Decode kit-2 cymbal WAVs; returns per-track AudioBuffers (or throws). */
-export async function decodeCymbalBuffers(ctx, { timeoutMs = 4000 } = {}) {
+/** Decode a kit's local WAVs; returns per-track AudioBuffers (or throws). */
+export async function decodeCymbalBuffers(ctx, { timeoutMs = 4000, kit = 'kit2' } = {}) {
   const raw = ctx.rawContext ?? ctx;
+  const wavs = KIT_WAVS[normalizeKit(kit)] ?? {};
   const entries = await Promise.all(
-    Object.entries(KIT2_CYMBAL_WAVS).map(async ([track, url]) => {
+    Object.entries(wavs).map(async ([track, url]) => {
       const res = await Promise.race([
         fetch(url),
         new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), timeoutMs)),

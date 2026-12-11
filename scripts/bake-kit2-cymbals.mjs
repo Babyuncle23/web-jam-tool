@@ -24,7 +24,11 @@ const SOURCES = {
     url: `${BASE}/Idiophones/Struck%20Idiophones/Hi-Hat%20Cymbal/HiHat_Close_rr1_Mid.wav`,
     maxSeconds: 0.14,
     hpf: 300,
-    quant: 'q6', // 6-bit linear + TPDF
+    // Clean 16-bit (no quantization): measured tail SNR ~4.5 dB at q6 —
+    // the quantizer WAS the "8-bit crunch". LPF opens to 11.5 kHz to keep
+    // the metal alive now that there are no steps to smooth.
+    quant: 'clean',
+    lpf: 11500,
     // A faint stick tick ~10 ms ahead of the strike crosses −40 dB — trim on
     // −26 dB so the file opens on the actual attack rise.
     threshDb: -26,
@@ -198,7 +202,7 @@ function quantizeMuLaw(data, bits) {
  * Full retro pipeline. Also returns a quantization-free reference and
  * quality metrics (clipped samples, tail SNR vs reference, dead-zone share).
  */
-function pipeline(stereo, srcRate, { maxSeconds, hpf, quant, threshDb }) {
+function pipeline(stereo, srcRate, { maxSeconds, hpf, quant, threshDb, lpf = 10500 }) {
   const mono = new Float32Array(stereo.channels[0].length);
   const nCh = stereo.channels.length;
   for (const ch of stereo.channels) for (let i = 0; i < mono.length; i += 1) mono[i] += ch[i] / nCh;
@@ -226,15 +230,16 @@ function pipeline(stereo, srcRate, { maxSeconds, hpf, quant, threshDb }) {
   let envPeak = 0;
   for (const e of envShape) envPeak = Math.max(envPeak, e);
 
-  // Quantize (TPDF dithered) → 4-pole LPF AFTER quantization.
+  // Quantize (TPDF dithered) → 4-pole LPF AFTER quantization. 'clean'
+  // skips the quantizer entirely — the LPF only opens the highs back up.
   const q = sig.slice();
   if (quant === 'mulaw6') quantizeMuLaw(q, 6);
-  else quantizeLinear(q, quant === 'q8' ? 8 : 6);
-  lowpass4(q, 10500, TARGET_RATE);
+  else if (quant !== 'clean') quantizeLinear(q, quant === 'q8' ? 8 : 6);
+  lowpass4(q, lpf, TARGET_RATE);
 
   // Reference: same pipeline minus quantization — honest SNR target.
   const ref = sig.slice();
-  lowpass4(ref, 10500, TARGET_RATE);
+  lowpass4(ref, lpf, TARGET_RATE);
 
   // Re-impose the original envelope + fade to 0 over the last ~30 ms.
   const fadeN = Math.min(q.length, Math.round(TARGET_RATE * 0.03));

@@ -87,7 +87,13 @@ export async function createControllerView({ code, name } = {}) {
     drumPitch: document.getElementById('controller-drum-pitch'),
     drumPitchLabel: document.getElementById('controller-drum-pitch-label'),
     drumKitRow: document.getElementById('controller-drum-kit'),
-    drumKitSecRow: document.getElementById('controller-drum-kit-sec'),
+    drumKitHead: document.getElementById('controller-drum-kit-head'),
+    drumUndo: document.getElementById('guest-drum-undo'),
+    drumRedo: document.getElementById('guest-drum-redo'),
+    drumClear: document.getElementById('guest-drum-clear'),
+    drumSheetUndo: document.getElementById('controller-drum-sheet-undo'),
+    drumSheetRedo: document.getElementById('controller-drum-sheet-redo'),
+    drumSheetClear: document.getElementById('controller-drum-sheet-clear'),
     padMode: document.getElementById('controller-pad-mode'),
     playBar: document.getElementById('controller-play-bar'),
     sampler: document.getElementById('controller-sampler'),
@@ -142,6 +148,9 @@ export async function createControllerView({ code, name } = {}) {
     canUndo: false,
     canUndoAll: false,
     canRedo: false,
+    canRedoAll: false,
+    drumUndo: false,
+    drumRedo: false,
     /** Personal record snap: 1 = 1/16, 2 = 1/8, 4 = 1/4 — private, sent to
      *  the host as {snapSteps} and applied only to this player's recorder. */
     snapSteps: 1,
@@ -378,8 +387,12 @@ export async function createControllerView({ code, name } = {}) {
     setControlEnabled(el.noteUndo, state.canUndo);
     setControlEnabled(el.noteUndoAll, state.canUndoAll);
     setControlEnabled(el.noteRedo, state.canRedo);
-    setControlEnabled(el.loopUndo, state.audioReady && state.canUndo);
-    setControlEnabled(el.loopRedo, state.audioReady && state.canRedo);
+    setControlEnabled(el.loopUndo, state.audioReady && state.canUndoAll);
+    setControlEnabled(el.loopRedo, state.audioReady && state.canRedoAll);
+    // Drum history is room-wide — the flags ride on the loop pack.
+    for (const b of [el.drumUndo, el.drumSheetUndo]) setControlEnabled(b, state.audioReady && state.drumUndo);
+    for (const b of [el.drumRedo, el.drumSheetRedo]) setControlEnabled(b, state.audioReady && state.drumRedo);
+    for (const b of [el.drumClear, el.drumSheetClear]) setControlEnabled(b, state.audioReady);
     syncClearEnabled();
   }
 
@@ -653,7 +666,7 @@ export async function createControllerView({ code, name } = {}) {
   }
 
   function paintGuestDrumKit() {
-    for (const row of [el.drumKitRow, el.drumKitSecRow]) {
+    for (const row of [el.drumKitRow, el.drumKitHead]) {
       row?.querySelectorAll('[data-kit]').forEach((chip) => {
         const picked = chip.dataset.kit === state.drums.kit;
         chip.classList.toggle('is-picked', picked);
@@ -676,7 +689,7 @@ export async function createControllerView({ code, name } = {}) {
     socket.sendControl({ drumKit: next });
   }
 
-  for (const row of [el.drumKitRow, el.drumKitSecRow]) {
+  for (const row of [el.drumKitRow, el.drumKitHead]) {
     row?.addEventListener('click', (event) => {
       const chip = event.target.closest('[data-kit]');
       if (chip) pickGuestDrumKit(chip.dataset.kit);
@@ -699,6 +712,7 @@ export async function createControllerView({ code, name } = {}) {
       if (!row) continue;
       row.replaceChildren();
       for (const preset of Object.values(DRUM_PRESETS)) {
+        if (preset.hidden) continue;
         const button = pressable(`chip${preset.id === state.drums.preset ? ' is-picked' : ''}`);
         button.dataset.preset = preset.id;
         button.textContent = preset.label;
@@ -2098,6 +2112,9 @@ export async function createControllerView({ code, name } = {}) {
       state.canUndo = Boolean(mine?.canUndo);
       state.canUndoAll = Boolean(pack.canUndoAll);
       state.canRedo = Boolean(mine?.canRedo);
+      state.canRedoAll = Boolean(pack.canRedoAll);
+      state.drumUndo = Boolean(pack.drumUndo);
+      state.drumRedo = Boolean(pack.drumRedo);
       // The host's recorder flag is authoritative — the Rec chip follows it,
       // not our local toggle, so a rejoin or a drifted tap can't desync it.
       if (typeof mine?.recording === 'boolean' && mine.recording !== state.recording) {
@@ -2889,8 +2906,8 @@ export async function createControllerView({ code, name } = {}) {
     if (chip && el.screen.contains(chip)) setSnapSteps(chip.dataset.snap);
   });
 
-  el.loopUndo.addEventListener('click', () => socket.sendControl({ history: 'undo' }));
-  el.loopRedo.addEventListener('click', () => socket.sendControl({ history: 'redo' }));
+  el.loopUndo.addEventListener('click', () => socket.sendControl({ history: 'undo-all' }));
+  el.loopRedo.addEventListener('click', () => socket.sendControl({ history: 'redo-all' }));
 
   el.notes.addEventListener('click', () => {
     if (!state.audioReady) return;
@@ -2914,6 +2931,53 @@ export async function createControllerView({ code, name } = {}) {
   el.noteUndo.addEventListener('click', () => socket.sendControl({ history: 'undo' }));
   el.noteUndoAll.addEventListener('click', () => socket.sendControl({ history: 'undo-all' }));
   el.noteRedo.addEventListener('click', () => socket.sendControl({ history: 'redo' }));
+  // Shared drum history — Cue keeps the guest's hands off Live's timeline.
+  for (const b of [el.drumUndo, el.drumSheetUndo]) {
+    b?.addEventListener('click', () => {
+      if (state.cue?.on) {
+        cueToast('Drum history stays in Live');
+        return;
+      }
+      socket.sendControl({ history: 'drum-undo' });
+    });
+  }
+  for (const b of [el.drumRedo, el.drumSheetRedo]) {
+    b?.addEventListener('click', () => {
+      if (state.cue?.on) {
+        cueToast('Drum history stays in Live');
+        return;
+      }
+      socket.sendControl({ history: 'drum-redo' });
+    });
+  }
+  for (const b of [el.drumClear, el.drumSheetClear]) {
+    b?.addEventListener('click', () => {
+      if (state.cue?.on) {
+        cueToast('Drums stay in Live');
+        return;
+      }
+      socket.sendControl({ drumClear: true });
+    });
+  }
+  // S/M steer the room's drum mix — all audio renders on the host, so the
+  // flag travels as a control; the local paint is optimistic.
+  for (const flag of document.querySelectorAll('#sec-guest-drums [data-mix]')) {
+    flag.addEventListener('click', () => {
+      if (state.cue?.on) {
+        cueToast('The drum mix stays in Live');
+        return;
+      }
+      const on = flag.getAttribute('aria-pressed') !== 'true';
+      flag.setAttribute('aria-pressed', on ? 'true' : 'false');
+      flag.classList.toggle('is-on', on);
+      if (on) {
+        const other = flag.parentElement.querySelector(`[data-mix='${flag.dataset.mix === 'mute' ? 'solo' : 'mute'}']`);
+        other?.setAttribute('aria-pressed', 'false');
+        other?.classList.remove('is-on');
+      }
+      socket.sendControl({ drumMixFlag: { mix: flag.dataset.mix, on } });
+    });
+  }
   el.instPrev.addEventListener('click', () => cycleGuestInstrument(-1));
   el.instNext.addEventListener('click', () => cycleGuestInstrument(1));
   el.instPrev.replaceChildren(chipIcon('prev'));

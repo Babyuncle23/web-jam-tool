@@ -1,5 +1,6 @@
 /**
- * Preset smoke: Drill and DnB chips appear and stamp rimshot cells.
+ * Preset smoke: the 9-chip grid renders (clear hidden), Drill/DnB/House/
+ * Techno chips stamp their cells.
  */
 import puppeteer from 'puppeteer-core';
 
@@ -53,10 +54,37 @@ try {
   await clickSelector(host, '#btn-drums');
   await pollExpr(host, `({ ok: !document.getElementById('host-drums-sheet').hidden })`);
 
-  const chips = await host.evaluate(`[...document.querySelectorAll('#drum-presets .chip, #host-drum-presets .chip')].map((c) => c.dataset.preset)`);
-  console.log('preset chips:', JSON.stringify(chips));
+  const chips = await host.evaluate(`[...document.querySelectorAll('#drum-presets .chip')].map((c) => c.dataset.preset)`);
+  console.log('sheet preset chips:', JSON.stringify(chips));
+  const wantOrder = ['four', 'break', 'offbeat', 'house', 'techno', 'drill', 'trap', 'dnb', 'jersey'];
+  if (JSON.stringify(chips) !== JSON.stringify(wantOrder)) {
+    throw new Error(`9-chip grid expected ${JSON.stringify(wantOrder)}, got ${JSON.stringify(chips)}`);
+  }
+  const secChips = await host.evaluate(`[...document.querySelectorAll('#host-drum-presets .chip')].map((c) => c.dataset.preset)`);
+  if (JSON.stringify(secChips) !== JSON.stringify(wantOrder)) {
+    throw new Error(`section grid mismatch: ${JSON.stringify(secChips)}`);
+  }
+  if (await host.evaluate(`Boolean(document.querySelector('[data-preset="clear"]'))`)) {
+    throw new Error('the hidden clear preset must not render a chip');
+  }
 
   const expected = {
+    house: {
+      kick: [0, 4, 8, 12, 16, 20, 24, 28],
+      snare: [30],
+      rimshot: [11, 22],
+      hat: [0, 4, 7, 8, 12, 15, 16, 20, 23, 24, 28, 31],
+      clap: [4, 12, 20, 28],
+      repeat: '2',
+    },
+    techno: {
+      kick: [0, 4, 8, 12, 16, 20, 24, 28, 30],
+      snare: [31],
+      rimshot: [6, 22],
+      hat: [0, 1, 3, 4, 5, 7, 8, 9, 11, 12, 13, 15, 16, 17, 19, 20, 21, 23, 24, 25, 27, 28, 29, 31],
+      clap: [4, 12, 20, 28],
+      repeat: '2',
+    },
     drill: {
       kick: [0, 6, 10, 16, 22, 27],
       snare: [8, 24, 30],

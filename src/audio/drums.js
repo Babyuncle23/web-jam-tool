@@ -1,11 +1,11 @@
 import { normalizeLoopSteps } from './synth.js';
-import { bakeKitBuffers, decodeCymbalBuffers, KIT_GAINS, KIT2_CYMBAL_WAVS, normalizeKit, trackLabel } from './drum-kits.js';
+import { bakeKitBuffers, decodeCymbalBuffers, KIT_GAINS, KIT_WAVS, normalizeKit, trackLabel } from './drum-kits.js';
 
 /**
  * Drum machine — HOST only.
- * 32-step editable grid. Every voice plays a baked AudioBuffer — Kit 1 is a
- * deterministic procedural kit, Kit 2 adds three local cymbal WAVs (with
- * procedural fallbacks if a fetch fails). See audio/drum-kits.js.
+ * 32-step editable grid. Every voice plays a baked AudioBuffer — Kit 1
+ * upgrades to eight local one-shot WAVs, Kit 2 to three local cymbal WAVs
+ * (with procedural fallbacks if a fetch fails). See audio/drum-kits.js.
  */
 
 export const STEPS = 32;
@@ -74,6 +74,48 @@ export const DRUM_PRESETS = {
     label: 'Offbeat',
     pattern: { kick: [0, 8], snare: [4, 12], hat: [2, 6, 10, 14], clap: [12], openhat: [6, 14], tom: [10], cowbell: [] },
   },
+  house: {
+    id: 'house',
+    label: 'House',
+    span: 32,
+    repeat: 2,
+    pattern: {
+      // Classic house: four-on-the-floor kick, clap on 2 & 4, open hats on
+      // the offbeats, ghost hats on the off-16ths (7/15/23/31), a rimshot
+      // answer and a two-tom fill walking the bar seam.
+      kick: [0, 4, 8, 12, 16, 20, 24, 28],
+      snare: [30],
+      hat: [0, 4, 7, 8, 12, 15, 16, 20, 23, 24, 28, 31],
+      clap: [4, 12, 20, 28],
+      openhat: [2, 6, 10, 14, 18, 22, 26, 30],
+      tom: [14, 29],
+      cowbell: [],
+      rimshot: [11, 22],
+    },
+  },
+  techno: {
+    id: 'techno',
+    label: 'Techno',
+    span: 32,
+    repeat: 2,
+    pattern: {
+      // Driving techno: relentless 16th hats with two breathers per bar,
+      // kick skips step 30 so the loop seam has a pickup, clap holds the
+      // backbeat, toms and rims keep the machine moving. The single
+      // snare-31 pickup keeps the grid visibly apart from four-on-floor.
+      kick: [0, 4, 8, 12, 16, 20, 24, 28, 30],
+      snare: [31],
+      hat: [
+        0, 1, 3, 4, 5, 7, 8, 9, 11, 12, 13, 15,
+        16, 17, 19, 20, 21, 23, 24, 25, 27, 28, 29, 31,
+      ],
+      clap: [4, 12, 20, 28],
+      openhat: [2, 6, 10, 14, 18, 22, 26, 30],
+      tom: [3, 10, 19, 26],
+      cowbell: [],
+      rimshot: [6, 22],
+    },
+  },
   drill: {
     id: 'drill',
     label: 'Drill',
@@ -95,6 +137,26 @@ export const DRUM_PRESETS = {
       tom: [],
       cowbell: [],
       rimshot: [3, 19, 28],
+    },
+  },
+  trap: {
+    id: 'trap',
+    label: 'Trap',
+    span: 32,
+    repeat: 2,
+    pattern: {
+      kick: [0, 10, 16, 26, 30],
+      snare: [8, 24],
+      // First bar rides eighths; the second runs sixteenths. { s, d: 3 } cells
+      // are the closed-hat rolls — three hits squeezed into one step.
+      hat: [
+        0, 2, 4, 6, { s: 7, d: 3 }, 8, 10, 12, 14, { s: 15, d: 3 },
+        16, 17, 18, 19, 20, 21, { s: 22, d: 3 }, 23, 24, 25, 26, 27, 28, 29, 30, { s: 31, d: 3 },
+      ],
+      clap: [],
+      openhat: [4, 20],
+      tom: [],
+      cowbell: [],
     },
   },
   dnb: {
@@ -124,29 +186,12 @@ export const DRUM_PRESETS = {
     repeat: 2,
     pattern: { kick: [0, 4, 8, 11, 16, 20, 24, 27, 30], snare: [], hat: [], clap: [], openhat: [], tom: [], cowbell: [] },
   },
-  trap: {
-    id: 'trap',
-    label: 'Trap',
-    span: 32,
-    repeat: 2,
-    pattern: {
-      kick: [0, 10, 16, 26, 30],
-      snare: [8, 24],
-      // First bar rides eighths; the second runs sixteenths. { s, d: 3 } cells
-      // are the closed-hat rolls — three hits squeezed into one step.
-      hat: [
-        0, 2, 4, 6, { s: 7, d: 3 }, 8, 10, 12, 14, { s: 15, d: 3 },
-        16, 17, 18, 19, 20, 21, { s: 22, d: 3 }, 23, 24, 25, 26, 27, 28, 29, 30, { s: 31, d: 3 },
-      ],
-      clap: [],
-      openhat: [4, 20],
-      tom: [],
-      cowbell: [],
-    },
-  },
   clear: {
     id: 'clear',
     label: 'Empty',
+    // API/codec/centroid only — clearing is the 🗑 button's job, so this
+    // preset stays out of the genre chip grid.
+    hidden: true,
     pattern: { kick: [], snare: [], hat: [], clap: [], openhat: [], tom: [], cowbell: [] },
   },
 };
@@ -188,7 +233,7 @@ export class DrumMachine {
   #buffers = {};
   #cursors = {};
   #sampleGains = {};
-  /** `${kitId}@${sampleRate}` → { buffers, cymbalsLoaded } — a baked buffer is bound to its rate. */
+  /** `${kitId}@${sampleRate}` → { buffers, wavsLoaded } — a baked buffer is bound to its rate. */
   #kitCache = new Map();
   #kit = 'kit1';
   #sequence = null;
@@ -417,45 +462,47 @@ export class DrumMachine {
 
   /**
    * Bake (or restore from cache) every voice of `kitId` and swap the buffers
-   * the slots play. Kit 2 then fetches its three cymbal WAVs; while they are
-   * in flight — or forever, if the fetch fails — those tracks keep the
-   * procedural cymbal bakes, so no voice is ever silent. Buffers and decoded
-   * WAVs cache per `${kitId}@${sampleRate}`: a rebuilt view on a differently
-   * rated context re-bakes instead of playing a buffer at the wrong pitch.
+   * the slots play, then fetch the kit's local WAVs (Kit 1: all eight
+   * voices; Kit 2: its three cymbals). While they are in flight — or
+   * forever, if the fetch fails — those tracks keep the procedural bakes,
+   * so no voice is ever silent. Buffers and decoded WAVs cache per
+   * `${kitId}@${sampleRate}`: a rebuilt view on a differently rated context
+   * re-bakes instead of playing a buffer at the wrong pitch.
    */
   async loadKit(kitId = this.#kit) {
     const kit = normalizeKit(kitId);
     const ctx = this.#output.context;
+    const wavs = KIT_WAVS[kit] ?? {};
     const key = `${kit}@${ctx.rawContext.sampleRate}`;
     let entry = this.#kitCache.get(key);
     if (!entry) {
-      entry = { buffers: bakeKitBuffers(kit, ctx), cymbalsLoaded: false };
+      entry = { buffers: bakeKitBuffers(kit, ctx), wavsLoaded: false };
       this.#kitCache.set(key, entry);
     }
     const tracks = {};
     for (const { id } of TRACKS) {
       this.#buffers[id] = entry.buffers[id];
       this.#ensureSlots(id);
-      tracks[id] = kit === 'kit2' && KIT2_CYMBAL_WAVS[id] && entry.cymbalsLoaded ? 'wav' : 'baked';
+      tracks[id] = wavs[id] && entry.wavsLoaded ? 'wav' : 'baked';
     }
     this.#kit = kit;
     this.#applyKitGains(kit);
     let fallback = false;
 
-    if (kit === 'kit2' && !entry.cymbalsLoaded) {
+    if (!entry.wavsLoaded) {
       try {
-        const decoded = await decodeCymbalBuffers(ctx, { timeoutMs: LOAD_TIMEOUT_MS });
+        const decoded = await decodeCymbalBuffers(ctx, { timeoutMs: LOAD_TIMEOUT_MS, kit });
         for (const [track, buffer] of Object.entries(decoded)) {
           entry.buffers[track] = buffer;
           this.#buffers[track] = buffer;
           tracks[track] = 'wav';
         }
-        entry.cymbalsLoaded = true;
+        entry.wavsLoaded = true;
       } catch {
         fallback = true;
       }
     }
-    if (kit === 'kit2' && !entry.cymbalsLoaded) fallback = true;
+    if (!entry.wavsLoaded) fallback = true;
 
     this.#sampleState = { mode: 'kit', kit, usingSamples: true, fallback, tracks };
     return this.sampleState;

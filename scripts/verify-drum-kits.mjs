@@ -5,13 +5,16 @@
  *  1. Product files carry no TR-808 / open-drums / Fischer strings; the
  *     #drum-source pill reads 'drums: Kit 1' / 'drums: Kit 2'.
  *  2. Both kits bake in < 80 ms, every buffer ends silent (endPeak < −90 dB),
- *     kit-2 clap is a 3-way round robin, and the three samples/kit-2 WAVs
- *     start at the onset (no leading silence).
+ *     kit-2 clap is a 3-way round robin, and all local samples WAVs
+ *     (kit-1 ×8 voices, kit-2 ×3 cymbals) start at the onset (no leading
+ *     silence). Kit 1 plays the recorded one-shots; Kit 2's hat is clean
+ *     16-bit (no quantization) while openhat/ride keep their sampler grit.
  *  3. Mutual hat↔openhat choke: an openhat ringing when a hat lands loses
  *     its tail within ~20 ms.
- *  4. Loop parity Kit1↔Kit2 (|ΔRMS| ≤ 1 dB, |Δt50| ≤ 1 dB), every loop peak
- *     ≤ −2.0 dBFS, kit-1 kick phone_t50 ≥ +5 dB over the old #voices baseline
- *     (−40.7 dB), and no rimshot/cowbell/openhat outliers (peak ≤ −8 dBFS).
+ *  4. Loop parity Kit1↔Kit2 (|ΔRMS| ≤ 1 dB, |Δt50| ≤ 1 dB) on
+ *     four/break/drill/house/techno, every loop peak ≤ −2.0 dBFS, kit-1
+ *     kick phone_t50 ≥ +5 dB over the old #voices baseline (−40.7 dB),
+ *     and no rimshot/cowbell/openhat outliers (peak ≤ −8 dBFS).
  *  5. Cowbell↔Ride row label, in-flight kit switch, drumKit in the session
  *     codec, the controller's Cue-mode block, and export-loop (GM 51 on kit2
  *     / 56 on kit1 + a real WAV render of each kit).
@@ -99,11 +102,16 @@ const controller = readFileSync(join(ROOT, 'src/views/controller.js'), 'utf8');
 check(/cue\.on\)\s*{\s*cueToast[\s\S]{0,240}?drumKit/.test(controller) || /cue\.on[\s\S]{0,120}cueToast[\s\S]{0,200}drumKit/.test(controller),
   'controller blocks the kit toggle while Cue is armed (cueToast + early return)');
 
-/* ================= 2a. cymbal WAV headers + onset ========================= */
+/* ================= 2a. local WAV headers + onset ========================== */
 
-console.log('\n[2a] samples/kit-2 WAVs are mono 16-bit 32k with the onset at t=0');
-for (const [name, expect] of [['hat.wav', 9004], ['openhat.wav', 28844], ['ride.wav', 41644]]) {
-  const path = join(ROOT, 'samples/kit-2', name);
+console.log('\n[2a] samples WAVs are mono 16-bit 32k with the onset at t=0');
+const WAV_EXPECT = {
+  'kit-1/kick.wav': 32044, 'kit-1/snare.wav': 32044, 'kit-1/hat.wav': 16044, 'kit-1/clap.wav': 13400,
+  'kit-1/openhat.wav': 25644, 'kit-1/tom.wav': 32044, 'kit-1/cowbell.wav': 32044, 'kit-1/rimshot.wav': 16044,
+  'kit-2/hat.wav': 9004, 'kit-2/openhat.wav': 28844, 'kit-2/ride.wav': 41644,
+};
+for (const [name, expect] of Object.entries(WAV_EXPECT)) {
+  const path = join(ROOT, 'samples', name);
   const buf = readFileSync(path);
   const riff = buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WAVE';
   const channels = buf.readUInt16LE(22);
@@ -252,11 +260,19 @@ try {
         Tone.getTransport().start(0);
       }, seconds, 2, SR);
 
-    const PATTERNS = {
-      four: { kick: [0, 4, 8, 12, 16, 20, 24, 28], snare: [4, 12, 20, 28], hat: [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30] },
-      break: { kick: [0, 3, 8, 16, 19, 24], snare: [4, 12, 20, 28], hat: [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30], clap: [28] },
-      drill: { kick: [0, 8, 11, 16, 24, 27], snare: [4, 12, 20, 28], hat: [0, 2, 4, 6, 8, 10, 12, 13, 14, 16, 18, 20, 22, 24, 26, 28, 29, 30], openhat: [15, 31], clap: [28], tom: [23], cowbell: [7], rimshot: [30] },
-    };
+    // The five gated loops are the real DRUM_PRESETS tiled to 32 steps —
+    // no approximations. tileCells emits Map(step→division); renderLoop
+    // accepts bare steps and {s,d} objects.
+    const { DRUM_PRESETS, tileCells } = await import('./src/audio/drums.js');
+    const PATTERNS = {};
+    for (const id of ['four', 'break', 'drill', 'house', 'techno']) {
+      const preset = DRUM_PRESETS[id];
+      PATTERNS[id] = {};
+      for (const [track, hits] of Object.entries(preset.pattern)) {
+        const cells = tileCells(hits, 32, preset.span);
+        PATTERNS[id][track] = [...cells.entries()].map(([s, d]) => (d === 3 ? { s, d } : s));
+      }
+    }
 
     const out = { bakeMs: {}, endPeak: {}, clapCount: 0, clapDiffers: false, voices: {}, loops: {}, choke: {}, midi: {}, exportWav: {} };
     const wrapCtx = new OfflineAudioContext(1, 1, SR);
@@ -288,10 +304,12 @@ try {
           for (let i = 0; i < Math.min(a.length, b.length); i += 97) diff = Math.max(diff, Math.abs(a[i] - b[i]));
           out.clapDiffers = diff > 0.02;
         }
-        for (const [track, url] of Object.entries(kits.KIT2_CYMBAL_WAVS)) {
-          const res = await fetch(url);
-          buffers[track] = await wrapCtx.decodeAudioData(await res.arrayBuffer());
-        }
+      }
+      // Both kits upgrade their slots from local WAVs (kit1: all 8 voices,
+      // kit2: the 3 cymbals) — fetch+decode exactly like loadKit does.
+      for (const [track, url] of Object.entries(kits.KIT_WAVS[kit] ?? {})) {
+        const res = await fetch(url);
+        buffers[track] = await wrapCtx.decodeAudioData(await res.arrayBuffer());
       }
       out.endPeak[kit] = {};
       for (const [id, v] of Object.entries(baked)) {
@@ -386,11 +404,11 @@ try {
   }
   check(dsp.voices.kit1.kick.phone >= -33, `kit1 kick phone_t50 ${dsp.voices.kit1.kick.phone} dB ≥ −33 (+5 over the −40.7 baseline)`);
   for (const kit of ['kit1', 'kit2']) {
-    for (const name of ['four', 'break', 'drill']) {
+    for (const name of ['four', 'break', 'drill', 'house', 'techno']) {
       check(dsp.loops[kit][name].peak <= -2.0, `${kit} loop ${name} peak ${dsp.loops[kit][name].peak} ≤ −2.0 dBFS`);
     }
   }
-  for (const name of ['four', 'break', 'drill']) {
+  for (const name of ['four', 'break', 'drill', 'house', 'techno']) {
     const dRms = +(dsp.loops.kit2[name].rms - dsp.loops.kit1[name].rms).toFixed(2);
     const dT50 = +(dsp.loops.kit2[name].t50 - dsp.loops.kit1[name].t50).toFixed(2);
     check(Math.abs(dRms) <= 1.0, `loop ${name} parity ΔRMS ${dRms} dB`);
@@ -420,6 +438,8 @@ try {
   })()`);
   const pill1 = await host.evaluate(`document.getElementById('drum-source').textContent`);
   check(pill1 === 'drums: Kit 1', `#drum-source reads "${pill1}" after audio start`);
+  const kit1Tracks = await host.evaluate(`Object.values(globalThis.__jam.audio.drums.sampleState.tracks).filter((s) => s === 'wav').length`);
+  check(kit1Tracks === 8, `kit1 loaded all 8 local WAVs (wav tracks: ${kit1Tracks})`);
 
   await clickSelector(host, '#btn-drums');
   await pollExpr(host, `({ ok: !document.getElementById('host-drums-sheet').hidden })`);
