@@ -654,18 +654,20 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony, { 
    * a release scheduled before its attack and the note would ring forever. */
   const releaseAt = (slot, when) => Math.max(when, (slot.at ?? 0) + 0.0005);
 
-  /** Tone stops and disposes the inner source when the release tail ends.
-   * Cancelling that stop while the state still reads "started" keeps the
-   * oscillator running under the closed envelope — silent, ~free — so the
-   * next attack on this slot takes the restart path instead of rebuilding
-   * the whole inner source chain (~7 nodes per partial per attack). */
-  const keepAlive = (slot, at) => slot.synth.oscillator.restart(at);
-
+  /**
+   * No keepAlive: Tone stops and disposes the inner source when the release
+   * tail ends (oscillator.stop(at + release) inside triggerRelease). A
+   * restart that cancelled that stop kept every released oscillator
+   * rendering forever under a closed envelope — ~86 spinning sources after
+   * a chord storm, which starved the render thread into underruns.
+   * Re-attack inside the tail still takes Tone's restart path (the pending
+   * stop is cancelled for free); re-attack after the tail rebuilds the
+   * small inner source chain — far cheaper than the permanent burn.
+   */
   function releaseSlot(slot, when) {
     if (!slot?.on) return;
     const at = releaseAt(slot, when);
     slot.synth.triggerRelease(at);
-    keepAlive(slot, at);
     slot.on = false;
     slot.releasedAt = at;
     free.push(slot);
@@ -679,7 +681,6 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony, { 
     envelope.release = CHOKE_RELEASE;
     slot.synth.triggerRelease(at);
     envelope.release = previous;
-    keepAlive(slot, at);
     slot.on = false;
     slot.releasedAt = at;
     free.push(slot);
@@ -799,6 +800,14 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony, { 
       if (!(value > 0)) return;
       for (const slot of pool) slot.synth.envelope.release = value;
     },
+    /** No held fingers — released tails may still ring (see releaseSec). */
+    get idle() {
+      return held.size === 0;
+    },
+    /** Current release tail — the convolver park waits this out after idle. */
+    get releaseSec() {
+      return pool[0].synth.envelope.release;
+    },
     warmUp() {},
     dispose() {
       for (const slot of pool) slot.synth.dispose();
@@ -833,6 +842,7 @@ export class TouchSynth {
   /** Non-null on Hard-Lite: { voices, stats } from createNativeVoices. */
   #native = null;
   #output;
+  #bus;
   #root = 'C';
   #octave = DEFAULT_OCTAVE;
   #octaves = defaultOctaves();
@@ -854,6 +864,7 @@ export class TouchSynth {
   constructor(engine, bus, { root = 'C', octave = DEFAULT_OCTAVE, scale = 'major', mode = 'single', lite } = {}) {
     this.#tone = engine.tone;
     this.#output = bus.mix;
+    this.#bus = bus;
     const inputs = bus.inputs;
     /** Lite halves the voice pools; the smallest one still fits a 9th chord. */
     const poly = lite?.lowPolyphony
@@ -1109,6 +1120,7 @@ export class TouchSynth {
     if (!active?.chordGroup) return false;
     this.#voices[active.instrument]?.choke?.(active.frequencies, when, id);
     this.#chopped.set(id, { instrument: active.instrument, frequencies: active.frequencies });
+    this.#noteVoiceActivity(active.instrument);
     this.#active.delete(id);
     return true;
   }
@@ -1157,6 +1169,7 @@ export class TouchSynth {
       else if (mine) this.release(id, when);
       this.#chopped.delete(id);
       voice.trigger(gesture.frequencies, when, this.#velocity(gesture, touch.y), { id });
+      this.#noteVoiceActivity(gesture.instrument);
       this.#active.set(id, {
         instrument: gesture.instrument,
         frequencies: gesture.frequencies,
@@ -1189,6 +1202,7 @@ export class TouchSynth {
     }
     this.release(id, when);
     voice.trigger(gesture.frequencies, when, this.#velocity(gesture, touch.y), { id });
+    this.#noteVoiceActivity(gesture.instrument);
     this.#active.set(id, {
       instrument: gesture.instrument,
       frequencies: gesture.frequencies,
@@ -1200,6 +1214,19 @@ export class TouchSynth {
       ...this.#leaseFields(id, touch, when),
     });
     return gesture;
+  }
+
+  /**
+   * Voice-activity feed for the bus's convolver parking (effects.js): an
+   * instrument wakes its convolver on the first held voice and reports idle
+   * — with its release tail — when the last held voice lifts. Bass has no
+   * send; mono voices are skipped by the kind check.
+   */
+  #noteVoiceActivity(instrument) {
+    const voice = this.#voices[instrument];
+    if (!voice || voice.kind !== 'sustain' || !this.#bus) return;
+    if (voice.idle) this.#bus.noteInstrumentIdle?.(instrument, voice.releaseSec ?? 0);
+    else this.#bus.noteInstrumentActive?.(instrument);
   }
 
   /** Re-pitches a held touch when the finger slides to another note or chord. */
@@ -1252,6 +1279,7 @@ export class TouchSynth {
     const voice = this.#voices[active.instrument];
     if (voice?.choke) voice.choke(active.frequencies, when, id);
     else voice?.release(active.frequencies, when, id);
+    this.#noteVoiceActivity(active.instrument);
     this.#active.delete(id);
     return true;
   }
@@ -1271,6 +1299,7 @@ export class TouchSynth {
       return true;
     }
     this.#voices[active.instrument]?.release(active.frequencies, when, id);
+    this.#noteVoiceActivity(active.instrument);
     this.#active.delete(id);
     return true;
   }
@@ -1279,6 +1308,7 @@ export class TouchSynth {
   releaseMatching(prefix, time) {
     const when = time ?? this.#tone.immediate();
     let bassLeadCleared = false;
+    const touched = new Set();
     for (const id of [...this.#active.keys()]) {
       if (!String(id).startsWith(prefix)) continue;
       const active = this.#active.get(id);
@@ -1294,7 +1324,9 @@ export class TouchSynth {
         continue;
       }
       this.#voices[active.instrument]?.release(active.frequencies, when, id);
+      if (active?.instrument) touched.add(active.instrument);
     }
+    for (const inst of touched) this.#noteVoiceActivity(inst);
     if (bassLeadCleared) this.#bassFallback(when);
   }
 
@@ -1303,6 +1335,7 @@ export class TouchSynth {
     for (const voice of Object.values(this.#voices)) {
       if (voice.kind === 'sustain') voice.release([], this.#tone.immediate());
     }
+    for (const inst of Object.keys(this.#voices)) this.#noteVoiceActivity(inst);
   }
 
   /** Drop every oscillator, including ones the finger map no longer knows about. */
@@ -1313,6 +1346,7 @@ export class TouchSynth {
     this.#bassLead = null;
     this.#chopped.clear();
     for (const voice of Object.values(this.#voices)) voice.silence?.();
+    for (const inst of Object.keys(this.#voices)) this.#noteVoiceActivity(inst);
   }
 
   /**
@@ -1387,6 +1421,7 @@ export class TouchSynth {
           this.#chopped.delete(id);
         }
       }
+      this.#noteVoiceActivity(instrument);
     }
     this.#voices.pad?.setRelease?.(lite ? 1.4 : 2.2);
     return lite;

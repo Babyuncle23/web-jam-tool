@@ -88,6 +88,19 @@ function parkContext(raw) {
   }
 }
 
+/** The stray context Tone lazily created before the managed swap ran: it is
+ * never re-entered (nativeToneContext replaces it and lite gets its own
+ * LITE_CONTEXT_OPTIONS context — adopting this one would shrink hard-lite's
+ * buffer), so it is closed for real. A suspended-but-alive context still
+ * counts against Chrome's ~6-context cap. */
+function closeContext(raw) {
+  try {
+    raw?.close?.()?.catch?.(() => {});
+  } catch {
+    // A closing or already-closed context does not matter here.
+  }
+}
+
 /** Walk an option cascade widest-first; a null return leaves the caller on
  * whatever context Tone already had — better plain audio than no audio. */
 function createContext(Ctor, optionSets) {
@@ -279,8 +292,12 @@ export class AudioEngine {
           liteToneContext ??= new this.#tone.Context(liteContext);
           this.#tone.setContext(liteToneContext);
           onLiteContext = true;
-          // Park only a context we actually left — never the lite one itself.
-          if (current && current !== liteContext) parkContext(current);
+          // Managed contexts park for re-entry; the stray default context
+          // Tone created before the swap is closed — it is never re-entered.
+          if (current && current !== liteContext) {
+            if (current === nativeContext) parkContext(current);
+            else closeContext(current);
+          }
         }
         return;
       }
@@ -305,7 +322,10 @@ export class AudioEngine {
         if (!nativeContext) return;
         nativeToneContext = new this.#tone.Context(nativeContext);
         this.#tone.setContext(nativeToneContext);
-        if (current && current !== nativeContext) parkContext(current);
+        if (current && current !== nativeContext) {
+          if (current === liteContext) parkContext(current);
+          else closeContext(current);
+        }
       }
     } catch {
       // Context creation can fail at the browser's AudioContext cap — keep

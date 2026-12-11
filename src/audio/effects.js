@@ -268,15 +268,107 @@ export function createInstrumentBus(tone, lite) {
    * room feeds organ/kalimba/synth, a long hall feeds pad. Both stay at
    * wet:1; each instrument owns a send gain, so the live path keeps two
    * convolvers instead of four. The tails are trimmed to the measured
-   * sweet spot — a convolver bills per IR sample, and 2.9 s/1.3 s keeps
-   * the Pad lush at ~48% of the old render cost. Lite builds neither —
-   * the instruments run dry, so no convolver bills the audio thread even
-   * at wet 0.
+   * sweet spot — a convolver bills a mostly fixed per-quantum cost (the
+   * measured post-release win of trimming the IR was ~15%, not worth the
+   * timbre loss), and 2.9 s/1.3 s keeps the Pad lush at ~48% of the old
+   * render cost while sounding. Lite builds neither — the instruments run
+   * dry, so no convolver bills the audio thread even at wet 0.
    */
+  /**
+   * Idle parking for the send reverbs. A ConvolverNode bills the render
+   * thread every quantum — silent input included — so an untouched rig pays
+   * for reverb it is not using (measured: ~40-60% of the post-release
+   * underrun budget, super-additive with the old keepAlive burn).
+   * Each convolver sits between an input and an output gate. It is parked
+   * only when EVERY feeder is silent (its voices released, or its send at
+   * ~0), and only after the longest envelope tail + the FULL IR decay + a
+   * 0.5 s hysteresis — so no in-flight tail is ever cut — then fades the
+   * output over 35 ms and disconnects. A node with no reachable output is
+   * skipped by the renderer entirely, so a parked convolver is truly free.
+   * A new attack cancels a pending park, or reconnects instantly and eases
+   * the input open over ~18 ms so the wake never clicks.
+   */
+  const parks = [];
+  const makeConvPark = (convolver, irSeconds) => {
+    const input = keep(new tone.Gain(1));
+    const out = keep(new tone.Gain(1));
+    input.connect(convolver);
+    convolver.connect(out);
+    out.connect(mix);
+    let parked = false;
+    let parkTimer = 0;
+    let detachTimer = 0;
+    const rig = {
+      input,
+      wake() {
+        if (parkTimer) { clearTimeout(parkTimer); parkTimer = 0; }
+        if (detachTimer) { clearTimeout(detachTimer); detachTimer = 0; }
+        if (parked) {
+          parked = false;
+          input.connect(convolver);
+          convolver.connect(out);
+        }
+        input.gain.rampTo(1, 0.018);
+        out.gain.rampTo(1, 0.02);
+      },
+      /** `releaseSec` = tail still ringing through the send when silence
+       * started; the conv's own IR adds `irSeconds` before it is safe to
+       * disconnect. */
+      schedule(releaseSec = 0) {
+        if (parkTimer || parked) return;
+        parkTimer = setTimeout(() => {
+          parkTimer = 0;
+          input.gain.rampTo(0, 0.015);
+          out.gain.rampTo(0, 0.035);
+          detachTimer = setTimeout(() => {
+            detachTimer = 0;
+            try {
+              input.disconnect();
+              convolver.disconnect();
+              parked = true;
+            } catch {
+              // Bus already disposed — the node is gone either way.
+            }
+          }, 50);
+        }, (releaseSec + irSeconds + 0.5) * 1000);
+      },
+      clearTimers() {
+        if (parkTimer) { clearTimeout(parkTimer); parkTimer = 0; }
+        if (detachTimer) { clearTimeout(detachTimer); detachTimer = 0; }
+      },
+      get parked() {
+        return parked;
+      },
+    };
+    parks.push(rig);
+    return rig;
+  };
+
   const roomReverb = liteFx ? null : keep(new tone.Reverb({ decay: 1.3, wet: 1, preDelay: 0.01 }));
   const hallReverb = liteFx ? null : keep(new tone.Reverb({ decay: 2.9, wet: 1, preDelay: 0.02 }));
-  roomReverb?.connect(mix);
-  hallReverb?.connect(mix);
+  const roomPark = roomReverb ? makeConvPark(roomReverb, 1.3) : null;
+  const hallPark = hallReverb ? makeConvPark(hallReverb, 2.9) : null;
+  /**
+   * Feeder truth table for parking: an instrument keeps its convolver awake
+   * only while it both has sounding voices (`live`, set via
+   * noteInstrumentActive/Idle) and a nonzero send (`send`, set in the apply
+   * functions below). send≈0 feeders never block parking and never wake.
+   */
+  const feeders = {};
+  const evaluatePark = (inst) => {
+    const mine = feeders[inst];
+    if (!mine?.park) return;
+    const siblings = Object.values(feeders).filter((f) => f.park === mine.park);
+    if (siblings.some((f) => f.live && f.send > 0.001)) {
+      mine.park.wake();
+      return;
+    }
+    const tail = Math.max(0, ...siblings.filter((f) => f.send > 0.001).map((f) => f.releaseSec ?? 0));
+    mine.park.schedule(tail);
+  };
+  const wireFeeder = (inst, park) => {
+    feeders[inst] = { park, live: false, send: 0, releaseSec: 0 };
+  };
 
   /** Each chorus burns two LFO oscillators even at wet 0. Start them on the
    * first nonzero amount and park them shortly after the wet leg dies —
@@ -364,6 +456,39 @@ export function createInstrumentBus(tone, lite) {
   bassFilter.connect(bassMakeUp);
   finish('bass', bassMakeUp);
 
+  /** True bypass for the drive shaper: at Dist 0 the wet leg already mixes
+   * to zero, but the 2×-oversampled WaveShaper still bills every quantum on
+   * silence. A waveshaper is memoryless, so once driveIn/driveWet have
+   * ramped out (~60 ms) the disconnected node costs nothing — reconnect on
+   * the next nonzero amount before the input ramp opens, so the toggle
+   * never clicks. */
+  let driveParked = false;
+  let driveTimer = 0;
+  const drivePark = (want) => {
+    if (!bassDrive) return;
+    if (want) {
+      if (driveTimer) {
+        clearTimeout(driveTimer);
+        driveTimer = 0;
+      }
+      if (driveParked) {
+        driveParked = false;
+        bassDrive.connect(driveHp);
+      }
+      return;
+    }
+    if (driveParked || driveTimer) return;
+    driveTimer = setTimeout(() => {
+      driveTimer = 0;
+      try {
+        bassDrive.disconnect();
+        driveParked = true;
+      } catch {
+        // Bus already disposed — the node is gone either way.
+      }
+    }, 80);
+  };
+
   const organIn = keep(new tone.Gain(1));
   /** Null in lite: chorus is off by default — the organ keeps only its room send. */
   const organChorus = liteFx ? null : keep(new tone.Chorus({ frequency: 1.6, delayTime: 3.4, depth: 0.65, wet: 0 }));
@@ -398,17 +523,33 @@ export function createInstrumentBus(tone, lite) {
     gain.connect(target);
     return gain;
   };
-  const padSend = liteFx ? null : send('pad', hallReverb ?? roomReverb);
-  const organSend = liteFx ? null : send('organ', roomReverb);
-  const kalimbaSend = liteFx ? null : send('kalimba', roomReverb);
-  const synthSend = liteFx ? null : send('synth', roomReverb);
+  const padSend = liteFx ? null : send('pad', hallPark?.input ?? roomPark?.input);
+  const organSend = liteFx ? null : send('organ', roomPark?.input);
+  const kalimbaSend = liteFx ? null : send('kalimba', roomPark?.input);
+  const synthSend = liteFx ? null : send('synth', roomPark?.input);
+  if (hallPark) wireFeeder('pad', hallPark);
+  if (roomPark) {
+    wireFeeder('organ', roomPark);
+    wireFeeder('kalimba', roomPark);
+    wireFeeder('synth', roomPark);
+  }
+  /** Record the live send level so the feeder table knows whether this
+   * instrument can drive its convolver at all. */
+  const trackSend = (inst, gain) => {
+    if (feeders[inst]) {
+      feeders[inst].send = gain;
+      evaluatePark(inst);
+    }
+  };
 
   const apply = {
     pad: {
       reverb: (amount) => {
         if (!padSend) return;
         const wet = blend([0, 0.34, 0.62], amount);
-        padSend.gain.rampTo(sendLevel(wet, 'reverb'), 0.06);
+        const send = sendLevel(wet, 'reverb');
+        padSend.gain.rampTo(send, 0.06);
+        trackSend('pad', send);
       },
       chorus: (amount) => {
         if (!padChorus) return;
@@ -430,6 +571,7 @@ export function createInstrumentBus(tone, lite) {
         // while the slider crosses from warmth into growl.
         driveDry.gain.rampTo(1 - 0.5 * d, 0.05);
         driveWet.gain.rampTo((0.4 * d) / (1 + 0.9 * d), 0.05);
+        drivePark(d > 0.001);
         // No makeupFromWets contribution: dry/wet gains already hold loudness.
         wetNow.bass.drive = 0;
         punch('bass');
@@ -448,7 +590,9 @@ export function createInstrumentBus(tone, lite) {
       room: (amount) => {
         if (!organSend) return;
         const wet = blend([0, 0.2, 0.42], amount);
-        organSend.gain.rampTo(sendLevel(wet, 'room'), 0.06);
+        const send = sendLevel(wet, 'room');
+        organSend.gain.rampTo(send, 0.06);
+        trackSend('organ', send);
       },
     },
     kalimba: {
@@ -463,14 +607,18 @@ export function createInstrumentBus(tone, lite) {
       reverb: (amount) => {
         if (!kalimbaSend) return;
         const wet = blend([0, 0.18, 0.4], amount);
-        kalimbaSend.gain.rampTo(sendLevel(wet, 'reverb'), 0.05);
+        const send = sendLevel(wet, 'reverb');
+        kalimbaSend.gain.rampTo(send, 0.05);
+        trackSend('kalimba', send);
       },
     },
     synth: {
       room: (amount) => {
         if (!synthSend) return;
         const wet = blend([0, 0.28, 0.5], amount);
-        synthSend.gain.rampTo(sendLevel(wet, 'room'), 0.06);
+        const send = sendLevel(wet, 'room');
+        synthSend.gain.rampTo(send, 0.06);
+        trackSend('synth', send);
       },
       chorus: (amount) => {
         if (!synthChorus) return;
@@ -532,6 +680,26 @@ export function createInstrumentBus(tone, lite) {
     setAudible(instrument, audible) {
       voiceGains[instrument]?.gain.rampTo(audible ? 1 : 0, 0.03);
     },
+    /**
+     * Voice-activity feed for convolver parking — TouchSynth reports when an
+     * instrument gains its first held voice (wake instantly, before the
+     * attack's audible ramp) and when its last held voice is released
+     * (`releaseSec` = that pool's tail, so the park waits it + the IR out).
+     * No-ops on the lean rig where the convolvers were never built.
+     */
+    noteInstrumentActive(instrument) {
+      const f = feeders[instrument];
+      if (!f) return;
+      f.live = true;
+      evaluatePark(instrument);
+    },
+    noteInstrumentIdle(instrument, releaseSec = 0) {
+      const f = feeders[instrument];
+      if (!f) return;
+      f.live = false;
+      f.releaseSec = releaseSec;
+      evaluatePark(instrument);
+    },
     /** Live levels the soft-lite park drives to 0 — the verify probe reads
      * these to prove lite is audible, not just a UI badge. */
     liteProbe() {
@@ -548,6 +716,8 @@ export function createInstrumentBus(tone, lite) {
       };
     },
     dispose() {
+      for (const rig of parks) rig.clearTimers();
+      if (driveTimer) clearTimeout(driveTimer);
       for (const node of nodes) node.dispose?.();
       mix.dispose();
     },
