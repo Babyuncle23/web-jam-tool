@@ -11,10 +11,11 @@ const DEFAULT_BPM = 120;
 export const DEFAULT_MASTER_GAIN = 0.78;
 /** Pre-shaper gain on the lite master: the soft-clip curve takes over the
  * compressor's job with zero lookahead. Measured on the full-mix program
- * (scripts: lite chain vs full chain in Tone.Offline): 0.85 left lite
- * ~2.6 dB under the full rig — 1.15 lands it at the same RMS, with only
- * true peaks riding the knee. */
-export const LITE_PRE_GAIN = 1.15;
+ * (scripts: lite chain vs full chain in Tone.Offline): after the drum-bus
+ * de-lift, 1.0 keeps lite at the full rig's RMS while the kick+bass
+ * coincidence peak stays near the shaper's −2 dBFS knee instead of
+ * pushing ~+5 dBFS through it. */
+export const LITE_PRE_GAIN = 1.0;
 /**
  * Lite runs on its own pooled AudioContext at the DEVICE rate with a
  * controlled 12–15 ms output buffer — the lean graph plus a short pipeline

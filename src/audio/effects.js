@@ -97,7 +97,7 @@ export function defaultFxState() {
  *  well under the rest — its stacked chords are the loudest thing in the
  *  mix, and 0.8→0.56 read as only ~3 dB, which ears barely notice. */
 export function defaultLevels() {
-  return { pad: 0.45, bass: 0.8, organ: 0.8, kalimba: 0.8, synth: 0.8 };
+  return { pad: 0.6, bass: 0.8, organ: 0.88, kalimba: 0.88, synth: 0.88 };
 }
 
 export function clampFx(value) {
@@ -328,7 +328,7 @@ export function createInstrumentBus(tone, lite) {
   /** Subsonic guard before any drive — always on, both rigs. */
   const bassHp = keepNative(rawContext.createBiquadFilter());
   bassHp.type = 'highpass';
-  bassHp.frequency.value = 32;
+  bassHp.frequency.value = 40;
   bassHp.Q.value = 0.707;
   /** Parallel warm-exciter rig, full mode only: a waveshaper is nonlinear, so
    * its input stays at full level — driveIn is a binary starve gate, and the
@@ -580,7 +580,7 @@ export function createDrumBus(tone, lite) {
   filter.connect(makeup);
   makeup.connect(audible);
   audible.connect(output);
-  makeup.gain.value = makeupFromWets({ drive: 0.4, room: 0.17 }) * 0.93;
+  makeup.gain.value = makeupFromWets({ drive: 0.4, room: 0.17 }) * 0.85;
   const apply = {
     cutoff: (amount) => {
       filter.frequency.rampTo(blend([14000, 4200, 900], amount), 0.05);

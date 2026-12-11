@@ -34,10 +34,14 @@
 /** 12-partial phase-coherent bass stack — keep in sync with synth.js BASS_PARTIALS. */
 const BASS_PARTIALS = [1.0, 0.62, 0.42, 0.28, 0.2, 0.14, 0.1, 0.075, 0.055, 0.04, 0.03, 0.02];
 
-const CHOKE_S = 0.008; // steal/choke fade length
-const CHOKE_STOP_S = 0.014; // osc.stop after a choke
+/** Choke/short-fade length — ~1.5 cycles of the chopped note, clamped
+ * 12–35 ms: a whole C2 period (~15 ms) fits inside the fade, killing the
+ * mid-cycle bump the fixed 8 ms cut produced; mids/top keep a fast fade. */
+const FADE_MIN_S = 0.012;
+const FADE_MAX_S = 0.035;
+const fadeFor = (freq) => Math.min(FADE_MAX_S, Math.max(FADE_MIN_S, freq > 0 ? 1.5 / freq : FADE_MIN_S));
+const CHOKE_GRACE_S = 0.006; // osc.stop margin after a choke fade ends
 const TAIL_RAMP_S = 0.006; // linear to exact 0 after the exponential decay
-const SHORT_FADE_S = 0.007; // linear cut when the envelope is already ~silent
 const STOP_GRACE_S = 0.015; // osc.stop past the end of the tail
 const RETRIG_NUDGE_S = 0.0001; // same-tick retrigger: start times must strictly grow
 const RELEASE_NUDGE_S = 0.0005; // a release lands no earlier than the attack it ends
@@ -53,29 +57,31 @@ const PROFILES = {
   pad: {
     wave: 'pad', type: 'sine',
     attack: 0.42, decay: 0.5, sustain: 0.72, release: 1.4,
-    gain: 0.283,
+    gain: 0.27, strum: 0.0025,
   },
   bass: {
     wave: 'bass', type: 'sine',
     attack: 0.014, decay: 0.22, sustain: 0.72, release: 0.18,
-    gain: 0.891, portamento: 0.028,
+    gain: 0.55, portamento: 0.028,
   },
   organ: {
     wave: 'organ', type: 'sine',
     attack: 0.012, decay: 0.08, sustain: 0.9, release: 0.16,
-    gain: 0.202,
+    gain: 0.202, strum: 0.0025,
   },
   kalimba: {
     type: 'sine',
     attack: 0.004, decay: 0.32, sustain: 0, release: 0.18,
     gain: 0.517, strum: 0.003,
-    // 2-op FM: mod freq = carrier × ratio; deviation peak = carrier × index.
+    // 2-op FM: mod freq = carrier × ratio; deviation peak = carrier ×
+    // ratio × index — Tone's modulationIndex semantic (deviation =
+    // index × modulator frequency), so 1.4/8 matches the FMSynth pluck.
     fm: { ratio: 8, index: 1.4, attack: 0.002, decay: 0.14 },
   },
   synth: {
     type: 'triangle', lp: 1800,
     attack: 0.005, decay: 0.4, sustain: 0.55, release: 0.5,
-    gain: 0.433,
+    gain: 0.372, strum: 0.0025,
   },
 };
 
@@ -119,18 +125,115 @@ export function createNativeVoices(tone, inputs, poly = {}) {
   /** Shared counters for probes/bench — never let them drop a node. */
   const stats = { started: 0, released: 0, stolen: 0 };
 
-  /** Render-clock "now": offline renders schedule ahead in coarse chunks —
-   * there is no past to guard against, so the floor is 0. */
-  const nowS = () => (offline ? 0 : raw.currentTime);
+  /** Render-clock "now": raw.currentTime is right on every engine — 0
+   * while an OfflineAudioContext is being set up, the render position for
+   * callbacks fired mid-render (transport-scheduled silence/release), and
+   * the live clock on realtime contexts. */
+  const nowS = () => raw.currentTime;
   const floorT = (time) => {
     const floor = nowS() + 0.001;
     return Number.isFinite(time) ? Math.max(time, floor) : raw.currentTime + 0.001;
   };
   const destOf = (dest) => dest?.input ?? dest;
 
-  /** Anchor an in-flight param — cancelAndHoldAtTime keeps the mid-ramp
-   * value; the fallback re-anchors on .value (same as effects.js hold()). */
-  const hold = (param, at) => {
+  /**
+   * Envelope segment recorder — every env.gain write is mirrored in a tiny
+   * segment list (`nodes.envSegs`) so hold() can evaluate the value AT the
+   * event time analytically on every engine. `cancelAndHoldAtTime` is not
+   * trusted: on Chrome its held value anchors at the render position —
+   * provably stale mid-ramp in OfflineAudioContext (envelope collapses to
+   * the evaluation at currentTime) and a real corner on live contexts when
+   * the release lands while the envelope is still on its setTarget
+   * approach. The stale `param.value` read (the only option on WebViews
+   * <Chrome 133) has the same failure. Segment kinds:
+   *   'jump'   — setValueAtTime: value becomes v at t0
+   *   'lin'    — linearRampToValueAtTime: v0→v1 over [t0, t1]
+   *   'exp'    — exponentialRampToValueAtTime: same domain
+   *   'target' — setTargetAtTime: v0 → target, time-constant tau, from t0
+   */
+  const evalChain = (chain, t) => {
+    let v = 0;
+    if (chain) {
+      for (const s of chain) {
+        if (t < s.t0) break;
+        if (s.kind === 'jump') {
+          v = s.v;
+        } else if (s.kind === 'target') {
+          v = s.target + (s.v0 - s.target) * Math.exp(-(t - s.t0) / s.tau);
+        } else {
+          const span = Math.max(1e-9, s.t1 - s.t0);
+          const k = Math.min(1, Math.max(0, (t - s.t0) / span));
+          v = s.kind === 'lin'
+            ? s.v0 + (s.v1 - s.v0) * k
+            : s.v0 * Math.pow(Math.max(s.v1, EXP_FLOOR) / Math.max(s.v0, EXP_FLOOR), k);
+        }
+      }
+    }
+    return v;
+  };
+
+  /** Push a recorded segment; ramp/target segments resolve their start
+   * value eagerly so evalChain stays a single forward pass. */
+  const seg = (nodes, entry) => {
+    const chain = nodes.envSegs ?? (nodes.envSegs = []);
+    if (entry.kind !== 'jump') entry.v0 = evalChain(chain, entry.t0);
+    chain.push(entry);
+  };
+
+  /** The time the next ramp's interpolation domain starts — the previous
+   * event's own time (spec: ramps begin at the previous event's end). */
+  const lastT = (nodes) => {
+    const chain = nodes.envSegs;
+    if (!chain?.length) return -Infinity;
+    const s = chain[chain.length - 1];
+    return s.kind === 'lin' || s.kind === 'exp' ? s.t1 : s.t0;
+  };
+
+  const eSet = (nodes, v, t) => {
+    seg(nodes, { kind: 'jump', t0: t, v });
+    nodes.env.gain.setValueAtTime(v, t);
+  };
+  const eLin = (nodes, v, t) => {
+    seg(nodes, { kind: 'lin', t0: lastT(nodes), t1: t, v1: v });
+    nodes.env.gain.linearRampToValueAtTime(v, t);
+  };
+  const eExp = (nodes, v, t) => {
+    seg(nodes, { kind: 'exp', t0: lastT(nodes), t1: t, v1: v });
+    nodes.env.gain.exponentialRampToValueAtTime(v, t);
+  };
+  const eTgt = (nodes, target, t, tau) => {
+    seg(nodes, { kind: 'target', t0: t, target, tau });
+    nodes.env.gain.setTargetAtTime(target, t, tau);
+  };
+
+  /** Drop segments the cancel at `at` removes (jumps at/after `at`,
+   * ramps ending after `at`, in-flight targets) and pin `held`. */
+  const truncateChain = (nodes, at, held) => {
+    const kept = (nodes.envSegs ?? []).filter((s) =>
+      s.kind === 'jump' ? s.t0 < at : (s.kind === 'lin' || s.kind === 'exp') && s.t1 <= at);
+    kept.push({ kind: 'jump', t0: at, v: held });
+    nodes.envSegs = kept;
+  };
+
+  /**
+   * Anchor an in-flight env at `at`. `cancelScheduledValues(at)` removes a
+   * spanning ramp WHOLESALE (its pre-`at` portion reverts to the previous
+   * event — measured: pad env stuck at the pre-ramp floor, kalimba at the
+   * post-ramp peak) and `cancelAndHoldAtTime` pins a stale value on
+   * OfflineAudioContext — so neither is usable. Instead, cancel the
+   * future and post a linear ramp ENDING at `at` pinned to the analytic
+   * evalChain(at): the inserted ramp truncates the in-flight curve to the
+   * held value, keeping the pre-`at` shape identical for linear ramps and
+   * endpoint-correct for exponential ones. No step on any engine.
+   */
+  const holdEnv = (nodes, at) => {
+    const param = nodes.env.gain;
+    param.cancelScheduledValues(at);
+    const held = Math.min(1, Math.max(0, evalChain(nodes.envSegs, at)));
+    param.linearRampToValueAtTime(held, at);
+    truncateChain(nodes, at, held);
+  };
+  const holdParam = (param, at) => {
     if (typeof param.cancelAndHoldAtTime === 'function') param.cancelAndHoldAtTime(at);
     else {
       param.cancelScheduledValues(at);
@@ -178,6 +281,7 @@ export function createNativeVoices(tone, inputs, poly = {}) {
     if (wave) osc.setPeriodicWave(wave);
     else osc.type = profile.type ?? 'sine';
     osc.frequency.value = frequency;
+    nodes.freq = frequency;
     if (profile.lp) {
       const filter = raw.createBiquadFilter();
       filter.type = 'lowpass';
@@ -198,9 +302,12 @@ export function createNativeVoices(tone, inputs, poly = {}) {
       mod.connect(modGain);
       modGain.connect(osc.frequency);
       // Modulation envelope: the metallic ping lives in the first ~140 ms.
+      // Deviation peaks at ratio×index×carrier — same units as Tone's
+      // FMSynth modulationIndex (deviation = index × modulator freq), so
+      // the lite pluck matches the full rig instead of running ~8× softer.
       const mg = modGain.gain;
       mg.setValueAtTime(EXP_FLOOR, at);
-      mg.linearRampToValueAtTime(Math.max(EXP_FLOOR, frequency * profile.fm.index), at + profile.fm.attack);
+      mg.linearRampToValueAtTime(Math.max(EXP_FLOOR, frequency * profile.fm.ratio * profile.fm.index), at + profile.fm.attack);
       mg.exponentialRampToValueAtTime(EXP_FLOOR, at + profile.fm.attack + profile.fm.decay);
       mg.linearRampToValueAtTime(0, at + profile.fm.attack + profile.fm.decay + TAIL_RAMP_S);
       nodes.sources.push(mod);
@@ -221,6 +328,7 @@ export function createNativeVoices(tone, inputs, poly = {}) {
     try {
       g.cancelScheduledValues(t);
       g.setValueAtTime(0, t);
+      truncateChain(nodes, t, 0);
     } catch {
       /* envelope already settled */
     }
@@ -244,23 +352,31 @@ export function createNativeVoices(tone, inputs, poly = {}) {
    * The deterministic release tail: exponential to EXP_FLOOR, linear to 0,
    * returns the osc.stop time. `sustained` (sustain>0 or an audibly live
    * envelope) picks the full tail; an already-decayed/short release takes
-   * the 7 ms linear cut — specced click-free endings either way.
+   * the frequency-aware linear cut — specced click-free endings either
+   * way. A percussive voice may already carry its own posted osc.stop
+   * (nodes.stopAt — stops can only move earlier, never later): the tail
+   * is then clamped to reach exact 0 before that stop or the cutoff
+   * clicks mid-envelope.
    */
-  const releaseTail = (g, at, releaseS, sustained) => {
-    hold(g, at);
-    if (releaseS > 0.05 && sustained) {
-      g.exponentialRampToValueAtTime(EXP_FLOOR, at + releaseS);
-      g.linearRampToValueAtTime(0, at + releaseS + TAIL_RAMP_S);
-      return at + releaseS + STOP_GRACE_S;
+  const releaseTail = (nodes, at, releaseS, sustained) => {
+    holdEnv(nodes, at);
+    const endBy = (nodes.stopAt ?? Infinity) - at - 0.002;
+    const tail = Math.min(releaseS, endBy - TAIL_RAMP_S);
+    if (tail > 0.05 && sustained) {
+      eExp(nodes, EXP_FLOOR, at + tail);
+      eLin(nodes, 0, at + tail + TAIL_RAMP_S);
+      return Math.min(at + tail + STOP_GRACE_S, nodes.stopAt ?? Infinity);
     }
-    g.linearRampToValueAtTime(0, at + SHORT_FADE_S);
-    return at + SHORT_FADE_S + CHOKE_STOP_S;
+    const fade = Math.max(0.0015, Math.min(fadeFor(nodes.freq), endBy));
+    eLin(nodes, 0, at + fade);
+    return Math.min(at + fade + STOP_GRACE_S, nodes.stopAt ?? Infinity);
   };
 
-  const chokeEnv = (g, at) => {
-    hold(g, at);
-    g.linearRampToValueAtTime(0, at + CHOKE_S);
-    return at + CHOKE_STOP_S;
+  const chokeEnv = (nodes, at) => {
+    holdEnv(nodes, at);
+    const fade = fadeFor(nodes.freq);
+    eLin(nodes, 0, at + fade);
+    return at + fade + CHOKE_GRACE_S;
   };
 
   /**
@@ -270,18 +386,18 @@ export function createNativeVoices(tone, inputs, poly = {}) {
    * the bookkeeping slot.
    */
   const writeAttack = (profile, nodes, at, velocity) => {
-    const g = nodes.env.gain;
     const peak = Math.max(EXP_FLOOR, profile.gain * velocity);
-    g.setValueAtTime(EXP_FLOOR, at);
-    g.linearRampToValueAtTime(peak, at + profile.attack);
+    eSet(nodes, EXP_FLOOR, at);
+    eLin(nodes, peak, at + profile.attack);
     if (profile.sustain > 0) {
-      g.setTargetAtTime(Math.max(EXP_FLOOR, peak * profile.sustain), at + profile.attack, profile.decay / 3);
+      eTgt(nodes, Math.max(EXP_FLOOR, peak * profile.sustain), at + profile.attack, profile.decay / 3);
       return Infinity;
     }
     const end = at + profile.attack + profile.decay;
-    g.exponentialRampToValueAtTime(EXP_FLOOR, end);
-    g.linearRampToValueAtTime(0, end + TAIL_RAMP_S);
+    eExp(nodes, EXP_FLOOR, end);
+    eLin(nodes, 0, end + TAIL_RAMP_S);
     const stopAt = end + STOP_GRACE_S;
+    nodes.stopAt = stopAt;
     stopSources(nodes, stopAt);
     return stopAt;
   };
@@ -313,7 +429,7 @@ export function createNativeVoices(tone, inputs, poly = {}) {
       const at = releaseAt(slot, when);
       if (isPending(slot.at)) pendingCancel(slot.nodes, slot.at);
       else if (slot.nodes) {
-        const stopAt = releaseTail(slot.nodes.env.gain, at, releaseS, profile.sustain > 0 || slot.nodes.env.gain.value > 0.01);
+        const stopAt = releaseTail(slot.nodes, at, releaseS, profile.sustain > 0 || slot.nodes.env.gain.value > 0.01);
         stopSources(slot.nodes, stopAt);
       }
       slot.on = false;
@@ -326,7 +442,7 @@ export function createNativeVoices(tone, inputs, poly = {}) {
       if (!slot?.on) return;
       const at = releaseAt(slot, when);
       if (isPending(slot.at)) pendingCancel(slot.nodes, slot.at);
-      else if (slot.nodes) stopSources(slot.nodes, chokeEnv(slot.nodes.env.gain, at));
+      else if (slot.nodes) stopSources(slot.nodes, chokeEnv(slot.nodes, at));
       slot.on = false;
       slot.releasedAt = at;
       free.push(slot);
@@ -412,7 +528,10 @@ export function createNativeVoices(tone, inputs, poly = {}) {
         held.delete(id);
       },
       silence() {
-        const when = raw.currentTime;
+        // nowS()/floorT, not raw.currentTime: in offline renders the clock
+        // stays at 0 and a raw-time anchor lands before every scheduled
+        // attack — pendingCancel would kill voices mid-render.
+        const when = floorT();
         for (const slots of held.values()) {
           for (const slot of slots) chokeSlot(slot, when);
         }
@@ -480,14 +599,14 @@ export function createNativeVoices(tone, inputs, poly = {}) {
     let releaseS = profile.release;
     let disposed = false;
 
-    /** Fade the current chain out over 8 ms and stop it just after —
-     * used on re-attack-over-tail (the old osc keeps its own stop) and
-     * on silence/dispose. */
+    /** Fade the current chain out over ~1.5 cycles of its note and stop it
+     * just after — used on re-attack-over-tail (the old osc keeps its own
+     * stop) and on silence/dispose. */
     const chokeCurrent = (at) => {
       const old = current;
       current = null;
       if (!old) return;
-      stopSources(old, chokeEnv(old.env.gain, at));
+      stopSources(old, chokeEnv(old, at));
     };
 
     const fresh = (frequency, at, velocity) => {
@@ -521,13 +640,12 @@ export function createNativeVoices(tone, inputs, poly = {}) {
         if (on && !stopping && current) {
           // Legato: glide the live osc, re-open the envelope.
           const osc = current.sources[0];
-          hold(osc.frequency, at);
+          holdParam(osc.frequency, at);
           osc.frequency.setTargetAtTime(frequency, at, Math.max(0.001, profile.portamento / 3));
-          const g = current.env.gain;
-          hold(g, at);
+          holdEnv(current, at);
           const peak = Math.max(EXP_FLOOR, profile.gain * velocity);
-          g.linearRampToValueAtTime(peak, at + profile.attack);
-          g.setTargetAtTime(Math.max(EXP_FLOOR, peak * profile.sustain), at + profile.attack, profile.decay / 3);
+          eLin(current, peak, at + profile.attack);
+          eTgt(current, Math.max(EXP_FLOOR, peak * profile.sustain), at + profile.attack, profile.decay / 3);
           current.at = at;
         } else {
           // stopping (release tail) or empty: the old osc's stop is
@@ -544,7 +662,7 @@ export function createNativeVoices(tone, inputs, poly = {}) {
         if (current) {
           if (isPending(current.at)) pendingCancel(current, current.at);
           else {
-            const stopAt = releaseTail(current.env.gain, at, releaseS, true);
+            const stopAt = releaseTail(current, at, releaseS, true);
             stopSources(current, stopAt);
           }
           stopping = true;
@@ -554,7 +672,8 @@ export function createNativeVoices(tone, inputs, poly = {}) {
       },
       silence() {
         if (!on && !current) return;
-        const at = Math.max(raw.currentTime + 0.001, lastAttack + RELEASE_NUDGE_S);
+        // nowS(), not raw.currentTime — see the pool's silence().
+        const at = Math.max(nowS() + 0.001, lastAttack + RELEASE_NUDGE_S);
         if (current && isPending(current.at)) pendingCancel(current, current.at);
         else chokeCurrent(at);
         on = false;

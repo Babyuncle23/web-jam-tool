@@ -580,13 +580,13 @@ const BASS_VOICE_FULL = {
   filter: { type: 'lowpass', rolloff: -12, Q: 1.1 },
   filterEnvelope: { attack: 0.006, decay: 0.11, sustain: 0.25, release: 0.15, baseFrequency: 260, octaves: 1.8 },
   portamento: 0.028,
-  volume: -1,
+  volume: -4.5,
 };
 const BASS_VOICE_LITE = {
   oscillator: { type: 'custom', partials: BASS_PARTIALS },
   envelope: { attack: 0.014, decay: 0.22, sustain: 0.72, release: 0.18 },
   portamento: 0.028,
-  volume: -1,
+  volume: -4.5,
 };
 
 /**
@@ -993,15 +993,17 @@ export class TouchSynth {
     return this.#mode;
   }
 
-  /** X (0…1) → frequencies for the current harmony. Chord tones come from the scale. */
-  frequenciesForX(x, mode = this.#mode) {
+  /** X (0…1) → frequencies for the current harmony. Chord tones come from
+   * the scale. `instrument` resolves that instrument's register map entry
+   * exactly like #resolve does — without it the global octave applies. */
+  frequenciesForX(x, mode = this.#mode, instrument = null) {
     return resolveGesture({
       x,
       y: 0,
       mode,
       root: this.#root,
       scale: this.#scale,
-      octave: this.#octave,
+      octave: (instrument && this.#octaves[normalizeInstrument(instrument)]) ?? this.#octave,
       range: this.#range,
     }).frequencies;
   }
