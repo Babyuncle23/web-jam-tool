@@ -267,9 +267,15 @@ try {
     };
 
     for (const kit of ['kit1', 'kit2']) {
-      const t0 = performance.now();
-      const baked = kits.bakeKit(kit, SR);
-      out.bakeMs[kit] = +(performance.now() - t0).toFixed(1);
+      // Best of 3 — single runs jitter ±40 ms with scheduler/GC noise.
+      let baked;
+      let bakeMs = Infinity;
+      for (let i = 0; i < 3; i += 1) {
+        const t0 = performance.now();
+        baked = kits.bakeKit(kit, SR);
+        bakeMs = Math.min(bakeMs, performance.now() - t0);
+      }
+      out.bakeMs[kit] = +bakeMs.toFixed(1);
       const gains = kits.KIT_GAINS[kit];
       const buffers = {};
       for (const [id, v] of Object.entries(baked)) buffers[id] = Array.isArray(v) ? v.map(wrap) : wrap(v);

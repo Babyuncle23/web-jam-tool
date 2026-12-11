@@ -5,9 +5,9 @@ and `cowbell` (Ride) tracks when the room is on Kit 2.
 
 | File | Source (sgossner/VCSL, `master`) | Processing |
 |---|---|---|
-| `hat.wav` | `Idiophones/Struck Idiophones/Hi-Hat Cymbal/HiHat_Close_rr1_Mid.wav` | onset trim (−40 dB, ≤60 ms), stereo→mono, 32 kHz resample, 6-bit quantize, 10.5 kHz 4-pole LPF, VCA tail fade, −1 dBFS norm, 0.14 s |
+| `hat.wav` | `Idiophones/Struck Idiophones/Hi-Hat Cymbal/HiHat_Close_rr1_Mid.wav` | onset trim (−26 dB), mono, 300 Hz HPF, envelope leveling (floor −24 dB → peak 0.92), 32 kHz resample, 6-bit + TPDF dither, 10.5 kHz 4-pole LPF **post-quantization**, original-envelope VCA restore + tail fade, −1 dBFS norm, 0.14 s |
 | `openhat.wav` | `Idiophones/Struck Idiophones/Hi-Hat Cymbal/HiHat_HitLoose_rr1_Mid.wav` | same pipeline, 0.45 s |
-| `ride.wav` | `Idiophones/Struck Idiophones/Suspended Cymbal 1/susCymb1_hit_stick_f1.wav` | same pipeline, 0.65 s — stick hit, reads as a ride ping |
+| `ride.wav` | `Idiophones/Struck Idiophones/Suspended Cymbal 1/susCymb1_hit_bell_fff1.wav` | same pipeline but 450 Hz HPF and 8-bit + TPDF (cleaner for the tonal tail), 0.65 s — bell strike, reads as a 909-style ride ping |
 
 ## License
 
@@ -21,4 +21,5 @@ credit is kept here for provenance.
 node scripts/bake-kit2-cymbals.mjs
 ```
 
-Regenerates all three WAVs deterministically (fixed pipeline, no randomness).
+Regenerates all three WAVs (fixed pipeline; the TPDF dither is the only
+nondeterministic step — output bytes vary, metrics do not).
