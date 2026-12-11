@@ -137,21 +137,25 @@ try {
   if (kalimbaFx.fx.includes('reverse')) errors.push('lite host: kalimba still shows reverse');
 
   // The deeper cuts: own pooled context (device rate, ~14 ms output buffer)
-  // and a widened lookAhead window. The drums are the tradeoff — lite loads
-  // the full 808 kit just like the full rig.
+  // and a widened lookAhead window. The drums are the tradeoff — lite bakes
+  // the full drum kit just like the full rig.
   const liteAudio = await lite.evaluate(`({
     rate: globalThis.__jam?.audio?.engine?.sampleRate,
     lookAhead: globalThis.__jam?.audio?.engine?.tone?.getContext?.().lookAhead,
     usingSamples: globalThis.__jam?.audio?.drums?.sampleState?.usingSamples,
+    mode: globalThis.__jam?.audio?.drums?.sampleState?.mode,
+    kit: globalThis.__jam?.audio?.drums?.sampleState?.kit,
     openhat: globalThis.__jam?.audio?.drums?.sampleState?.tracks?.openhat,
     kick: globalThis.__jam?.audio?.drums?.sampleState?.tracks?.kick,
   })`);
   console.log('lite audio:', JSON.stringify(liteAudio));
   if (!(liteAudio.rate > 0)) errors.push(`lite host: sampleRate ${liteAudio.rate}, expected a live device rate`);
   if (!(liteAudio.lookAhead >= 0.055)) errors.push(`lite host: lookAhead ${liteAudio.lookAhead}, expected ~0.06`);
-  if (liteAudio.usingSamples !== true) errors.push('lite host: drum samples did not load');
-  if (liteAudio.openhat !== 'sample') errors.push('lite host: the 808 open-hat sample did not load');
-  if (liteAudio.kick !== 'sample') errors.push('lite host: kick should play the 808 sample');
+  if (liteAudio.usingSamples !== true) errors.push('lite host: drum kit buffers did not load');
+  if (liteAudio.mode !== 'kit') errors.push(`lite host: drums must run in kit mode, got ${liteAudio.mode}`);
+  if (liteAudio.kit !== 'kit1') errors.push(`lite host: default kit must be kit1, got ${liteAudio.kit}`);
+  if (liteAudio.openhat !== 'baked') errors.push('lite host: the kit-1 open-hat buffer did not bake');
+  if (liteAudio.kick !== 'baked') errors.push('lite host: kick should play the baked kit-1 buffer');
 
   // Regression (chat-8 bug #1): on the lean rig the transport UI must MOVE —
   // the strip's carrier playhead, the pad pulse and the note-roll playhead

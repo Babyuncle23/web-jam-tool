@@ -231,7 +231,7 @@ try {
           for (const step of steps) drums.setStep(track, step, true);
         }
         drums.setLength(16);
-        await drums.loadSamples().catch(() => null);
+        await drums.loadKit('kit1').catch(() => null);
         Tone.getTransport().bpm.value = 96;
         drums.start();
         Tone.getTransport().start(0);

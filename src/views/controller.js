@@ -10,7 +10,7 @@ import { SAMPLE_BANK, clampSampleVolume, defaultSampleParams, sampleMode } from 
 import { createCueSynth } from '../audio/cue-synth.js';
 import { FX_COLORS, FX_FULL_LABELS, FX_PAD_DIVISIONS, FX_DUB_DIVISIONS, FX_MODES, clampFx, defaultFxState, defaultLevels, instrumentFxSpecs, masterCutoffHz, masterHipassHz, REPEAT_ORDER } from '../audio/effects.js';
 import { DEFAULT_MASTER_GAIN } from '../audio/engine.js';
-import { TRACKS, DRUM_PRESETS, STEPS as DRUM_STEPS, tileCells, repeatTargets, repeatSpanSteps } from '../audio/drums.js';
+import { TRACKS, DRUM_PRESETS, STEPS as DRUM_STEPS, tileCells, repeatTargets, repeatSpanSteps, drumTrackLabel } from '../audio/drums.js';
 import { JamSocket, EVENTS } from '../network/socket.js';
 import { chipIcon, paintIconButton, setIconLabel } from '../ui/icons.js';
 import { createDrumGrid } from '../ui/drum-grid.js';
@@ -86,6 +86,8 @@ export async function createControllerView({ code, name } = {}) {
     drumLengthRow: document.getElementById('controller-drum-length'),
     drumPitch: document.getElementById('controller-drum-pitch'),
     drumPitchLabel: document.getElementById('controller-drum-pitch-label'),
+    drumKitRow: document.getElementById('controller-drum-kit'),
+    drumKitSecRow: document.getElementById('controller-drum-kit-sec'),
     padMode: document.getElementById('controller-pad-mode'),
     playBar: document.getElementById('controller-play-bar'),
     sampler: document.getElementById('controller-sampler'),
@@ -145,7 +147,7 @@ export async function createControllerView({ code, name } = {}) {
     snapSteps: 1,
     peerId: null,
     drumWrite: 'single',
-    drums: { steps: DRUM_STEPS, preset: 'break', repeat: 1, grid: null, pitch: 0 },
+    drums: { steps: DRUM_STEPS, preset: 'break', repeat: 1, grid: null, pitch: 0, kit: 'kit1' },
     /** True while the host runs the Lite rig — its FX chips are the trimmed set. */
     lite: false,
     /** Private practice: pad + loop voice locally, nothing loud on the wire. */
@@ -575,7 +577,7 @@ export async function createControllerView({ code, name } = {}) {
     const fit = Math.max(8, (width - 128 - 3 * Math.max(0, steps - 1) - 8) / steps);
     const span = Math.max(fit, 46) - fit;
     drumZoom = span > 0 ? Math.max(0, Math.min(1, (px - fit) / span)) : 0;
-    drumGrid.render();
+    renderGuestDrumGrid();
     return guestDrumCellPx();
   }
 
@@ -638,6 +640,49 @@ export async function createControllerView({ code, name } = {}) {
     onZoom: applyGuestDrumCellPx,
   });
 
+  /** The cowbell row reads 'Ride' on kit2 — a render rebuilds the labels. */
+  function applyGuestKitLabels() {
+    for (const track of TRACKS) {
+      drumGrid.setTrackLabel(track.id, drumTrackLabel(state.drums.kit, track));
+    }
+  }
+
+  function renderGuestDrumGrid() {
+    drumGrid.render();
+    applyGuestKitLabels();
+  }
+
+  function paintGuestDrumKit() {
+    for (const row of [el.drumKitRow, el.drumKitSecRow]) {
+      row?.querySelectorAll('[data-kit]').forEach((chip) => {
+        const picked = chip.dataset.kit === state.drums.kit;
+        chip.classList.toggle('is-picked', picked);
+        chip.setAttribute('aria-pressed', picked ? 'true' : 'false');
+      });
+    }
+    applyGuestKitLabels();
+  }
+
+  /** The kit is a shared room setting — a tap sends it, Cue refuses. */
+  function pickGuestDrumKit(kit) {
+    if (state.cue.on) {
+      cueToast('The drum kit stays in Live');
+      return;
+    }
+    const next = kit === 'kit2' ? 'kit2' : 'kit1';
+    if (next === state.drums.kit) return;
+    state.drums.kit = next;
+    paintGuestDrumKit();
+    socket.sendControl({ drumKit: next });
+  }
+
+  for (const row of [el.drumKitRow, el.drumKitSecRow]) {
+    row?.addEventListener('click', (event) => {
+      const chip = event.target.closest('[data-kit]');
+      if (chip) pickGuestDrumKit(chip.dataset.kit);
+    });
+  }
+
   function paintGuestDrumPreset() {
     for (const row of [el.drumPresets, el.drumPresetsMain]) {
       row?.querySelectorAll('.chip').forEach((chip) => {
@@ -683,7 +728,7 @@ export async function createControllerView({ code, name } = {}) {
     applyGuestPattern(preset.pattern, preset.span);
     paintGuestDrumPreset();
     paintGuestDrumEditRows();
-    drumGrid.render();
+    renderGuestDrumGrid();
     socket.sendControl({ drumPreset: id });
   }
 
@@ -718,7 +763,7 @@ export async function createControllerView({ code, name } = {}) {
     state.drums.repeat = next;
     paintGuestDrumEditRows();
     if (next !== 'off') tileGuestDrumRepeat();
-    drumGrid.render();
+    renderGuestDrumGrid();
     socket.sendControl({ drumRepeat: next });
   }
 
@@ -825,6 +870,11 @@ export async function createControllerView({ code, name } = {}) {
         syncGuestDrumPitch();
       }
     }
+    // Kit swaps paint their own chrome — no grid repaint needed for the change.
+    if ((d.kit === 'kit1' || d.kit === 'kit2') && d.kit !== state.drums.kit) {
+      state.drums.kit = d.kit;
+      paintGuestDrumKit();
+    }
     if (d.grid && typeof d.grid === 'object') {
       for (const { id } of TRACKS) {
         const raw = d.grid[id];
@@ -856,13 +906,13 @@ export async function createControllerView({ code, name } = {}) {
     paintGuestDrumEditRows();
     paintGuestDrumLength();
     if (el.drumsSheet.hidden) return;
-    if (state.drums.steps !== prevSteps || state.drums.repeat !== prevRepeat) drumGrid.render();
+    if (state.drums.steps !== prevSteps || state.drums.repeat !== prevRepeat) renderGuestDrumGrid();
     else drumGrid.paintAll();
   }
 
   el.drumsOpen?.addEventListener('click', () => {
     el.drumsSheet.hidden = false;
-    drumGrid.render();
+    renderGuestDrumGrid();
     syncPadPaused();
   });
   el.drumsClose?.addEventListener('click', () => {
@@ -2941,6 +2991,7 @@ export async function createControllerView({ code, name } = {}) {
   paintGuestBars();
   renderGuestDrumPresets();
   paintGuestDrumEditRows();
+  paintGuestDrumKit();
   paintGuestBpm();
   markScrollEdges(document.querySelector('.controller-foot'), 'y');
   markPageEdges();

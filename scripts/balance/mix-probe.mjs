@@ -72,12 +72,12 @@ try {
     const engine = { tone: Tone };
 
     for (const track of TRACKS) {
-      for (const kind of ['synth', 'sample']) {
+      for (const kind of ['kit1', 'kit2']) {
         const buf = await Tone.Offline(async () => {
           const dest = new Tone.Gain(1).toDestination();
           const drums = new DrumMachine(engine, { pattern: {} });
           drums.output.connect(dest);
-          if (kind === 'sample') await drums.loadSamples();
+          await drums.loadKit(kind);
           drums.setStep(track.id, 0, true);
           drums.start();
           Tone.getTransport().start(0);
@@ -125,7 +125,7 @@ try {
       const drums = new DrumMachine(engine);
       drums.output.connect(drumsFx.input);
       drumsFx.output.connect(master);
-      await drums.loadSamples();
+      await drums.loadKit('kit1');
       for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth']) bus.setLevel(instrument, 0.8);
       const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major' });
       const transport = Tone.getTransport();

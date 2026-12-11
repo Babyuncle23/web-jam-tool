@@ -50,7 +50,7 @@ try {
       drumsFx.output.connect(dest);
       const drums = new DrumMachine(engine, { pattern: {} });
       drums.output.connect(drumsFx.input);
-      await drums.loadSamples();
+      await drums.loadKit('kit1');
       drums.setStep('kick', 0, true);
       drums.start();
       Tone.getTransport().start(0);

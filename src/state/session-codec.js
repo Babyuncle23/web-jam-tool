@@ -287,6 +287,7 @@ export function sanitizeSnapshot(input) {
     drumPreset: DRUM_PRESETS[input.drumPreset] ? input.drumPreset : '',
     drumRepeat: repeat === 'off' ? 'off' : clampInt(repeat, 1, 2, 1),
     drumPitch: clampInt(input.drumPitch, -12, 12),
+    drumKit: input.drumKit === 'kit2' ? 'kit2' : 'kit1',
     octaves: sanitizeMapTable(input.octaves, INSTRUMENT_IDS, (v) => clampInt(v, 1, 6, 3), defaultOctaves()),
     levels: sanitizeMapTable(input.levels, INSTRUMENT_IDS, clampFx, defaultLevels()),
     effects: sanitizeEffects(input.effects),
@@ -378,6 +379,7 @@ export function encodeSession(input) {
     drumPreset: clean.drumPreset,
     drumRepeat: clean.drumRepeat,
     drumPitch: clean.drumPitch,
+    drumKit: clean.drumKit,
   };
   if (!sameJson(clean.octaves, defaultOctaves())) doc.octaves = clean.octaves;
   if (!sameJson(clean.levels, defaultLevels())) doc.levels = clean.levels;
@@ -491,6 +493,7 @@ export function decodeSession(input) {
     drumPreset: doc.drumPreset,
     drumRepeat: doc.drumRepeat,
     drumPitch: doc.drumPitch,
+    drumKit: doc.drumKit,
     octaves: doc.octaves,
     levels: doc.levels,
     effects: doc.effects,

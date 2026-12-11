@@ -272,6 +272,11 @@
             </div>
             <div class="tool-sec__body">
               <div class="tool-row drum-presets" id="host-drum-presets" role="group" aria-label="Drum patterns"></div>
+              <div class="tool-row drum-kit" id="host-drum-kit-sec" role="group" aria-label="Drum kit">
+                <span class="tool-row__label">Kit</span>
+                <button class="chip is-picked" type="button" data-kit="kit1">Kit 1</button>
+                <button class="chip" type="button" data-kit="kit2">Kit 2</button>
+              </div>
               <div class="drum-sec__row">
                 <div class="mix-flags drum-sec__mix">
                   <button class="mix-flag" type="button" data-mix="solo" data-voice="drums" aria-pressed="false">S</button>
@@ -301,6 +306,11 @@
             <button id="host-drums-close" class="btn btn--primary" type="button">Done</button>
           </div>
           <div class="tool-row" id="drum-presets"></div>
+          <div class="tool-row drum-kit" id="host-drum-kit" role="group" aria-label="Drum kit">
+            <span class="tool-row__label">Kit</span>
+            <button class="chip is-picked" type="button" data-kit="kit1">Kit 1</button>
+            <button class="chip" type="button" data-kit="kit2">Kit 2</button>
+          </div>
           <div class="tool-row tempo-pill" data-group="bpm">
             <button class="tempo-pill__step" type="button" data-bpm-step="-1" aria-label="Slower: tap for −1 BPM, hold to scroll">−</button>
             <button class="tempo-pill__value" type="button" data-tempo-open aria-live="polite">120 BPM</button>
@@ -655,6 +665,11 @@
           </div>
           <div class="tool-sec__body">
             <div class="tool-row drum-presets" id="controller-drum-presets-main" role="group" aria-label="Drum patterns"></div>
+            <div class="tool-row drum-kit" id="controller-drum-kit-sec" role="group" aria-label="Drum kit">
+              <span class="tool-row__label">Kit</span>
+              <button class="chip is-picked" type="button" data-kit="kit1">Kit 1</button>
+              <button class="chip" type="button" data-kit="kit2">Kit 2</button>
+            </div>
             <button id="controller-drums" class="btn btn--ghost btn--xl" type="button">Edit drums</button>
           </div>
         </section>
@@ -710,6 +725,11 @@
             <button id="controller-drums-close" class="btn btn--primary" type="button">Done</button>
           </div>
           <div class="tool-row" id="controller-drum-presets"></div>
+          <div class="tool-row drum-kit" id="controller-drum-kit" role="group" aria-label="Drum kit">
+            <span class="tool-row__label">Kit</span>
+            <button class="chip is-picked" type="button" data-kit="kit1">Kit 1</button>
+            <button class="chip" type="button" data-kit="kit2">Kit 2</button>
+          </div>
           <div class="tool-row tempo-pill" data-group="bpm">
             <button class="tempo-pill__step" type="button" data-bpm-step="-1" aria-label="Slower: tap for −1 BPM, hold to scroll">−</button>
             <button class="tempo-pill__value" type="button" data-tempo-open aria-live="polite">96 BPM</button>

@@ -56,7 +56,7 @@ try {
       const drums = new DrumMachine(engine);
       drums.output.connect(drumsFx.input);
       drumsFx.output.connect(master);
-      await drums.loadSamples();
+      await drums.loadKit('kit1');
       for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth']) bus.setLevel(instrument, 0.88);
       const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major', lite: LITE });
       const transport = Tone.getTransport();

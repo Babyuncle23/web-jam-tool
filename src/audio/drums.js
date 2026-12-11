@@ -1,10 +1,11 @@
 import { normalizeLoopSteps } from './synth.js';
+import { bakeKitBuffers, decodeCymbalBuffers, KIT_GAINS, KIT2_CYMBAL_WAVS, normalizeKit, trackLabel } from './drum-kits.js';
 
 /**
  * Drum machine — HOST only.
- * 32-step editable grid. Kick, snare, hi-hat and clap load the Michael Fischer
- * TR-808 set from the public jsDelivr CDN. If a file cannot be fetched, that
- * voice stays on the synthesised fallback built below.
+ * 32-step editable grid. Every voice plays a baked AudioBuffer — Kit 1 is a
+ * deterministic procedural kit, Kit 2 adds three local cymbal WAVs (with
+ * procedural fallbacks if a fetch fails). See audio/drum-kits.js.
  */
 
 export const STEPS = 32;
@@ -41,114 +42,21 @@ export const TRACKS = [
   { id: 'rimshot', label: 'Rimshot', shortLabel: 'rs', bank: 'extra' },
 ];
 
-/**
- * Fischer TR-808 via the jsDelivr GitHub CDN.
- * The scoped npm URL (`npm/@fluid-music/...`) comes back as HTTP 400: browsers
- * percent-encode `@`, and jsDelivr rejects that. The same files are served from
- * the open-drums repo path, which has no `@` in it.
- */
-export const SAMPLE_LIBRARY = {
-  name: 'Roland TR-808 sample set 1.0.0 — Michael Fischer / Technopolis, 1994',
-  cdn: 'https://cdn.jsdelivr.net/gh/fluid-music/open-drums/tr-808/TR808WAV',
-  package: 'https://cdn.jsdelivr.net/npm/@fluid-music/tr-808@0.0.2/README.md',
-  notes: 'https://cdn.jsdelivr.net/gh/fluid-music/open-drums/tr-808/TR808WAV/TR808.TXT',
-  license:
-    'Бесплатный набор без ограничений на использование: Fischer описал его как ABSOLUTELY FREE, пакет @fluid-music/tr-808 фиксирует «no licensing restrictions». Это не лицензия MIT — MIT относится только к коду инструмента.',
-};
-
-const SAMPLE_CDN = SAMPLE_LIBRARY.cdn;
-
-export const SAMPLE_URLS = {
-  kick: `${SAMPLE_CDN}/BD/BD0025.WAV`,
-  snare: `${SAMPLE_CDN}/SD/SD2575.WAV`,
-  hat: `${SAMPLE_CDN}/CH/CH.WAV`,
-  openhat: `${SAMPLE_CDN}/OH/OH75.WAV`,
-  tom: `${SAMPLE_CDN}/MT/MT25.WAV`,
-  cowbell: `${SAMPLE_CDN}/CB/CB.WAV`,
-  clap: `${SAMPLE_CDN}/CP/CP.WAV`,
-  rimshot: `${SAMPLE_CDN}/RS/RS.WAV`,
-};
-
-/**
- * Per-voice gain so the normalised 808 hits sit with the synth, under the
- * limiter. Balanced against the rendered peak/RMS of each WAV (see
- * scripts/balance): kick is the anchor, snare/clap/tom sit just under it,
- * hats and cowbell a step lower.
- */
-const SAMPLE_GAIN = {
-  kick: 0.84,
-  snare: 0.78,
-  hat: 0.68,
-  openhat: 0.3,
-  tom: 0.78,
-  cowbell: 0.62,
-  clap: 0.45,
-  rimshot: 0.45,
-};
-
-/**
- * Playback rate per sample voice. The SD2575 snare sits above the old snare
- * pitch; 0.87 brings it into register and softens the snap. The clap speeds
- * up slightly: tighter tail and a bit more brightness.
- */
-const SAMPLE_RATE = { snare: 0.87, clap: 1.15 };
-
-/**
- * The 808 clap sample carries a long reverb tail; cap playback so the hit
- * reads tight. Other voices ring out naturally.
- */
-const SAMPLE_DURATION = { clap: 0.24 };
-
-/**
- * The 808 clap starts with a quiet flam and the loud burst arrives later.
- * Start playback 3 ms before that burst so the hit sits on the grid.
- * A file whose peak is already at the start is left alone.
- */
-export function clapTrimStart(channel, sampleRate) {
-  const window = Math.min(channel.length, Math.floor(sampleRate * 0.08));
-  if (window < 32) return 0;
-  let peakAt = 0;
-  let peak = 0;
-  for (let i = 0; i < window; i += 1) {
-    const value = Math.abs(channel[i]);
-    if (value > peak) {
-      peak = value;
-      peakAt = i;
-    }
-  }
-  if (peak < 0.08) return 0;
-  const lead = Math.floor(sampleRate * 0.003);
-  const start = peakAt - lead;
-  if (start < 16) return 0;
-  return start;
-}
-
-function trimClap(tone, toneBuffer) {
-  const audio = toneBuffer.get?.();
-  if (!audio) return { buffer: toneBuffer, skipped: 0 };
-  const skipped = clapTrimStart(audio.getChannelData(0), audio.sampleRate);
-  if (skipped < 16) return { buffer: toneBuffer, skipped: 0 };
-  const length = audio.length - skipped;
-  const trimmed = new AudioBuffer({
-    length,
-    numberOfChannels: audio.numberOfChannels,
-    sampleRate: audio.sampleRate,
-  });
-  const fade = Math.min(Math.floor(audio.sampleRate * 0.002), length);
-  for (let channel = 0; channel < audio.numberOfChannels; channel += 1) {
-    trimmed.copyToChannel(audio.getChannelData(channel).subarray(skipped), channel);
-    // The cut lands just before the peak — a 2ms fade-in removes the step.
-    const data = trimmed.getChannelData(channel);
-    for (let i = 0; i < fade; i += 1) data[i] *= i / fade;
-  }
-  const wrapped = new tone.ToneAudioBuffer();
-  wrapped.set(trimmed);
-  return { buffer: wrapped, skipped };
-}
-
 const SLOTS_PER_TRACK = 3;
 const CHOKE_SECONDS = 0.008;
 const LOAD_TIMEOUT_MS = 4000;
+
+/**
+ * Closed and open hat are one instrument: a hit on either fades out whatever
+ * is ringing in the other (classic choke group). Slots are shared, so a peer
+ * choke only touches slots whose source is still sounding.
+ */
+const CHOKE_GROUPS = { hat: ['openhat'], openhat: ['hat'] };
+
+/** Row label/short label for a track under a kit — cowbell reads as Ride on kit2. */
+export function drumTrackLabel(kitId, track) {
+  return trackLabel(kitId, track.id) ?? { label: track.label, shortLabel: track.shortLabel };
+}
 
 export const DRUM_PRESETS = {
   four: {
@@ -273,36 +181,19 @@ function emptyGrid() {
   return Object.fromEntries(TRACKS.map(({ id }) => [id, Array.from({ length: STEPS }, () => cell())]));
 }
 
-function withTimeout(promise, ms) {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('timeout')), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error) => {
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
-}
 
 export class DrumMachine {
   #tone;
-  #voices = {};
   #slots = {};
   #buffers = {};
   #cursors = {};
   #sampleGains = {};
-  #snareShape;
-  #snareAir;
-  #clapShape;
-  #clapLead = 0;
+  /** `${kitId}@${sampleRate}` → { buffers, cymbalsLoaded } — a baked buffer is bound to its rate. */
+  #kitCache = new Map();
+  #kit = 'kit1';
   #sequence = null;
   #output;
-  /** Semitone offset shared by every voice, −12…+12. Sampled voices get it through playbackRate. */
+  /** Semitone offset shared by every voice, −12…+12, applied as playbackRate. */
   #pitch = 0;
   #grid = emptyGrid();
   #length = STEPS;
@@ -310,103 +201,16 @@ export class DrumMachine {
   #onStep = null;
   #currentStep = -1;
   #sampleState = {
-    mode: 'synth',
+    mode: 'kit',
+    kit: 'kit1',
     usingSamples: false,
-    fallback: true,
-    tracks: Object.fromEntries(TRACKS.map(({ id }) => [id, 'synth'])),
-    source: SAMPLE_LIBRARY.cdn,
-    license: SAMPLE_LIBRARY.license,
+    fallback: false,
+    tracks: Object.fromEntries(TRACKS.map(({ id }) => [id, 'pending'])),
   };
 
   constructor(engine, { pattern = DEFAULT_PATTERN } = {}) {
     this.#tone = engine.tone;
     this.#output = new this.#tone.Gain(0.85);
-
-    this.#voices.kick = new this.#tone.MembraneSynth({
-      pitchDecay: 0.03,
-      octaves: 6,
-      envelope: { attack: 0.001, decay: 0.34, sustain: 0 },
-      volume: -4,
-    }).connect(this.#output);
-
-    // One shaper chain for both snare paths (sample pool and synth
-    // fallback): pull down the low/mid body a touch so it stops pressing on
-    // the ears, keep the snap's top smooth.
-    this.#snareShape = new this.#tone.Filter({ type: 'lowshelf', frequency: 550, gain: -3, Q: 0.7 });
-    this.#snareAir = new this.#tone.Filter({ type: 'highshelf', frequency: 3000, gain: -3, Q: 0.7 }).connect(this.#output);
-    this.#snareShape.connect(this.#snareAir);
-
-    this.#voices.snare = new this.#tone.NoiseSynth({
-      noise: { type: 'white' },
-      envelope: { attack: 0.001, decay: 0.16, sustain: 0 },
-      volume: -5,
-    }).connect(this.#snareShape);
-
-    this.#voices.hat = new this.#tone.MetalSynth({
-      envelope: { attack: 0.001, decay: 0.06, release: 0.01 },
-      harmonicity: 5.1,
-      resonance: 4000,
-      octaves: 1.2,
-      volume: -17,
-    }).connect(this.#output);
-
-    // Clap gets its own air shelf on both paths so the hit reads brighter
-    // without raising the low body.
-    this.#clapShape = new this.#tone.Filter({ type: 'highshelf', frequency: 2200, gain: 3.5, Q: 0.7 }).connect(this.#output);
-
-    this.#voices.clap = new this.#tone.NoiseSynth({
-      noise: { type: 'pink' },
-      envelope: { attack: 0.002, decay: 0.16, sustain: 0 },
-      volume: -3,
-    }).connect(this.#clapShape);
-
-    /**
-     * The 808 open hat is the same metallic ping as the closed one with the
-     * decay opened up — ~0.35 s of ring instead of a 60 ms tick. The pitch
-     * drop is shallower so the hit reads 'held open'; modulationIndex is
-     * pulled down because a long sustain turns the full FM clang harsh.
-     */
-    this.#voices.openhat = new this.#tone.MetalSynth({
-      envelope: { attack: 0.001, decay: 0.35, release: 0.1 },
-      harmonicity: 5.1,
-      modulationIndex: 20,
-      resonance: 3000,
-      octaves: 0.6,
-      volume: -18,
-    }).connect(this.#output);
-
-    /**
-     * Mid-tom, not a floor sub: triggered around B2 (~124 Hz) with a two-
-     * octave drop over 45 ms — the classic 808 'doom' — and a short body.
-     */
-    this.#voices.tom = new this.#tone.MembraneSynth({
-      pitchDecay: 0.045,
-      octaves: 2,
-      envelope: { attack: 0.001, decay: 0.32, sustain: 0 },
-      volume: -6,
-    }).connect(this.#output);
-
-    this.#voices.cowbell = new this.#tone.MetalSynth({
-      envelope: { attack: 0.001, decay: 0.12, release: 0.02 },
-      harmonicity: 12,
-      resonance: 800,
-      octaves: 0.4,
-      volume: -20,
-    }).connect(this.#output);
-
-    /**
-     * Rimshot: a hard woody tick, not a ring — the shortest MetalSynth
-     * decay in the kit, tuned high with a small octave drop so it reads
-     * as a stick on the rim instead of a bell.
-     */
-    this.#voices.rimshot = new this.#tone.MetalSynth({
-      envelope: { attack: 0.001, decay: 0.035, release: 0.005 },
-      harmonicity: 6.4,
-      modulationIndex: 28,
-      resonance: 1800,
-      octaves: 0.5,
-      volume: -16,
-    }).connect(this.#output);
 
     for (const [track, steps] of Object.entries(pattern)) {
       for (const step of steps) this.setStep(track, step, true);
@@ -464,10 +268,13 @@ export class DrumMachine {
     return this.#currentStep;
   }
 
-  /** Which voices are samples and which fell back to synthesis. */
-  /** How many leading samples were cut from the clap so the hit is not late. */
-  get clapLead() {
-    return this.#clapLead;
+  get kit() {
+    return this.#kit;
+  }
+
+  /** Row labels under the active kit — the 7th row reads 'Ride' on kit2. */
+  get trackLabels() {
+    return Object.fromEntries(TRACKS.map((t) => [t.id, drumTrackLabel(this.#kit, t)]));
   }
 
   get sampleState() {
@@ -517,30 +324,18 @@ export class DrumMachine {
     return this.#pitch;
   }
 
-  /**
-   * Retune every drum voice by semitones. Sample pools take it as a
-   * playbackRate multiplier; the pitched synth voices transpose their trigger
-   * note. The noise voices (snare, clap) have no pitch to move on the synth
-   * path — their samples still shift when loaded.
-   */
+  /** Retune every drum voice by semitones — a playbackRate on live sources. */
   setPitch(semitones) {
     const next = Math.min(12, Math.max(-12, Math.round(Number(semitones) || 0)));
     if (next === this.#pitch) return this.#pitch;
     this.#pitch = next;
     const rate = Math.pow(2, next / 12);
-    for (const [track, slots] of Object.entries(this.#slots)) {
+    for (const slots of Object.values(this.#slots)) {
       for (const slot of slots) {
-        if (slot.source) {
-          slot.source.playbackRate.setValueAtTime((SAMPLE_RATE[track] ?? 1) * rate, this.#tone.now());
-        }
+        if (slot.source) slot.source.playbackRate.setValueAtTime(rate, this.#tone.now());
       }
     }
     return this.#pitch;
-  }
-
-  #pitched(note) {
-    if (!this.#pitch) return note;
-    return this.#tone.Frequency(note).transpose(this.#pitch).toNote();
   }
 
   start() {
@@ -553,18 +348,11 @@ export class DrumMachine {
     this.#sequence.start(0);
   }
 
-  /** Stop ringing samples and synth drums without touching the pattern. */
+  /** Stop ringing samples without touching the pattern. */
   silence() {
     const when = Math.max(0, this.#tone.now());
     for (const slots of Object.values(this.#slots)) {
       for (const slot of slots) this.#chokeSlot(slot, when);
-    }
-    for (const voice of Object.values(this.#voices)) {
-      try {
-        voice.triggerRelease(when);
-      } catch {
-        // The fallback voice was already quiet.
-      }
     }
   }
 
@@ -605,62 +393,71 @@ export class DrumMachine {
   }
 
   /**
-   * Replace synthesised voices with a small pool of Players sharing one buffer.
-   * The pool is allocated once; each hit only calls `start` on the next player.
-   * A track that fails to load keeps its synthesised voice.
+   * A track's slot pool: one per-track gain (the kit's musical balance) and
+   * SLOTS_PER_TRACK choke slots feeding it. Allocated lazily so a machine
+   * that never loads a kit stays node-free.
    */
-  async loadSamples(urlsByTrack = SAMPLE_URLS) {
-    const tracks = { ...this.#sampleState.tracks };
-    await Promise.all(
-      TRACKS.map(async ({ id }) => {
-        const url = urlsByTrack[id];
-        if (!url) {
-          tracks[id] = 'synth';
-          return;
-        }
-        try {
-          const buffer = new this.#tone.ToneAudioBuffer();
-          await withTimeout(buffer.load(url), LOAD_TIMEOUT_MS);
-          if (!buffer.loaded || !(buffer.duration > 0)) throw new Error('empty buffer');
-          let playBuffer = buffer;
-          if (id === 'clap') {
-            const trimmed = trimClap(this.#tone, buffer);
-            playBuffer = trimmed.buffer;
-            this.#clapLead = trimmed.skipped;
-          }
-          const gain = new this.#tone.Gain(SAMPLE_GAIN[id] ?? 0.7).connect(
-            id === 'snare' ? this.#snareShape : id === 'clap' ? this.#clapShape : this.#output,
-          );
-          const rawCtx = this.#output.context.rawContext;
-          const slots = Array.from({ length: SLOTS_PER_TRACK }, () => {
-            const slotGain = rawCtx.createGain();
-            slotGain.connect(gain.input ?? gain);
-            return { gain: slotGain, source: null };
-          });
-          this.#buffers[id] = playBuffer.get();
-          this.#slots[id] = slots;
-          this.#cursors[id] = 0;
-          this.#sampleGains[id] = gain;
-          this.#voices[id]?.disconnect();
-          this.#voices[id]?.dispose();
-          delete this.#voices[id];
-          tracks[id] = 'sample';
-        } catch {
-          tracks[id] = 'synth';
-        }
-      }),
-    );
+  #ensureSlots(track) {
+    if (this.#slots[track]) return;
+    const gain = new this.#tone.Gain(0.7).connect(this.#output);
+    this.#sampleGains[track] = gain;
+    const rawCtx = this.#output.context.rawContext;
+    this.#slots[track] = Array.from({ length: SLOTS_PER_TRACK }, () => {
+      const slotGain = rawCtx.createGain();
+      slotGain.connect(gain.input ?? gain);
+      return { gain: slotGain, source: null };
+    });
+    this.#cursors[track] = 0;
+  }
 
-    const usingSamples = TRACKS.every(({ id }) => tracks[id] === 'sample');
-    const anySample = TRACKS.some(({ id }) => tracks[id] === 'sample');
-    this.#sampleState = {
-      mode: usingSamples ? 'samples' : anySample ? 'mixed' : 'synth',
-      usingSamples,
-      fallback: !usingSamples,
-      tracks,
-      source: SAMPLE_LIBRARY.cdn,
-      license: SAMPLE_LIBRARY.license,
-    };
+  #applyKitGains(kit) {
+    const gains = KIT_GAINS[kit] ?? {};
+    for (const { id } of TRACKS) this.#sampleGains[id].gain.value = gains[id] ?? 0.4;
+  }
+
+  /**
+   * Bake (or restore from cache) every voice of `kitId` and swap the buffers
+   * the slots play. Kit 2 then fetches its three cymbal WAVs; while they are
+   * in flight — or forever, if the fetch fails — those tracks keep the
+   * procedural cymbal bakes, so no voice is ever silent. Buffers and decoded
+   * WAVs cache per `${kitId}@${sampleRate}`: a rebuilt view on a differently
+   * rated context re-bakes instead of playing a buffer at the wrong pitch.
+   */
+  async loadKit(kitId = this.#kit) {
+    const kit = normalizeKit(kitId);
+    const ctx = this.#output.context;
+    const key = `${kit}@${ctx.rawContext.sampleRate}`;
+    let entry = this.#kitCache.get(key);
+    if (!entry) {
+      entry = { buffers: bakeKitBuffers(kit, ctx), cymbalsLoaded: false };
+      this.#kitCache.set(key, entry);
+    }
+    const tracks = {};
+    for (const { id } of TRACKS) {
+      this.#buffers[id] = entry.buffers[id];
+      this.#ensureSlots(id);
+      tracks[id] = kit === 'kit2' && KIT2_CYMBAL_WAVS[id] && entry.cymbalsLoaded ? 'wav' : 'baked';
+    }
+    this.#kit = kit;
+    this.#applyKitGains(kit);
+    let fallback = false;
+
+    if (kit === 'kit2' && !entry.cymbalsLoaded) {
+      try {
+        const decoded = await decodeCymbalBuffers(ctx, { timeoutMs: LOAD_TIMEOUT_MS });
+        for (const [track, buffer] of Object.entries(decoded)) {
+          entry.buffers[track] = buffer;
+          this.#buffers[track] = buffer;
+          tracks[track] = 'wav';
+        }
+        entry.cymbalsLoaded = true;
+      } catch {
+        fallback = true;
+      }
+    }
+    if (kit === 'kit2' && !entry.cymbalsLoaded) fallback = true;
+
+    this.#sampleState = { mode: 'kit', kit, usingSamples: true, fallback, tracks };
     return this.sampleState;
   }
 
@@ -689,18 +486,25 @@ export class DrumMachine {
   }
 
   /**
-   * One voice, one sound: choke the track's sounding slots, then start a
-   * fresh AudioBufferSourceNode on the next gain slot. No Tone.Player —
-   * the slot is just a GainNode and the buffer is shared.
+   * One voice, one sound: choke the track's sounding slots (and its choke
+   * group's), then start a fresh AudioBufferSourceNode on the next gain
+   * slot. No Tone.Player — the slot is just a GainNode and the buffer is
+   * shared. A track may hold a round-robin array of buffers (kit2 clap);
+   * with SLOTS_PER_TRACK === variations each variation owns a slot.
    */
   #triggerSample(track, time) {
     const slots = this.#slots[track];
-    const buffer = this.#buffers[track];
-    if (!slots?.length || !buffer) return false;
+    const stored = this.#buffers[track];
+    if (!slots?.length || !stored) return false;
     const when = Math.max(0, Number.isFinite(time) ? time : this.#tone.now());
     for (const slot of slots) this.#chokeSlot(slot, when);
-    const slot = slots[this.#cursors[track] % slots.length];
+    for (const peer of CHOKE_GROUPS[track] ?? []) {
+      for (const slot of this.#slots[peer] ?? []) this.#chokeSlot(slot, when);
+    }
+    const index = this.#cursors[track];
     this.#cursors[track] += 1;
+    const slot = slots[index % slots.length];
+    const buffer = Array.isArray(stored) ? stored[index % stored.length] : stored;
     const param = slot.gain.gain;
     if (typeof param.cancelAndHoldAtTime === 'function') param.cancelAndHoldAtTime(when);
     else {
@@ -710,40 +514,19 @@ export class DrumMachine {
     param.setValueAtTime(1, when);
     const source = this.#output.context.rawContext.createBufferSource();
     source.buffer = buffer;
-    source.playbackRate.value = (SAMPLE_RATE[track] ?? 1) * Math.pow(2, this.#pitch / 12);
+    source.playbackRate.value = Math.pow(2, this.#pitch / 12);
     source.connect(slot.gain);
     source.onended = () => {
       if (slot.source === source) slot.source = null;
       source.disconnect();
     };
     slot.source = source;
-    source.start(when, 0, SAMPLE_DURATION[track]);
+    source.start(when);
     return true;
   }
 
-  /** Cut the synth fallback of this drum, then attack again on the same node. */
-  #retriggerSynth(voice, time, attack) {
-    if (!voice) return;
-    const when = Math.max(0, Number.isFinite(time) ? time : 0);
-    try {
-      voice.triggerRelease(when);
-    } catch {
-      // The voice was silent. The attack below is the first hit.
-    }
-    attack();
-  }
-
   #hit(track, time) {
-    if (this.#triggerSample(track, time)) return;
-    const voice = this.#voices[track];
-    if (track === 'kick') this.#retriggerSynth(voice, time, () => voice.triggerAttack(this.#pitched('C1'), time));
-    else if (track === 'snare') this.#retriggerSynth(voice, time, () => voice.triggerAttack(time));
-    else if (track === 'hat') this.#retriggerSynth(voice, time, () => voice.triggerAttack(this.#pitched('G5'), time));
-    else if (track === 'openhat') this.#retriggerSynth(voice, time, () => voice.triggerAttack(this.#pitched('A5'), time));
-    else if (track === 'tom') this.#retriggerSynth(voice, time, () => voice.triggerAttack(this.#pitched('B2'), time));
-    else if (track === 'cowbell') this.#retriggerSynth(voice, time, () => voice.triggerAttack(this.#pitched('G5'), time));
-    else if (track === 'clap') this.#retriggerSynth(voice, time, () => voice.triggerAttack(time));
-    else if (track === 'rimshot') this.#retriggerSynth(voice, time, () => voice.triggerAttack(this.#pitched('G6'), time));
+    this.#triggerSample(track, time);
   }
 
   #tick(time, step) {
@@ -762,7 +545,6 @@ export class DrumMachine {
   dispose() {
     this.stop();
     this.#sequence?.dispose();
-    for (const voice of Object.values(this.#voices)) voice.dispose();
     for (const slots of Object.values(this.#slots)) {
       for (const slot of slots) {
         try {
@@ -775,9 +557,7 @@ export class DrumMachine {
       }
     }
     for (const gain of Object.values(this.#sampleGains)) gain.dispose();
-    this.#snareShape?.dispose();
-    this.#snareAir?.dispose();
-    this.#clapShape?.dispose();
+    this.#kitCache.clear();
     this.#output.dispose();
   }
 }

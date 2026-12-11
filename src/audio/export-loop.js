@@ -23,6 +23,11 @@ const DRUM_NOTES = {
   cowbell: 56,
   rimshot: 37,
 };
+
+/** Kit 2's 7th track is a ride cymbal — GM 51; kit1 keeps the cowbell 56. */
+function drumNotes(kit) {
+  return kit === 'kit2' ? { ...DRUM_NOTES, cowbell: 51 } : DRUM_NOTES;
+}
 const INSTRUMENT_CHANNEL = {
   pad: 0,
   bass: 1,
@@ -102,8 +107,10 @@ export function buildLoopMidi({
   root = 'C',
   scale = 'major',
   octaves = {},
+  drumKit = 'kit1',
 } = {}) {
   const times = readRepeats(repeats) ?? 1;
+  const noteMap = drumNotes(drumKit);
   const length = Math.max(1, Math.round(steps));
   const ticksPerStep = PPQ / 4;
   const loopTicks = length * ticksPerStep;
@@ -128,7 +135,7 @@ export function buildLoopMidi({
     }
     for (const track of TRACKS) {
       const row = drums[track.id] || [];
-      const pitch = DRUM_NOTES[track.id];
+      const pitch = noteMap[track.id];
       if (pitch == null) continue;
       for (let step = 0; step < length; step += 1) {
         const slot = row[step];
@@ -206,7 +213,8 @@ export function wavBytes(audioBuffer) {
 export async function renderLoopAudio(tone, spec) {
   const times = readRepeats(spec.repeats);
   if (!times) throw new Error('Repeats must be a whole number from 1 to 128.');
-  const seconds = loopSeconds(spec.bpm, spec.steps) * times;
+  // A 0.7 s tail keeps the ride ring and FX decay inside the file.
+  const seconds = loopSeconds(spec.bpm, spec.steps) * times + 0.7;
   const rendered = await tone.Offline(async () => {
     const context = tone.getContext();
     if (Number(context.lookAhead) > 0) context.lookAhead = 0;
@@ -236,6 +244,7 @@ export async function renderLoopAudio(tone, spec) {
     const synth = new TouchSynth(engine, bus, { root: spec.root, scale: spec.scale });
     for (const [id, octave] of Object.entries(spec.octaves || {})) synth.setInstrumentOctave(id, octave);
     const drums = new DrumMachine(engine);
+    await drums.loadKit(spec.drumKit);
     drums.setLength(spec.steps);
     drums.setPitch(spec.drumPitch || 0);
     drums.output.connect(drumsFx.input);

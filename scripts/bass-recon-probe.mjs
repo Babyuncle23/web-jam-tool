@@ -432,7 +432,7 @@ try {
       for (const [track, steps] of Object.entries({ kick: [0, 3, 10], snare: [4, 12], hat: [2, 6, 8, 10, 14], clap: [4] })) {
         for (const step of steps) drums.setStep(track, step, true);
       }
-      await drums.loadSamples().catch(() => null);
+      await drums.loadKit('kit1').catch(() => null);
       const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major' });
       const fx = defaultFxState();
       for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth']) {

@@ -371,6 +371,21 @@ export function createDrumGrid(container, options) {
     markScrollEdges(tape, 'both');
   }
 
+  /** Rewrite one row's visible label + step aria-labels (Cowbell↔Ride on kit swap). */
+  function setTrackLabel(trackId, { label: text, shortLabel }) {
+    const row = tape?.querySelector(`.seq-row[data-track="${trackId}"]`);
+    const label = row?.querySelector('.seq-row__label');
+    if (!row || !label) return;
+    label.title = text;
+    const name = label.querySelector('.seq-row__name');
+    const short = label.querySelector('.seq-row__short');
+    if (name) name.textContent = text;
+    if (short) short.textContent = shortLabel || text;
+    for (const button of row.querySelectorAll('[data-step]')) {
+      button.setAttribute('aria-label', `${text} step ${Number(button.dataset.step) + 1}`);
+    }
+  }
+
   function paintCell(track, step) {
     const button = buttons.get(`${track}:${step}`);
     if (button) paintCellButton(button, cell(track, step), mirrored(step));
@@ -406,5 +421,5 @@ export function createDrumGrid(container, options) {
     tape = null;
   }
 
-  return { render, paintCell, paintAll, setLit, destroy };
+  return { render, paintCell, paintAll, setLit, setTrackLabel, destroy };
 }

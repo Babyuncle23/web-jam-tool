@@ -74,7 +74,7 @@ try {
         const drums = new DrumMachine(engine, { pattern: {} });
         drums.output.connect(drumsFx.input);
         drumsFx.output.connect(dest);
-        await drums.loadSamples();
+        await drums.loadKit('kit1');
         for (const track of Object.keys(PATTERN)) {
           for (const step of PATTERN[track]) drums.setStep(track, step, true);
         }

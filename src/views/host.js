@@ -14,7 +14,7 @@ function lazyImport(spec) {
 }
 const loadExportLoop = () => lazyImport('../audio/export-loop.js');
 const loadAutoBass = () => lazyImport('../audio/auto-bass.js');
-import { DrumMachine, STEPS, TRACKS, DRUM_PRESETS, tileCells, repeatTargets, repeatSpanSteps } from '../audio/drums.js';
+import { DrumMachine, STEPS, TRACKS, DRUM_PRESETS, tileCells, repeatTargets, repeatSpanSteps, drumTrackLabel } from '../audio/drums.js';
 import {
   INSTRUMENT_COLORS,
   INSTRUMENT_IDS,
@@ -248,6 +248,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     drumLengthRow: document.getElementById('host-drum-length'),
     drumPitch: document.getElementById('host-drum-pitch'),
     drumPitchLabel: document.getElementById('host-drum-pitch-label'),
+    drumKitRow: document.getElementById('host-drum-kit'),
+    drumKitSecRow: document.getElementById('host-drum-kit-sec'),
     masterSheet: document.getElementById('host-master-sheet'),
     masterSliders: document.getElementById('host-master-sliders'),
     masterClose: document.getElementById('host-master-close'),
@@ -320,6 +322,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     drumWrite: 'single',
     drumRepeat: DRUM_PRESETS.break.repeat ?? 1,
     drumPitch: 0,
+    drumKit: 'kit1',
   };
   const initialPreset = DRUM_PRESETS[state.drumPreset];
   for (const track of TRACKS) {
@@ -777,6 +780,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       preset: state.drumPreset,
       repeat: state.drumRepeat,
       pitch: state.drumPitch,
+      kit: state.drumKit,
       // '0' off, '1' on, '3' triplet — one char per cell instead of an object.
       gridFmt: 'str',
       grid: Object.fromEntries(
@@ -867,6 +871,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     // hundreds of nodes nobody sees; the open handler renders fresh anyway.
     if (el.drumsSheet.hidden) return;
     drumGrid.render();
+    applyKitLabels();
   }
 
   /**
@@ -924,6 +929,53 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   }
 
   el.drumPitch?.addEventListener('input', () => setDrumPitch(el.drumPitch.value));
+
+  /** The cowbell row reads 'Ride' on kit2 — rewrite the grid's row labels. */
+  function applyKitLabels() {
+    for (const track of TRACKS) {
+      drumGrid.setTrackLabel(track.id, drumTrackLabel(state.drumKit, track));
+    }
+  }
+
+  function paintDrumKit() {
+    for (const row of [el.drumKitRow, el.drumKitSecRow]) {
+      row?.querySelectorAll('[data-kit]').forEach((chip) => {
+        const picked = chip.dataset.kit === state.drumKit;
+        chip.classList.toggle('is-picked', picked);
+        chip.setAttribute('aria-pressed', picked ? 'true' : 'false');
+      });
+    }
+    applyKitLabels();
+  }
+
+  /**
+   * Swap the live kit: state + chips + row labels land immediately; the
+   * audio swap awaits the kit's bake/decode (a hit mid-swap keeps the old
+   * buffer — the source already holds its own reference).
+   */
+  async function setDrumKit(kitId, { republish = true } = {}) {
+    const kit = kitId === 'kit2' ? 'kit2' : 'kit1';
+    if (kit === state.drumKit) return;
+    state.drumKit = kit;
+    markDirty();
+    paintDrumKit();
+    if (audio) {
+      const ss = await audio.drums.loadKit(kit);
+      if (el.drumSource) {
+        el.drumSource.textContent = describeSamples(ss);
+        el.drumSource.dataset.state = 'online';
+      }
+    }
+    if (republish) publishDrums();
+  }
+
+  for (const row of [el.drumKitRow, el.drumKitSecRow]) {
+    row?.addEventListener('click', (event) => {
+      const chip = event.target.closest('[data-kit]');
+      if (chip) setDrumKit(chip.dataset.kit);
+    });
+  }
+
   el.drumAdvCheck?.addEventListener('change', () => {
     const on = Boolean(el.drumAdvCheck.checked);
     if (el.drumAdvPanel) el.drumAdvPanel.hidden = !on;
@@ -3882,15 +3934,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   /* ---------- Audio boot ---------- */
 
   function describeSamples(sampleState) {
-    if (sampleState.usingSamples) return 'drums: TR-808 samples';
-    if (sampleState.mode === 'mixed') {
-      const synthTracks = Object.entries(sampleState.tracks)
-        .filter(([, kind]) => kind === 'synth')
-        .map(([id]) => id)
-        .join(', ');
-      return `drums: synthesis (${synthTracks})`;
-    }
-    return 'drums: synthesis — CDN unavailable';
+    const kit = sampleState?.kit === 'kit2' ? 'Kit 2' : 'Kit 1';
+    return sampleState?.fallback ? `drums: ${kit} — procedural cymbals` : `drums: ${kit}`;
   }
 
   function setSplashPhase(phase, message = '') {
@@ -4040,7 +4085,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       partial.drums.setPitch(state.drumPitch);
 
       /** Lite still loads the full kit — only the drum FX chain is leaner. */
-      const samples = partial.drums.loadSamples();
+      const samples = partial.drums.loadKit(state.drumKit);
       const [sampleState] = await Promise.all([samples, partial.bus.ready, partial.drumsFx.ready, partial.sampler.ready]);
       for (const [id, octave] of Object.entries(state.octaves)) partial.synth.setInstrumentOctave(id, octave);
       partial.synth.warmUp();
@@ -4119,11 +4164,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       tickFxPlayhead({ step: parkedLoopStep() ?? 0, running: false, beatSeconds: beatSeconds(), steps: state.noteSteps });
 
       el.drumSource.textContent = describeSamples(sampleState);
-      el.drumSource.dataset.state = sampleState.usingSamples ? 'online' : 'error';
-      log(
-        sampleState.usingSamples ? 'TR-808 from the CDN' : 'synthesis, sample CDN unavailable',
-        'drums',
-      );
+      el.drumSource.dataset.state = 'online';
+      log(describeSamples(sampleState), 'drums');
+      applyKitLabels();
       log(`Tone.js ${globalThis.Tone.version}, context ${engine.contextState} @ ${Math.round(engine.sampleRate / 100) / 10} kHz`, 'audio');
       if (liteFlags) log('lite mode — own low-buffer context, fewer voices, dry instruments, EQ drums, no 8-bit/wah', 'audio');
       if (!AUTO_LITE_OFF) {
@@ -4224,6 +4267,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       solo: state.solo,
       masterFx: { ...state.masterFx },
       drumPitch: state.drumPitch,
+      drumKit: state.drumKit,
       sampleParams: state.sampleParams,
     };
   }
@@ -4253,6 +4297,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       drumPreset: state.drumPreset,
       drumRepeat: state.drumRepeat,
       drumPitch: state.drumPitch,
+      drumKit: state.drumKit,
       octaves: state.octaves,
       levels: state.levels,
       effects: state.effects,
@@ -4360,6 +4405,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     state.drumPreset = snap.drumPreset;
     state.drumRepeat = snap.drumRepeat;
     state.drumPitch = snap.drumPitch;
+    state.drumKit = snap.drumKit === 'kit2' ? 'kit2' : 'kit1';
     state.octaves = snap.octaves;
     state.levels = snap.levels;
     state.effects = snap.effects;
@@ -4407,6 +4453,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     paintDrumLength();
     markDrumPreset(state.drumPreset);
     paintDrumEditRows();
+    paintDrumKit();
     if (el.drumPitch) el.drumPitch.value = String(state.drumPitch);
     if (el.drumPitchLabel) el.drumPitchLabel.textContent = drumPitchLabel();
     renderSequencer();
@@ -4488,6 +4535,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       }
     }
     audio.drums.setPitch(state.drumPitch);
+    if (audio.drums.kit !== state.drumKit) audio.drums.loadKit(state.drumKit);
     // Sampler params before the bpm refit: tempo-locked pads keep the
     // loaded pitch/volume and take a fresh stretch for the loaded bpm.
     for (const spec of SAMPLE_BANK) {
@@ -5240,6 +5288,10 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       setSharedLength(Number(data.drumLength), { duplicate: data.duplicate === true, editor: data.peerId || 'host' });
     }
     if (Number.isFinite(Number(data.drumPitch))) setDrumPitch(Number(data.drumPitch));
+    if (data.drumKit === 'kit1' || data.drumKit === 'kit2') {
+      setDrumKit(data.drumKit);
+      log(`${data.name ?? 'guest'} · drums ${data.drumKit === 'kit2' ? 'Kit 2' : 'Kit 1'}`, 'drums');
+    }
     if (Number.isFinite(Number(data.bpmPreview))) previewSharedBpm(Number(data.bpmPreview));
     if (Number.isFinite(Number(data.bpm))) commitSharedBpm(Number(data.bpm));
     // Sampler pads — hits record into the peer's loop, previews never do.
@@ -5706,6 +5758,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
 
   paintHostActions();
   paintDrumEditRows();
+  paintDrumKit();
   paintDrumLength();
   if (el.drumPitchLabel) el.drumPitchLabel.textContent = drumPitchLabel();
   renderRootChips();
