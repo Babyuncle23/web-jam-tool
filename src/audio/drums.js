@@ -76,7 +76,7 @@ export const SAMPLE_URLS = {
  * hats and cowbell a step lower.
  */
 const SAMPLE_GAIN = {
-  kick: 0.62,
+  kick: 0.84,
   snare: 0.78,
   hat: 0.68,
   openhat: 0.3,
@@ -320,7 +320,7 @@ export class DrumMachine {
 
   constructor(engine, { pattern = DEFAULT_PATTERN } = {}) {
     this.#tone = engine.tone;
-    this.#output = new this.#tone.Gain(0.65);
+    this.#output = new this.#tone.Gain(0.85);
 
     this.#voices.kick = new this.#tone.MembraneSynth({
       pitchDecay: 0.03,

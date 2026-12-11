@@ -580,13 +580,13 @@ const BASS_VOICE_FULL = {
   filter: { type: 'lowpass', rolloff: -12, Q: 1.1 },
   filterEnvelope: { attack: 0.006, decay: 0.11, sustain: 0.25, release: 0.15, baseFrequency: 260, octaves: 1.8 },
   portamento: 0.028,
-  volume: -4.5,
+  volume: -6.5,
 };
 const BASS_VOICE_LITE = {
   oscillator: { type: 'custom', partials: BASS_PARTIALS },
   envelope: { attack: 0.014, decay: 0.22, sustain: 0.72, release: 0.18 },
   portamento: 0.028,
-  volume: -4.5,
+  volume: -6.5,
 };
 
 /**

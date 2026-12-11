@@ -62,7 +62,7 @@ const PROFILES = {
   bass: {
     wave: 'bass', type: 'sine',
     attack: 0.014, decay: 0.22, sustain: 0.72, release: 0.18,
-    gain: 0.55, portamento: 0.028,
+    gain: 0.437, portamento: 0.028,
   },
   organ: {
     wave: 'organ', type: 'sine',

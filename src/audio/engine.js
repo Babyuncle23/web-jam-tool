@@ -392,13 +392,21 @@ export class AudioEngine {
   }
 
   /**
-   * Live tempo preview: ramps the transport toward `bpm` without touching the
+   * Live tempo preview: steps the transport toward `bpm` without touching the
    * committed #bpm or masterFx — a held stutter must not re-grab its slice on
-   * every slider tick. rampTo self-cancels the previous ramp on the next call.
+   * every slider tick. Step writes, not a setTarget ramp: TickParam turns one
+   * setTarget into ~51 linearRamp events, and once the running transport's
+   * forEachTickBetween reaches them getDurationOfTicks(1) can return 0 — the
+   * tick loop stops advancing and wedges the main thread. The host's 70 ms
+   * preview throttle still reads as a smooth drag.
    */
   previewBpm(bpm) {
     const next = Math.min(200, Math.max(40, Number(bpm) || this.#bpm || DEFAULT_BPM));
-    if (this.#started) smoothImmediate(this.#tone, this.#tone.getTransport().bpm, next, 0.02);
+    if (this.#started) {
+      const bpmParam = this.#tone.getTransport().bpm;
+      bpmParam.cancelScheduledValues?.(this.#tone.immediate());
+      bpmParam.value = next;
+    }
     return next;
   }
 

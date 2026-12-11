@@ -619,13 +619,16 @@ try {
   await sleep(1200);
 
   // E4 — BPM ramp while playing: pulses carry the transport's true rate,
-  // so the guest's nominal follows without sawing the carrier. Direct
-  // bpm.value writes — previewBpm's setTarget curve can wedge the host's
-  // tick conversion mid-run (pre-existing Tone edge, separate from the
-  // guest-clock path this scenario exercises). The tap waits for the
-  // clock to converge: mid-jump the corridor rightly rejects a stale
-  // clientStep, which is a different behavior than following the ramp.
-  await host.evaluate(() => { globalThis.__jam.audio.engine.tone.getTransport().bpm.value = 150; });
+  // so the guest's nominal follows without sawing the carrier. Goes through
+  // the real previewBpm+setBpm path — it step-writes now, so the TickParam
+  // wedge that made the old setTarget curve unusable no longer applies. The
+  // tap waits for the clock to converge: mid-jump the corridor rightly
+  // rejects a stale clientStep, which is a different behavior than
+  // following the ramp.
+  await host.evaluate(() => {
+    globalThis.__jam.audio.engine.previewBpm(150);
+    globalThis.__jam.audio.engine.setBpm(150);
+  });
   let e4Wait = 0;
   for (let i = 0; i < 20; i += 1) {
     const d = await driftOnce(guest2);
@@ -648,7 +651,10 @@ try {
   }
   const e4Drift = e4Trail.length ? e4Trail.reduce((a, b) => a + b, 0) / e4Trail.length : null;
   const e4Trace = await host.evaluate(() => (globalThis.__captureTrace ?? []).slice(-2));
-  await host.evaluate(() => { globalThis.__jam.audio.engine.tone.getTransport().bpm.value = 120; });
+  await host.evaluate(() => {
+    globalThis.__jam.audio.engine.previewBpm(120);
+    globalThis.__jam.audio.engine.setBpm(120);
+  });
   console.log(`   E4 bpm step 150: stamped ${fmt(e4Stamp)} drift trail ${JSON.stringify(e4Trail)} trace ${JSON.stringify(e4Trace)}`);
 
   // E5 — transport restart: the pre-restart clock is disarmed (clientStep
