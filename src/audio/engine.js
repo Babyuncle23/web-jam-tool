@@ -9,33 +9,39 @@ import { createMasterFx, smoothImmediate } from './effects.js';
 const DEFAULT_BPM = 120;
 /** Pre-compressor master bus level. The Master sheet volume slider writes this. */
 export const DEFAULT_MASTER_GAIN = 0.78;
+/** Pre-shaper gain on the lite master: the soft-clip curve takes over the
+ * compressor's job with zero lookahead. Measured on the full-mix program
+ * (scripts: lite chain vs full chain in Tone.Offline): 0.85 left lite
+ * ~2.6 dB under the full rig — 1.15 lands it at the same RMS, with only
+ * true peaks riding the knee. */
+export const LITE_PRE_GAIN = 1.15;
 /**
- * Lite runs the whole graph at 24 kHz: every node — oscillators, filters,
- * the convolver, delay lines — bills per sample, so the audio thread roughly
- * halves. The context is kept for re-entries: Chrome caps live AudioContexts.
+ * Lite runs on its own pooled AudioContext at the DEVICE rate with a
+ * controlled 12–15 ms output buffer — the lean graph plus a short pipeline
+ * is what actually calms DVFS clicks; a forced low rate would knock Android
+ * off the AAudio fast path onto a deep resampler buffer. The context is
+ * kept for re-entries: Chrome caps live AudioContexts.
  */
-/** Option cascade for the lite context, widest first. Chrome 158+ honors
- * renderSizeHint (256-frame quanta double the per-callback budget); older
- * engines throw on unknown options, so each fallback sheds a flag.
- * The context deliberately stays at the DEVICE rate: a forced 24 kHz on
- * Android knocks the output off the AAudio fast path onto a deep resampler
- * buffer — measured output latency there dwarfs what the cheaper graph
- * saves. 'interactive' asks for the shortest output pipeline. */
+/** Option cascade for the lite context, widest first: hardware-size quanta
+ * (128/256 frames — whatever the device is built around) with a 14 ms
+ * latency hint. Older engines throw on unknown options, so each fallback
+ * sheds a flag. */
 const LITE_CONTEXT_OPTIONS = [
-  { latencyHint: 'interactive', renderSizeHint: 256 },
+  { latencyHint: 0.014, renderSizeHint: 'hardware' },
+  { latencyHint: 0.014 },
+  { latencyHint: 'interactive', renderSizeHint: 'hardware' },
   { latencyHint: 'interactive' },
-  { latencyHint: 'balanced' },
   {},
 ];
-/** The full rig gets the same renderSizeHint win on its device-rate context —
- * 256-frame quanta doubled the callback budget with no latency change
- * (probe: 30 → 0 underruns per 5 s idle at 44.1 kHz). 'interactive' asks for
- * the shortest output pipeline the device allows; older engines throw on
+/** The full rig keeps the measured 256-frame quantum — 'hardware' resolves
+ * to 128 on desktop Chrome, doubling callback wake-ups; on an already
+ * loaded session that overhead visibly drags the render clock behind wall
+ * time (watchdog/autolite age checks lag). 'interactive' asks for the
+ * shortest output pipeline the device allows; older engines throw on
  * unknown options, so each fallback sheds a flag. */
 const FULL_CONTEXT_OPTIONS = [
   { latencyHint: 'interactive', renderSizeHint: 256 },
   { latencyHint: 'interactive' },
-  { latencyHint: 'balanced' },
   {},
 ];
 /** Soft-clip ceiling for the full-mode safety shaper: linear (true unity,
@@ -211,14 +217,40 @@ export class AudioEngine {
 
   /** Chrome's underrun counters for the live context — perf probes read it.
    * Tone 15's Context facade keeps the real AudioContext under
-   * _nativeEventTarget; a directly-injected context is already raw. */
+   * _nativeEventTarget; a directly-injected context is already raw.
+   * Normalized here, not per caller: AudioPlaybackStats.underrunDuration is
+   * SECONDS (the legacy ms-unit playoutStats was removed in M147). */
   playbackStats() {
     const wrap = this.#tone.getContext()?.rawContext;
     const Ctor = globalThis.AudioContext;
     const raw = Ctor && wrap && !(wrap instanceof Ctor) && wrap._nativeEventTarget instanceof Ctor
       ? wrap._nativeEventTarget
       : wrap;
-    return raw?.playbackStats ?? null;
+    const stats = raw?.playbackStats;
+    if (!stats) return null;
+    return {
+      underrunEvents: stats.underrunEvents ?? 0,
+      underrunDurationMs: (stats.underrunDuration ?? 0) * 1000,
+    };
+  }
+
+  /** Starvation probe for engines without playbackStats (Safari/Firefox):
+   * the caller diffs currentTime against performance.now() per window —
+   * a ratio < 1 means the render thread is not keeping up. */
+  clockProbe() {
+    const raw = this.#tone.getContext()?.rawContext;
+    return raw ? { state: raw.state, currentTime: raw.currentTime } : null;
+  }
+
+  /** Raw 'statechange' on the live context — iOS Safari parks audio on
+   * 'interrupted' (calls/Siri) without a visibilitychange. Returns the
+   * unsubscribe; a no-op where the event does not exist. */
+  onContextState(cb) {
+    const raw = this.#tone.getContext()?.rawContext;
+    if (!raw?.addEventListener) return () => {};
+    const fn = () => cb?.(raw.state);
+    raw.addEventListener('statechange', fn);
+    return () => raw.removeEventListener?.('statechange', fn);
   }
 
   /**
@@ -228,15 +260,15 @@ export class AudioEngine {
    * before tone.start()/getContext() builds nodes — after a swap the old
    * context strands whatever was constructed on it. The swap back matters on
    * re-entry: without it a full session after a lite one would silently keep
-   * rendering at 24 kHz. Old Safari/Firefox may refuse the options — then
-   * the session just keeps a default context.
+   * rendering on the lean pooled context. Old Safari/Firefox may refuse the
+   * options — then the session just keeps a default context.
    */
   #pickContext() {
     if (typeof this.#tone.setContext !== 'function') return;
     const Ctor = globalThis.AudioContext ?? globalThis.webkitAudioContext;
     if (!Ctor) return;
     try {
-      if (this.#lite?.lowSampleRate) {
+      if (this.#lite?.ownContext) {
         if (!onLiteContext) {
           // Park whatever Tone currently runs — the managed native context
           // or the lazily-created default — it renders again on re-entry.
@@ -287,20 +319,25 @@ export class AudioEngine {
     this.#phase = 'starting';
     this.#error = null;
     try {
+      /* iOS Safari: 'playback' keeps the session out of the ringer-switch
+       * path so loops stay audible when the phone is muted — same guard the
+       * guest cue synth already runs. */
+      try {
+        if (navigator.audioSession) navigator.audioSession.type = 'playback';
+      } catch {
+        // Non-Safari: the audioSession API simply is not there.
+      }
       this.#pickContext();
       this.#usedRawContext = this.#tone.getContext()?.rawContext ?? null;
       await this.#tone.start();
       if (this.#lite?.oneDynamics) {
-        /** Lite's single dynamics node sits after the FX chain in the
-         * limiter seat: a firmer knee/ratio catches peaks the way the
-         * limiter did, at one DynamicsCompressorNode instead of two. */
-        this.#limiter = new this.#tone.Compressor({
-          threshold: -12,
-          ratio: 4,
-          attack: 0.006,
-          release: 0.2,
-          knee: 10,
-        }).toDestination();
+        /** Lite's limiter seat is a zero-delay soft-clip shaper — same
+         * curve as the full rig — fed by a small pre-gain in the
+         * compressor slot. The DynamicsCompressor this replaced hid ~6 ms
+         * of lookahead, the opposite of what a weak device needs. */
+        this.#limiter = new this.#tone.WaveShaper(softClipCurve, 2048).toDestination();
+        this.#limiter.oversample = 'none';
+        this.#compressor = new this.#tone.Gain(LITE_PRE_GAIN);
       } else {
         /** Full mode keeps the musical compressor but swaps the lookahead
          * limiter for a zero-delay soft-clip shaper in the same seat —
@@ -316,10 +353,12 @@ export class AudioEngine {
         });
       }
       const context = this.#tone.getContext();
-      /** Lite widens the window: the transport clock wakes less often and a
-       * weak CPU gets jitter headroom, at ~30 ms more latency. lookAhead is
-       * assigned first — its setter rewrites updateInterval to ahead/2 — and
-       * the finer wake-up is then set explicitly. */
+      /** Hard-lite widens the window furthest: the transport clock wakes
+       * less often and a weak CPU gets jitter headroom, at ~35 ms more
+       * latency. lookAhead is assigned first — its setter rewrites
+       * updateInterval to ahead/2 — and the finer wake-up is then set
+       * explicitly. Tiers: full 0.025/0.012, soft-lite 0.05/0.02,
+       * hard-lite 0.06/0.025. */
       const ahead = this.#lite?.wideLookAhead ? 0.06 : 0.025;
       if (Number(context.lookAhead) !== ahead) context.lookAhead = ahead;
       const interval = this.#lite?.wideLookAhead ? 0.025 : 0.012;

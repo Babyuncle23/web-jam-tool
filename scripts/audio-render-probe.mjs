@@ -249,7 +249,8 @@ try {
         return {
           seconds,
           underruns: b && a ? b.underrunEvents - a.underrunEvents : null,
-          underrunMs: b && a ? +(b.underrunDuration - a.underrunDuration).toFixed(1) : null,
+          // underrunDuration is SECONDS (AudioPlaybackStats spec unit).
+          underrunSec: b && a ? +(b.underrunDuration - a.underrunDuration).toFixed(2) : null,
           bufStarts: c1.bufStart - c0.bufStart,
           oscRunning: c1.oscStart - c1.oscStop,
           restartCalls: c1.restartCalls,

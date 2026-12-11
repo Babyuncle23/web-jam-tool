@@ -108,7 +108,7 @@ function setHostLoading(loading) {
   hostButton.textContent = loading ? 'Loading sound…' : hostButtonLabel();
 }
 
-async function enterHost(lite = false, { hydrate = null, autoStart = false } = {}) {
+async function enterHost(lite = false, { hydrate = null, autoStart = false, soft = false } = {}) {
   // Tone installs itself as a global, so it must finish before host.js runs.
   // Warming it at role entry hides the CDN delay behind the "Start sound" tap.
   const token = ++entryToken;
@@ -119,7 +119,7 @@ async function enterHost(lite = false, { hydrate = null, autoStart = false } = {
     activeView?.destroy?.();
     resetScreen('host');
     showScreen('host');
-    const view = await createHostView({ lite: lite ? LITE : null, hydrate, autoStart });
+    const view = await createHostView({ lite: lite ? LITE : null, hydrate, autoStart, soft: soft && !lite });
     // While the session was opening the user may have backed out or a newer
     // attempt may have started — a late result must not adopt a screen it no
     // longer owns, or it would leave a live room behind a hidden screen.
@@ -190,7 +190,7 @@ function shortDate(ts) {
 
 async function openHydrated(snapshot, { shared = false } = {}) {
   persistStorage();
-  const ok = await enterHost(liteCheck?.checked, { hydrate: snapshot, autoStart: true });
+  const ok = await enterHostTiered({ hydrate: snapshot, autoStart: true });
   // A failed entry must not strand a shared jam — put the card back so the
   // user can retry when the server is awake.
   if (!ok && shared) {
@@ -341,7 +341,7 @@ function hostOpenFailed(error) {
 }
 
 document.getElementById('btn-role-host').addEventListener('click', () => {
-  enterHost(liteCheck?.checked);
+  enterHostTiered();
 });
 
 joinForm.addEventListener('submit', async (event) => {
@@ -434,17 +434,55 @@ document.addEventListener(
 
 const params = new URLSearchParams(location.search);
 
-/** Weak-device heuristic for the lite default; ?lite=1|0 overrides it. */
-function detectLiteHost() {
+/** Weak-device heuristic for the lite tier; ?lite=0|soft|1|hard overrides it.
+ *  'hard' = lean rig on its own context (weak hardware). 'soft' = full rig
+ *  with FX parked + trimmed voices (mid-range Android — deviceMemory exists
+ *  only on Chrome/Android, so iOS and desktops never false-positive).
+ *  'full' = everything else. */
+function detectLiteTier() {
   const cores = Number(navigator.hardwareConcurrency) || 8;
   const memory = Number(navigator.deviceMemory) || 8;
-  return cores <= 4 || memory <= 4;
+  if (cores <= 4 || memory <= 4) return 'hard';
+  const coarse = globalThis.matchMedia?.('(pointer: coarse)')?.matches;
+  const android = /Android/i.test(navigator.userAgent || '');
+  const hasMemory = 'deviceMemory' in navigator;
+  if (coarse && android && hasMemory && (memory <= 6 || cores <= 8)) return 'soft';
+  return 'full';
+}
+
+const liteParam = params.get('lite');
+/** A manual checkbox flip wins over everything else — an unchecked box
+ *  after a touch means Full, not "re-detect". */
+let liteTouched = false;
+let liteEntryUsed = false;
+
+/** Resolve the host tier for this entry. ?lite= seeds the checkbox once at
+ *  load — inside the SPA the URL never changes, so re-reading it on every
+ *  entry would override the user's box flips; only the FIRST entry (which
+ *  may be a direct ?role=host boot before any interaction) consults it.
+ *  Returns 'hard' | 'soft' | 'full'. */
+function liteEntryTier() {
+  if (liteCheck?.checked) return 'hard';
+  if (liteParam != null && !liteTouched && !liteEntryUsed) {
+    liteEntryUsed = true;
+    return liteParam === 'soft' ? 'soft' : 'full'; // '0'/'false' pin full; '1'/'hard' covered by checked
+  }
+  liteEntryUsed = true;
+  // Unchecked box: touched (or a param that pinned it) → full; untouched →
+  // the device heuristic still gets its say on first entry.
+  if (liteTouched || liteParam != null) return 'full';
+  return detectLiteTier();
+}
+
+function enterHostTiered(options = {}) {
+  const tier = liteEntryTier();
+  return enterHost(tier === 'hard', { ...options, soft: tier === 'soft' });
 }
 
 if (liteCheck) {
-  const liteParam = params.get('lite');
-  liteCheck.checked = liteParam == null ? detectLiteHost() : ['1', 'true'].includes(liteParam);
+  liteCheck.checked = liteParam == null ? detectLiteTier() === 'hard' : ['1', 'true', 'hard'].includes(liteParam);
   liteCheck.addEventListener('change', () => {
+    liteTouched = true;
     hostButton.textContent = hostButtonLabel();
   });
   hostButton.textContent = hostButtonLabel();
@@ -467,7 +505,7 @@ if (jamHash && !joining) {
   decodeJamUrl(jamHash)
     .then((snapshot) => {
       if (!snapshot) throw new Error('broken jam link');
-      return enterHost(liteCheck?.checked, { hydrate: snapshot, autoStart: false });
+      return enterHostTiered({ hydrate: snapshot, autoStart: false });
     })
     .catch(() => {
       clearJamHash();
@@ -476,7 +514,7 @@ if (jamHash && !joining) {
       renderRoleCards();
     });
 } else if (params.get('role') === 'host') {
-  enterHost(liteCheck?.checked);
+  enterHostTiered();
 } else {
   if (jamHash) {
     decodeJamUrl(jamHash)

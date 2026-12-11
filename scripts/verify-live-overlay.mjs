@@ -305,8 +305,12 @@ try {
       .catch(() => null);
     const gEarly = await guest.evaluate(segWidths);
     const gClock1 = await guest.evaluate('globalThis.__jam.dbg?.clock');
+    // Painted width already carries the take's true age at first paint:
+    // attackAbs is host-stamped on receipt, while the guest clock runs
+    // compensated-ahead — so posNow−attackAbs bakes in ~2× one-way latency
+    // on top of the press→paint window the clock delta measures.
     const gBound =
-      Number.isFinite(gClock0) && Number.isFinite(gClock1) ? (gClock1 - gClock0 + 1.5) * gEarly.stepPx : 4 * gEarly.stepPx;
+      Number.isFinite(gClock0) && Number.isFinite(gClock1) ? (gClock1 - gClock0 + 3) * gEarly.stepPx : 4 * gEarly.stepPx;
     check(
       'guest: no full-width flash at first paint',
       gEarly.total > 0 && gEarly.total <= gBound,

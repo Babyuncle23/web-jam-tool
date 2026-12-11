@@ -77,29 +77,35 @@ try {
 
   // --- Auto-adaptation via the test hook (BEFORE any manual Full return —
   // a manual return locks auto out for the rest of the session) -----------
-  // Two distressed windows → stage 1 (lookAhead widens, still Full);
-  // the third → stage 2 (auto lite). Then a manual return locks auto out.
+  // Two distressed windows → stage 1 = auto soft lite (FX parked, lookAhead
+  // 0.05/0.02, pill flags auto, the toast offers Back-to-full). A manual
+  // return then locks auto out. Two MORE windows after that would rebuild
+  // onto the hard-lite context — covered by verify-auto-lite-stages.mjs.
   const auto = async (n) => {
     for (let i = 0; i < n; i += 1) {
-      await host.evaluate(() => globalThis.__jam.autoLiteSample({ underrunEvents: 6, underrunDuration: 80 }));
+      await host.evaluate(() => globalThis.__jam.autoLiteSample({ underrunEvents: 6, underrunDurationMs: 80 }));
       await sleep(60);
     }
     return host.evaluate(`({
       liteMode: globalThis.__jam.liteMode,
       stage: globalThis.__jam.autoLiteStage ?? null,
       lookAhead: globalThis.__jam.audio.engine.tone.getContext().lookAhead,
+      updateInterval: globalThis.__jam.audio.engine.tone.getContext().updateInterval,
       pillText: document.getElementById('host-lite-pill')?.textContent?.trim(),
+      toast: document.getElementById('host-toast')?.textContent?.trim() ?? '',
+      toastAction: document.querySelector('#host-toast .toast__action')?.textContent?.trim() ?? null,
       lastLog: document.querySelector('#host-log li b')?.textContent ?? document.querySelector('#host-log li')?.textContent ?? '',
     })`);
   };
-  const s1 = await auto(2);
-  console.log('auto stage1:', JSON.stringify(s1));
-  if (s1.liteMode !== false) errors.push('auto1: lite mode engaged too early');
-  if (!(s1.lookAhead >= 0.045 && s1.lookAhead < 0.055)) errors.push(`auto1: lookAhead ${s1.lookAhead} — want ~0.05`);
+  const s1 = await auto(1);
+  if (s1.liteMode !== false) errors.push('auto1: lite engaged on a single distressed window');
   const s2 = await auto(1);
-  console.log('auto stage2:', JSON.stringify(s2));
-  if (s2.liteMode !== true) errors.push('auto2: lite did not engage on sustained underruns');
-  if (!/auto/i.test(s2.pillText || '')) errors.push(`auto2: pill should flag auto, got "${s2.pillText}"`);
+  console.log('auto stage1:', JSON.stringify(s2));
+  if (s2.liteMode !== true) errors.push('auto1: lite did not engage on two distressed windows');
+  if (!(s2.lookAhead >= 0.045 && s2.lookAhead < 0.055)) errors.push(`auto1: lookAhead ${s2.lookAhead} — want ~0.05`);
+  if (!(s2.updateInterval >= 0.015 && s2.updateInterval < 0.03)) errors.push(`auto1: updateInterval ${s2.updateInterval} — want ~0.02`);
+  if (!/auto/i.test(s2.pillText || '')) errors.push(`auto1: pill should flag auto, got "${s2.pillText}"`);
+  if (!s2.toastAction) errors.push('auto1: toast should offer a Back-to-full action');
 
   // Manual return to Full locks auto-adaptation for the session.
   await host.evaluate(() => globalThis.__jam.setLiteMode(false));
@@ -163,7 +169,7 @@ try {
   if (litHost.liteMode !== true) errors.push('lite: liteMode should be true');
   if (!litHost.isLite) errors.push('lite: #host-screen missing .is-lite');
   if (!/lite/i.test(litHost.pillText || '')) errors.push(`lite: pill should read "lite", got "${litHost.pillText}"`);
-  if (!(litHost.lookAhead >= 0.035 && litHost.lookAhead < 0.05)) errors.push(`lite: lookAhead ${litHost.lookAhead}, expected ~0.04 (soft-lite tier)`);
+  if (!(litHost.lookAhead >= 0.045 && litHost.lookAhead < 0.06)) errors.push(`lite: lookAhead ${litHost.lookAhead}, expected ~0.05 (soft-lite tier)`);
   if (litHost.loopNotes !== loopBefore) errors.push(`lite: loop notes ${litHost.loopNotes} ≠ ${loopBefore}`);
   if (litHost.transport !== true) errors.push('lite: transport stopped');
   if (litHost.drumFx !== 0) errors.push(`lite: drum fx sliders still rendered (${litHost.drumFx})`);

@@ -51,6 +51,7 @@ import {
 import {
   FX_COLORS,
   INSTRUMENT_FX,
+  LITE,
   clampFx,
   createDrumBus,
   createInstrumentBus,
@@ -139,7 +140,7 @@ function playerIdFromTouch(id) {
 /** `lite` is the LITE flags object from effects.js, or null for the full rig.
  *  `hydrate` is a decoded session snapshot to load at boot (codec output);
  *  `autoStart` fires beginAudio() in the same gesture chain as the entry tap. */
-export async function createHostView({ lite, hydrate = null, autoStart = false } = {}) {
+export async function createHostView({ lite, hydrate = null, autoStart = false, soft = false } = {}) {
   const el = {
     code: document.getElementById('host-code'),
     joinUrl: document.getElementById('host-join-url'),
@@ -332,10 +333,16 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
 
   /* ---------- Dynamic (soft) lite + auto-adaptation ---------- */
 
-  /** Soft-lite flip on a full rig — hardware-lite stays the `lite` flags. */
-  let dynLite = false;
+  /** Soft-lite flip on a full rig — hardware-lite stays the `lite` flags.
+   * `?lite=soft` starts here: full graph, FX parked, auto-adapt armed at
+   * stage 1 so only the hard escalation can fire. */
+  let dynLite = Boolean(soft) && !lite;
+  /** The session was rebuilt onto the pooled hard-lite context mid-flight
+   *  (auto stage 2): the rig is lean, and "Back to full" is a rebuild back
+   *  onto the native context — not a park toggle. */
+  let rebuiltHard = false;
   /** What guests and the FX spec helpers should treat as "lite" right now. */
-  const effLite = () => Boolean(lite) || dynLite;
+  const effLite = () => Boolean(lite) || dynLite || rebuiltHard;
 
   /** Auto-adapt is a real-browser feature: headless Chrome underruns at
    * idle, so probes/tests are exempt by webdriver — ?autolite=0 is the
@@ -343,12 +350,19 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   const AUTO_LITE_OFF = Boolean(lite)
     || new URLSearchParams(location.search).get('autolite') === '0'
     || Boolean(navigator.webdriver);
-  let autoLiteStage = 0; // 0 = full window, 1 = widened lookAhead, 2 = soft lite on
+  let autoLiteStage = dynLite ? 1 : 0; // 0 = full, 1 = soft lite on, 2 = rebuilt hard
   let autoLiteLocked = false; // a manual return to Full pins the session there
+  let autoLiteEngaged = false; // the MACHINE degraded us — drives the auto pill/toast
+  let autoLiteEscalated = false; // the stage-2 rebuild ran — it is one-time
   let autoLiteTimer = 0;
   let autoLiteStreak = 0; // consecutive distressed 2 s windows
   let autoLiteLastStats = null;
   let autoLiteLastTickAt = 0;
+  /** perf.now() of the last baseline reset — the first ~1 s after
+   * start/resume/rebuild is startup noise, not distress. */
+  let autoLiteArmAt = 0;
+  /** {ctxT, perfT} — the clock-ratio starvation probe's last sample. */
+  let autoLiteClock = null;
 
   const renderer = new TouchPadRenderer(el.canvas, { columns: 12, maxRatio: lite?.lowDpi ? 1.5 : 0, lite: lite?.cheapViz });
   const socket = new JamSocket();
@@ -1015,7 +1029,20 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     if (!transport) return null;
     const ticksPerStep = (transport.PPQ || 192) / 4;
     const at = audio.engine.audibleTime ? audio.engine.audibleTime() : audio.engine.tone.immediate();
-    return transport.getTicksAtTime(at) / ticksPerStep;
+    const pos = transport.getTicksAtTime(at) / ticksPerStep;
+    // Same dead-region guard as PerformanceRecorder.#posNow: inside a
+    // stopped window or before a restart, getTicksAtTime resolves to the
+    // frozen pre-stop position — above the live render position, which the
+    // trailing audible clock can never legitimately exceed. Fold back onto
+    // the live timeline so pulses and playheads never ship a stale step.
+    const now = audio.engine.tone.immediate();
+    const nowPos = transport.getTicksAtTime(now) / ticksPerStep;
+    if (pos > nowPos) {
+      const ticksPerSecond =
+        transport.frequency?.getValueAtTime?.(now) ?? ((transport.bpm?.value || 120) * (transport.PPQ || 192)) / 60;
+      return nowPos - ((now - at) * ticksPerSecond) / ticksPerStep;
+    }
+    return pos;
   }
 
   function parkedLoopStep() {
@@ -1349,39 +1376,76 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     el.litePill.hidden = false;
     el.litePill.removeAttribute('aria-disabled');
     el.litePill.tabIndex = 0;
-    el.litePill.textContent = dynLite ? (autoLiteStage >= 2 ? 'lite · auto' : 'lite') : 'full';
-    el.litePill.setAttribute('aria-pressed', String(dynLite));
+    el.litePill.textContent = rebuiltHard
+      ? 'lite · safe'
+      : dynLite
+        ? (autoLiteEngaged ? 'lite · auto' : 'lite')
+        : 'full';
+    el.litePill.setAttribute('aria-pressed', String(effLite()));
     // Amber flag on an auto-flip — a lite session nobody asked for must
     // never pass as a manual one.
-    el.litePill.classList.toggle('pill--auto', dynLite && autoLiteStage >= 2);
+    el.litePill.classList.toggle('pill--auto', effLite() && autoLiteEngaged);
   }
 
-  /** A short toast explains the auto lite switch on screen, not just in the log. */
+  /** A short toast explains the auto lite switch on screen, not just in the log.
+   * `action` adds a tappable button (the toast itself never takes pointers). */
   let liteToastTimer = 0;
-  function showLiteToast(text) {
+  function showLiteToast(text, action = null) {
     if (!el.toast) return;
     el.toast.textContent = text;
+    if (action?.label && typeof action.onTap === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast__action';
+      btn.textContent = action.label;
+      btn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        el.toast.hidden = true;
+        action.onTap();
+      });
+      el.toast.append(' ', btn);
+    }
     el.toast.hidden = false;
     clearTimeout(liteToastTimer);
     liteToastTimer = setTimeout(() => {
       el.toast.hidden = true;
-    }, 3500);
+    }, action ? 9000 : 3500);
   }
+
+  /** Back-to-full affordance shown on every auto-degrade toast. */
+  const backToFullAction = () => ({
+    label: 'Back to full',
+    onTap: () => setLiteMode(false),
+  });
 
   /**
    * Live Full↔Lite flip on a full rig: the FX nodes already exist, so they
    * park behind their silence gates and come back with stored amounts. The
-   * lean rig (lite flags) never built those nodes — no toggle there.
+   * lean rig (lite flags) never built those nodes — no toggle there. A rig
+   * REBUILT into hard lite (auto stage 2) returns to Full through a rebuild
+   * onto the native context — not a park toggle.
    */
   function setLiteMode(on, { auto = false } = {}) {
     if (lite) return false;
     const next = Boolean(on);
+    if (rebuiltHard) {
+      // The rebuilt rig has no parked FX to ungate — Full is a rebuild.
+      if (next) return true;
+      if (!auto) autoLiteLocked = true;
+      void rebuildAudio(null);
+      return false;
+    }
     if (next === dynLite) return dynLite;
     dynLite = next;
-    if (!next && !auto) {
+    if (next) {
+      // Any soft-lite entry counts as stage 1 — the machine only ever
+      // escalates to the hard rebuild from here.
+      autoLiteStage = Math.max(autoLiteStage, 1);
+    } else if (!auto) {
       // A manual return to Full pins the session: auto never pushes again.
       autoLiteLocked = true;
       autoLiteStage = 0;
+      autoLiteEngaged = false;
       autoLiteStreak = 0;
     }
     if (audio) {
@@ -1389,13 +1453,13 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       audio.engine.masterFx?.setLite(next);
       audio.synth.setLite(next);
       audio.sampler.setLite(next);
-      audio.engine.setLookAhead(next ? 0.04 : 0.025, next ? 0.018 : 0.012);
+      audio.engine.setLookAhead(next ? 0.05 : 0.025, next ? 0.02 : 0.012);
     }
     renderer.setLite(next);
     applyPadTuning(state.padMode);
     el.hostScreen.classList.toggle('is-lite', effLite());
     paintLitePill();
-    if (next && auto) showLiteToast('switched to lite automatically — tap the pill to go back to full');
+    if (next && auto) showLiteToast('switched to lite automatically', backToFullAction());
     if (!el.fxSheet.hidden) renderFxSliders();
     renderInstCtl();
     if (!el.masterSheet.hidden) renderMasterSliders();
@@ -1415,43 +1479,69 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   }
 
   /**
-   * One 2 s adaptation window. Chrome reports underruns via playbackStats;
-   * where it is missing (Safari/Firefox) an interval arriving >120 ms late
-   * tells the same story. Two distressed windows widen the scheduler window,
-   * the third engages soft lite. Tests feed `sample` directly via
-   * __jam.autoLiteSample — that path bypasses the webdriver/param gates.
+   * One 2 s adaptation window. Distress = Chrome's playbackStats deltas
+   * (dEvents >= 4 or dDurationMs >= 40 — underrunDuration arrives normalized
+   * to ms inside engine.playbackStats), OR the timer landing >120 ms late
+   * (Safari/Firefox have no stats), OR the audio clock falling behind wall
+   * time (clockRatio < 0.90 — the cross-browser starvation signal).
+   * Two distressed windows per stage: stage 1 engages soft lite in place,
+   * stage 2 rebuilds the rig onto the pooled hard-lite context — once.
+   * Tests feed `sample` directly via __jam.autoLiteSample — that path
+   * bypasses the webdriver/param gates, not the lock or the grace window.
    */
   function autoLiteTick(sample = null) {
-    if (!audio || dynLite || autoLiteLocked) return;
+    if (!audio || autoLiteLocked || autoLiteEscalated || rebuildBusy) return;
+    if (autoLiteStage >= 2) return;
     if (document.visibilityState === 'hidden' || parked) return;
+    // Startup/resume/rebuild allocations are not starvation — grace ~1 s.
+    if (!sample && autoLiteArmAt > 0 && performance.now() - autoLiteArmAt < 1000) return;
     let distressed = false;
     if (sample) {
-      distressed = sample.underrunEvents >= 4 || sample.underrunDuration >= 40 || sample.drift > 120;
+      distressed =
+        (sample.underrunEvents ?? 0) >= 4 ||
+        (sample.underrunDurationMs ?? 0) >= 40 ||
+        (sample.drift ?? 0) > 120 ||
+        (sample.clockRatio != null && sample.clockRatio < 0.9);
     } else {
       const stats = audio.engine.playbackStats();
       if (stats) {
-        const dEvents = (stats.underrunEvents ?? 0) - (autoLiteLastStats?.underrunEvents ?? 0);
-        const dMs = (stats.underrunDuration ?? 0) - (autoLiteLastStats?.underrunDuration ?? 0);
+        const dEvents = stats.underrunEvents - (autoLiteLastStats?.underrunEvents ?? 0);
+        const dMs = stats.underrunDurationMs - (autoLiteLastStats?.underrunDurationMs ?? 0);
         distressed = dEvents >= 4 || dMs >= 40;
         autoLiteLastStats = {
-          underrunEvents: stats.underrunEvents ?? 0,
-          underrunDuration: stats.underrunDuration ?? 0,
+          underrunEvents: stats.underrunEvents,
+          underrunDurationMs: stats.underrunDurationMs,
         };
       } else {
         const now = Date.now();
         distressed = autoLiteLastTickAt > 0 && now - autoLiteLastTickAt > 2120;
         autoLiteLastTickAt = now;
       }
+      // Cross-browser starvation: the render clock must track wall time —
+      // a stalled output thread (or a throttled render thread) drifts low.
+      const clock = audio.engine.clockProbe();
+      const perfNow = performance.now() / 1000;
+      if (clock?.state === 'running') {
+        if (autoLiteClock) {
+          const dCtx = clock.currentTime - autoLiteClock.ctxT;
+          const dPerf = perfNow - autoLiteClock.perfT;
+          if (dPerf > 0.5 && dCtx / dPerf < 0.9) distressed = true;
+        }
+        autoLiteClock = { ctxT: clock.currentTime, perfT: perfNow };
+      }
     }
     autoLiteStreak = distressed ? autoLiteStreak + 1 : 0;
     if (autoLiteStreak < 2) return;
+    autoLiteStreak = 0; // each stage earns its own two windows
     if (autoLiteStage === 0) {
       autoLiteStage = 1;
-      audio.engine.setLookAhead(0.05, 0.02);
-      log('audio under load — widened the scheduler window', 'lite');
+      autoLiteEngaged = true;
+      setLiteMode(true, { auto: true });
     } else if (autoLiteStage === 1) {
       autoLiteStage = 2;
-      setLiteMode(true, { auto: true });
+      autoLiteEngaged = true;
+      autoLiteEscalated = true;
+      void rebuildAudio(LITE);
     }
   }
 
@@ -1460,6 +1550,93 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     autoLiteStreak = 0;
     autoLiteLastStats = null;
     autoLiteLastTickAt = 0;
+    autoLiteClock = null;
+    autoLiteArmAt = performance.now();
+  }
+
+  /* ---------- In-place rig rebuild (auto stage 2 + "Back to full") ----------
+
+   * Hot-swapping contexts is not survivable node-by-node (every node on the
+   * old context strands the moment setContext lands), so a tier change that
+   * crosses contexts is a full graph rebuild: silence, snapshot per-player
+   * loop events, dispose the old rig, build a fresh one on the pooled
+   * context the new flags pick, then replay the session state. */
+  let rebuildBusy = false;
+  async function rebuildAudio(liteFlags) {
+    if (!audio || rebuildBusy) return;
+    rebuildBusy = true;
+    const targetLite = liteFlags ?? null;
+    try {
+      log(
+        targetLite ? 'audio still glitches — rebuilding on the safe pipeline' : 'rebuilding the full rig',
+        'lite',
+      );
+      // Held fingers and open voices must end BEFORE the snapshot so their
+      // 'up' events land on the outgoing recorders — nothing sticks open.
+      forgetFingers();
+      audio.synth.silence();
+      audio.drums.silence();
+      audio.sampler.stopAll();
+      const loopsSnapshot = [...audio.loops].map(([playerId, r]) => ({
+        playerId,
+        events: r.events,
+        steps: r.loopSteps,
+        recording: Boolean(r.isRecording),
+        snap: snapByPlayer.get(playerId) ?? (playerId === 'host' ? state.snapSteps : 1),
+      }));
+      const wasTransport = audio.engine.transportRunning;
+      disposePartial(audio);
+      audio = null;
+      // Settle the tier BEFORE startAudio — a build checks dynLite to decide
+      // whether the fresh rig needs its FX parked (?lite=soft path). Leaving
+      // the old value in place would park a rebuild-to-full rig.
+      rebuiltHard = Boolean(targetLite);
+      dynLite = rebuiltHard;
+      const sampleState = await startAudio(targetLite);
+      if (!audio) throw new Error('rebuild produced no audio rig');
+      for (const snap of loopsSnapshot) {
+        const recorder = recorderFor(snap.playerId);
+        if (!recorder) continue;
+        recorder.setLoopSteps(snap.steps);
+        if (snap.snap !== 1) recorder.setSnapSteps(snap.snap);
+        recorder.restoreEvents(snap.events);
+        if (snap.recording) recorder.start();
+      }
+      renderer.setLite(effLite());
+      applyPadTuning(state.padMode);
+      el.hostScreen.classList.toggle('is-lite', effLite());
+      paintLitePill();
+      if (!el.fxSheet.hidden) renderFxSliders();
+      renderInstCtl();
+      if (!el.masterSheet.hidden) renderMasterSliders();
+      renderDrumFx();
+      if (wasTransport) {
+        audio.engine.startTransport();
+        paintTransport(true);
+        // The rebuilt transport restarts at 0 — guests need a fresh anchor.
+        pulseNow(true);
+      } else {
+        paintTransport(false);
+      }
+      paintRecButton();
+      refreshLoops();
+      markAllLoopsDirty();
+      shareLoop();
+      flushPatch();
+      socket.broadcastState({ lite: effLite() });
+      resetAutoLiteBaseline();
+      showLiteToast(
+        targetLite ? 'audio glitches — switched to safe mode' : 'back to full sound',
+        targetLite ? backToFullAction() : null,
+      );
+      if (sampleState?.fallback) log('samples unavailable — synth drums', 'drums');
+      log(targetLite ? 'safe mode — lean graph, short pipeline' : 'full rig restored', 'lite');
+    } catch (error) {
+      log(`rebuild failed — ${error.message}`, 'lite');
+      showLiteToast('audio rebuild failed — tap Back to return to the role screen');
+    } finally {
+      rebuildBusy = false;
+    }
   }
 
   el.litePill?.addEventListener('click', (event) => {
@@ -2796,6 +2973,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   function setSnapSteps(steps) {
     const n = Math.round(Number(steps));
     state.snapSteps = n === 2 || n === 4 ? n : 1;
+    snapByPlayer.set('host', state.snapSteps);
     recorderFor('host')?.setSnapSteps(state.snapSteps);
     syncSnapRow();
   }
@@ -3735,14 +3913,16 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     }
   }
 
-  async function startAudio() {
+  /** `liteFlags` defaults to the entry tier — the in-place rebuild passes
+   * LITE (auto stage 2) or null (Back-to-full) explicitly. */
+  async function startAudio(liteFlags = lite) {
     if (audio) return null;
     // engine.start() resumes the AudioContext — when the gesture's
     // transient activation has expired (iOS), resume() pends forever and
     // the splash would sit on "Warming up" with no way out. Race the start
     // against a 3 s watchdog so the attempt is abandoned and the Start
     // button comes back instead.
-    const engine = new AudioEngine({ bpm: state.bpm, lite });
+    const engine = new AudioEngine({ bpm: state.bpm, lite: liteFlags });
     const starting = engine.start();
     const raced = await Promise.race([
       starting.then(
@@ -3763,16 +3943,16 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
     /** @type {{ drums?: DrumMachine, synth?: TouchSynth, bus?: ReturnType<typeof createInstrumentBus>, drumsFx?: ReturnType<typeof createDrumBus> }} */
     const partial = { engine };
     try {
-      partial.bus = createInstrumentBus(engine.tone, lite);
-      partial.drumsFx = createDrumBus(engine.tone, lite);
+      partial.bus = createInstrumentBus(engine.tone, liteFlags);
+      partial.drumsFx = createDrumBus(engine.tone, liteFlags);
       partial.drums = new DrumMachine(engine);
       partial.synth = new TouchSynth(engine, partial.bus, {
         root: state.root,
         scale: state.scale,
         mode: state.mode,
-        lite,
+        lite: liteFlags,
       });
-      partial.sampler = new PadSampler(engine, { params: state.sampleParams, lite });
+      partial.sampler = new PadSampler(engine, { params: state.sampleParams, lite: liteFlags });
       // The sampler sits outside the instrument bus so SOLO can mute
       // everything else without muting itself.
       partial.sampler.output.connect(engine.master);
@@ -3842,6 +4022,28 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       applyStoredEffects();
       applyMix();
       applyMasterFx({ prime: true });
+      // A rig built while soft lite is already on (?lite=soft, or a rebuild
+      // back onto a full context that should stay parked) must park its FX
+      // nodes immediately — they were constructed live, not parked.
+      if (dynLite && !liteFlags) {
+        audio.bus.setLite(true);
+        audio.engine.masterFx?.setLite(true);
+        audio.synth.setLite(true);
+        audio.sampler.setLite(true);
+        audio.engine.setLookAhead(0.05, 0.02);
+      }
+      /* iOS Safari parks the context as 'interrupted' (call/Siri banner)
+       * with no visibilitychange — drop held fingers immediately and let
+       * the next trusted gesture resume it. */
+      contextWatch?.();
+      contextWatch = engine.onContextState((ctxState) => {
+        if (ctxState === 'interrupted') {
+          audioInterrupted = true;
+          releaseHeldInputs();
+        } else if (ctxState === 'running') {
+          audioInterrupted = false;
+        }
+      });
       if (pendingHydrate) {
         // A jam loaded before "Start sound" lands here: recorders arm on the
         // live transport and the whole map ships to guests already joined.
@@ -3877,7 +4079,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
         'drums',
       );
       log(`Tone.js ${globalThis.Tone.version}, context ${engine.contextState} @ ${Math.round(engine.sampleRate / 100) / 10} kHz`, 'audio');
-      if (lite) log('lite mode — 24 kHz context, fewer voices, dry instruments, EQ drums, no 8-bit/wah', 'audio');
+      if (liteFlags) log('lite mode — own low-buffer context, fewer voices, dry instruments, EQ drums, no 8-bit/wah', 'audio');
       if (!AUTO_LITE_OFF) {
         resetAutoLiteBaseline();
         clearInterval(autoLiteTimer);
@@ -5049,8 +5251,10 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       applySnap(data.peerId, data.snap.scope, data.snap.instrument, data.snap.steps);
     }
     // A guest's record snap is private: it lands only on that peer's
-    // recorder — never state.snapSteps, never a broadcast.
+    // recorder — never state.snapSteps, never a broadcast. snapByPlayer
+    // keeps it for a mid-session rig rebuild (recorders are re-created).
     if (data.snapSteps !== undefined) {
+      snapByPlayer.set(data.peerId, data.snapSteps);
       recorderFor(data.peerId)?.setSnapSteps(data.snapSteps);
     }
     /* Cluster gestures from the strip — strictly the guest's own recorder. */
@@ -5539,6 +5743,23 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
   let parked = null;
   let parkGen = 0;
   let parkTimer = 0;
+  /** Raw-context 'statechange' unsubscribe — iOS 'interrupted' handling. */
+  let contextWatch = null;
+  /** True while the context sits 'interrupted' — the next gesture resumes. */
+  let audioInterrupted = false;
+  /** Last snap pick per player — guests' snaps arrive via {snapSteps} and
+   * must survive an in-place rig rebuild (recorders are re-created). */
+  const snapByPlayer = new Map();
+
+  /* An interrupted context (iOS call/Siri overlay) resumes only inside a
+   * user gesture — the first pointerdown after it lands. Capture phase so
+   * it fires ahead of the pad's own handlers. */
+  function tryResumeInterrupted() {
+    if (!audioInterrupted) return;
+    audioInterrupted = false;
+    void audio?.engine.resumeContext();
+  }
+  el.hostScreen?.addEventListener('pointerdown', tryResumeInterrupted, { capture: true });
 
   function forgetFingers() {
     hostPad.releaseHeld();
@@ -5751,6 +5972,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false }
       window.removeEventListener('pagehide', emergencySave);
       window.removeEventListener('pagehide', onWindowGone);
       window.removeEventListener('blur', onWindowGone);
+      el.hostScreen?.removeEventListener('pointerdown', tryResumeInterrupted, { capture: true });
+      contextWatch?.();
+      contextWatch = null;
       emergencySave();
       clearTimeout(autosaveTimer);
       autosaveTimer = 0;

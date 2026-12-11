@@ -683,6 +683,24 @@ input[type='range'] {
   pointer-events: none;
 }
 
+/* The auto-lite toast can carry one action (e.g. Back to full) — the toast
+ * itself takes no pointers; the button does. */
+.toast__action {
+  pointer-events: auto;
+  margin-left: 6px;
+  padding: 4px 12px;
+  border-radius: 9px;
+  border: 2px solid var(--ink);
+  background: var(--ink);
+  color: var(--bg);
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+.toast__action:active {
+  transform: translateY(1px);
+}
+
 /* ---------- Экран хоста ---------- */
 
 .screen--host {

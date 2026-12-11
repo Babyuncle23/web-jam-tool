@@ -138,8 +138,8 @@ function leaseOwnerOf(voiceId) {
   if (parts[0] === 'loop' || parts[0] === 'smp') return parts[1] || 'host';
   return parts[0] || 'host';
 }
-// Covers fetch AND decodeAudioData of the 1.9 MB beat wav — a slow 24 kHz
-// resample on a weak lite CPU eats most of this before the network finishes.
+// Covers fetch AND decodeAudioData of the 1.9 MB beat wav — decode on a
+// weak lite CPU eats most of this before the network finishes.
 const LOAD_TIMEOUT_MS = 12000;
 const CHOKE_SECONDS = 0.014;
 const GATE_RELEASE_SECONDS = 0.06;

@@ -1567,7 +1567,21 @@ export class PerformanceRecorder {
     const transport = this.#tone.getTransport();
     const ticksPerStep = (transport.PPQ || 192) / 4;
     const at = this.#engine?.audibleTime ? this.#engine.audibleTime() : this.#tone.immediate();
-    return transport.getTicksAtTime(at) / ticksPerStep;
+    const pos = transport.getTicksAtTime(at) / ticksPerStep;
+    // Dead-region guard: when `at` sits inside a stopped window or before a
+    // restart, getTicksAtTime resolves to the frozen pre-stop position —
+    // ordering the heard stamp ABOVE the live render position, which the
+    // trailing audible clock can never legitimately do. Fold that case back
+    // onto the live timeline by backing the lag off the render position, so
+    // a pre-start stamp goes negative and the capture clamps land it on 0.
+    const now = this.#tone.immediate();
+    const nowPos = transport.getTicksAtTime(now) / ticksPerStep;
+    if (pos > nowPos) {
+      const ticksPerSecond =
+        transport.frequency?.getValueAtTime?.(now) ?? ((transport.bpm?.value || 120) * (transport.PPQ || 192)) / 60;
+      return nowPos - ((now - at) * ticksPerSecond) / ticksPerStep;
+    }
+    return pos;
   }
 
   /**

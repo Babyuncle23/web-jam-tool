@@ -136,8 +136,9 @@ try {
   console.log('lite kalimba fx sliders:', JSON.stringify(kalimbaFx));
   if (kalimbaFx.fx.includes('reverse')) errors.push('lite host: kalimba still shows reverse');
 
-  // The deeper cuts: 24 kHz context, wide lookAhead. The drums are the
-  // tradeoff — lite loads the full 808 kit just like the full rig.
+  // The deeper cuts: own pooled context (device rate, ~14 ms output buffer)
+  // and a widened lookAhead window. The drums are the tradeoff — lite loads
+  // the full 808 kit just like the full rig.
   const liteAudio = await lite.evaluate(`({
     rate: globalThis.__jam?.audio?.engine?.sampleRate,
     lookAhead: globalThis.__jam?.audio?.engine?.tone?.getContext?.().lookAhead,
@@ -146,8 +147,8 @@ try {
     kick: globalThis.__jam?.audio?.drums?.sampleState?.tracks?.kick,
   })`);
   console.log('lite audio:', JSON.stringify(liteAudio));
-  if (!(liteAudio.rate > 0 && liteAudio.rate <= 24000)) errors.push(`lite host: sampleRate ${liteAudio.rate}, expected ≤24000`);
-  if (!(liteAudio.lookAhead >= 0.04)) errors.push(`lite host: lookAhead ${liteAudio.lookAhead}, expected ≥0.04`);
+  if (!(liteAudio.rate > 0)) errors.push(`lite host: sampleRate ${liteAudio.rate}, expected a live device rate`);
+  if (!(liteAudio.lookAhead >= 0.055)) errors.push(`lite host: lookAhead ${liteAudio.lookAhead}, expected ~0.06`);
   if (liteAudio.usingSamples !== true) errors.push('lite host: drum samples did not load');
   if (liteAudio.openhat !== 'sample') errors.push('lite host: the 808 open-hat sample did not load');
   if (liteAudio.kick !== 'sample') errors.push('lite host: kick should play the 808 sample');

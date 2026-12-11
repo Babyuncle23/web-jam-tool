@@ -296,6 +296,9 @@ export async function createControllerView({ code, name } = {}) {
 
   function unlock() {
     state.audioReady = true;
+    // A host:state pack can land before the pad is constructed — the
+    // pending unlock replays right after it exists.
+    if (!pad) return;
     pad.setLocked(false);
     el.pad.classList.remove('is-locked');
     setControlEnabled(el.loop, true);
@@ -315,7 +318,7 @@ export async function createControllerView({ code, name } = {}) {
     el.splashError.hidden = false;
     el.splashError.textContent = message;
     el.splashDetail.textContent = 'The host could not start audio. Touches stay off until the host tries again.';
-    pad.setLocked(true);
+    pad?.setLocked(true);
     setControlEnabled(el.loop, false);
     setControlEnabled(el.loopClear, false);
     setControlEnabled(el.notes, false);
@@ -1113,6 +1116,14 @@ export async function createControllerView({ code, name } = {}) {
   /** The docked strip — assigned far below (after the pad exists); early
      wire pulses reach applyPulseStep first, so this must not be TDZ-bound. */
   let strip = null;
+  /** The TouchPad itself — a host:state pack landing mid-init reaches
+     unlock()/applyPadTuning() before the constructor below runs. */
+  let pad = null;
+  /** Same hazard: syncCueChrome()/syncFxModeChips() read these on packs
+     that can beat the DOM wiring at the bottom of this function. */
+  let padFxChip = null;
+  let padSamplerChip = null;
+  let fxModes = null;
   /** Same for the Lite FX playhead elements — built below, ticked by the
      pulse path that can run first. */
   let fxPlayhead = null;
@@ -1573,6 +1584,7 @@ export async function createControllerView({ code, name } = {}) {
    * moves) only gets a CPU budget. state.lite is the host-advertised flag.
    */
   function applyPadTuning(mode) {
+    if (!pad) return; // mid-init wire pack — re-runs post-construction below
     const tier = state.lite ? 'soft' : 'full';
     const throttle = mode === 'fx'
       ? { full: 12, soft: 16 }[tier]
@@ -1594,7 +1606,7 @@ export async function createControllerView({ code, name } = {}) {
   function setPadMode(next) {
     const mode = ['fx', 'sampler'].includes(next) ? next : 'notes';
     if (mode === state.padMode) return;
-    pad.releaseHeld();
+    pad?.releaseHeld();
     fxFingers.clear();
     // releaseAll() ends a held SOLO — the up edge still reaches the host.
     samplerUi.releaseAll();
@@ -1945,7 +1957,7 @@ export async function createControllerView({ code, name } = {}) {
     };
   }
 
-  const pad = new TouchPad(el.pad, {
+  pad = new TouchPad(el.pad, {
     locked: true,
     onStart: (point) => {
       if (state.padMode === 'sampler') return;
@@ -1996,6 +2008,9 @@ export async function createControllerView({ code, name } = {}) {
     },
   });
   applyPadTuning(state.padMode);
+  // A host:state pack that beat the constructor leaves audioReady armed —
+  // replay the unlock so the pad unlatches and the splash clears.
+  if (state.audioReady) unlock();
 
   /* ---------- Cue: private practice — local sound, nothing loud on the wire ---------- */
 
@@ -2400,7 +2415,7 @@ export async function createControllerView({ code, name } = {}) {
 
   /** Roll/Grit/Dub rail — mirrors the host's FX mode, and a tap re-requests
    * it back over the control channel (host rebroadcasts for everyone). */
-  const fxModes = document.createElement('div');
+  fxModes = document.createElement('div');
   fxModes.className = 'fx-modes';
   fxModes.hidden = true;
   for (const mode of FX_MODES) {
@@ -2424,6 +2439,7 @@ export async function createControllerView({ code, name } = {}) {
   el.pad.before(fxPlayhead);
 
   function syncFxModeChips() {
+    if (!fxModes) return; // pack-driven setFxMode before the rail exists — the end-of-init syncChrome repaints it
     fxModes.querySelectorAll('.fx-mode').forEach((chip) => {
       chip.classList.toggle('is-picked', chip.dataset.fxmode === state.masterFx.mode);
     });
@@ -2672,8 +2688,8 @@ export async function createControllerView({ code, name } = {}) {
   el.instPrev.replaceChildren(chipIcon('prev'));
   el.instNext.replaceChildren(chipIcon('next'));
   const padNotesChip = el.padMode?.querySelector('[data-padmode="notes"]');
-  const padFxChip = el.padMode?.querySelector('[data-padmode="fx"]');
-  const padSamplerChip = el.padMode?.querySelector('[data-padmode="sampler"]');
+  padFxChip = el.padMode?.querySelector('[data-padmode="fx"]');
+  padSamplerChip = el.padMode?.querySelector('[data-padmode="sampler"]');
   if (padNotesChip) paintIconButton(padNotesChip, 'notes', 'Keys');
   if (padFxChip) paintIconButton(padFxChip, 'scissors', 'FX');
   if (padSamplerChip) paintIconButton(padSamplerChip, 'sampler', 'SMP');

@@ -44,13 +44,13 @@ export const LITE = {
   lowPolyphony: true, // smaller voice pools: pad 8, organ 8, kalimba 4, synth 6 (synth.js)
   singleFat: true, // fat oscillators drop to count 1 — no ×3 oscillators per note (pad, bass)
   reducedFx: true, // instruments run dry — only the bass cutoff keeps a node; no convolvers at all
-  lowSampleRate: true, // Lite runs its own pooled AudioContext (device rate — a forced 24 kHz loses the AAudio fast path on Android) (engine.js)
-  wideLookAhead: true, // context lookAhead 0.05 s instead of 0.02 — fewer scheduler wake-ups, more jitter headroom
+  ownContext: true, // Lite runs its own pooled AudioContext — device rate, ~14 ms output buffer, hardware-size quanta (engine.js)
+  wideLookAhead: true, // context lookAhead 0.06 s / updateInterval 0.025 — fewer scheduler wake-ups, more jitter headroom
   lowDpi: true, // the pad canvas is capped at 1.5× device pixels — a 3× phone paints ~4× fewer pixels (touch-pad.js)
   shortTails: true, // pad release 1.4 s instead of 2.2 s — released voices go quiet sooner (synth.js)
   coarseTouch: true, // host pad moves throttle to ~21 Hz — fewer retriggers and repaints per slide (touch-pad.js)
   cheapViz: true, // pad renderer: desync canvas, baked note layer, flat finger dot, ~30 fps paint cap (touch-pad.js)
-  oneDynamics: true, // one post-FX compressor does the compressor+limiter job — one DynamicsProcessor fewer (engine.js)
+  oneDynamics: true, // preGain + zero-delay soft-clip shaper replaces compressor+limiter — no lookahead anywhere (engine.js)
 };
 
 /**
@@ -708,8 +708,17 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
     out.connect(post);
     return { grab, delay, fb, out, armedAt: rawContext.currentTime };
   };
-  const bankA = makeBank();
-  const bankB = makeBank();
+  /** Delay lines bill the render thread every quantum just by existing —
+   * an idle session never touches the FX pad, so both banks materialize on
+   * the first FX gesture (mode tap, filter touch, division pick, hold)
+   * instead of at startAudio. A first-ever instant hold loops only the ms
+   * it managed to record — after that the standby bank records ahead. */
+  let bankA = null;
+  let bankB = null;
+  const ensureBanks = () => {
+    bankA ??= makeBank();
+    bankB ??= makeBank();
+  };
 
   const cutDry = new tone.Gain(1);
   const cutWet = new tone.Gain(0);
@@ -873,13 +882,16 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
   };
 
   /** Idle retap: both banks are silent, so both taps re-seat to the current
-   * slice — engage and the first switch then never touch a sounding bank. */
+   * slice — engage and the first switch then never touch a sounding bank.
+   * Lazy banks: nothing to retap until the first FX gesture builds them. */
   const rearmIdle = (now) => {
+    if (!bankA || !bankB) return;
     const slice = sliceLength();
     for (const bank of [bankA, bankB]) armBank(bank, slice, now);
   };
 
   const engage = () => {
+    ensureBanks();
     const now = tone.immediate();
     try {
       // A bank re-engaged within one slice of its own release only holds the
@@ -964,6 +976,7 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
     setDivision(next) {
       const name = REPEAT_ORDER.includes(next) ? next : REPEAT_ORDER[Math.round(Number(next))] || '16n';
       division = REPEAT_ORDER.includes(name) ? name : '16n';
+      ensureBanks();
       if (held) switchBank();
       else rearmIdle(tone.immediate());
       return division;
@@ -988,6 +1001,7 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
     },
     /** 0 bypasses the lowpass. Higher amounts close it from bright to dark. */
     setCutoff(amount) {
+      ensureBanks();
       const value = clampFx(amount);
       cutAmount = value;
       if (value < 0.001) {
@@ -1004,6 +1018,7 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
     },
     /** 0 bypasses the highpass. Higher amounts thin the lows out. */
     setHipass(amount) {
+      ensureBanks();
       const value = clampFx(amount);
       hpAmount = value;
       if (value < 0.001) {
@@ -1092,6 +1107,7 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
       const name = FX_MODES.includes(next) ? next : 'roll';
       if (name === fxMode) return fxMode;
       fxMode = name;
+      ensureBanks();
       if (held) release();
       this.setCrush(0);
       this.setWah(0);
@@ -1124,7 +1140,7 @@ export function createMasterFx(tone, bpm = 96, lite = null) {
     dispose() {
       release();
       for (const bank of [bankA, bankB]) {
-        for (const part of [bank.grab, bank.delay, bank.fb, bank.out]) part?.dispose?.();
+        for (const part of [bank?.grab, bank?.delay, bank?.fb, bank?.out]) part?.dispose?.();
       }
       for (const node of [input, output, live, post, cutDry, cutWet, cutoffIn, cutoff, hipassIn, hpWet, hipass, crushDry, crushWet, crushIn, crusher, wahDry, wahWet, wahIn, wahLift, wah]) {
         node?.dispose?.();

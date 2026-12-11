@@ -230,7 +230,9 @@ function diff(before, after, name) {
     forcedLayoutMs: Number(((after.loaf?.forcedMs ?? 0) - (before.loaf?.forcedMs ?? 0)).toFixed(1)),
     audioNodesCreated: after.audioNodes - before.audioNodes,
     audioUnderruns: underrun(after, 'underrunEvents') == null ? null : underrun(after, 'underrunEvents') - (underrun(before, 'underrunEvents') ?? 0),
-    audioUnderrunMs: underrun(after, 'underrunDuration') == null ? null : Number((underrun(after, 'underrunDuration') - (underrun(before, 'underrunDuration') ?? 0)).toFixed(1)),
+    // AudioPlaybackStats.underrunDuration is SECONDS (spec unit — the legacy
+    // ms-unit playoutStats was removed in M147).
+    audioUnderrunSec: underrun(after, 'underrunDuration') == null ? null : Number((underrun(after, 'underrunDuration') - (underrun(before, 'underrunDuration') ?? 0)).toFixed(2)),
     baseLatencyMs: after.audio?.baseLatency == null ? null : Number((after.audio.baseLatency * 1000).toFixed(1)),
     quantumSize: after.audio?.quantum ?? null,
     domNodes: after.Nodes,
