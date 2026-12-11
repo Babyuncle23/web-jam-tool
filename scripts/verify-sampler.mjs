@@ -480,18 +480,55 @@ check(
 );
 await host.click('#host-sample-edit'); // edit → off
 
-// A gate voice that rings out on its own must clear its sounding flag —
-// the pad follows onVoice, so a stuck flag kept it lit after the buffer
-// ended (Tone reports state 'started' inside the natural-end onstop, which
-// the restart guard used to swallow).
-await host.evaluate(() => { globalThis.__jam.audio.sampler.trigger('scratch105', { id: 'probe:ring' }); });
-await new Promise((r) => setTimeout(r, 120));
+// --- True hold: an OMG press past the 3.6 s buffer end must keep sounding
+// and keep the pad lit — the looped gate replaced "play the file once".
+// Finger-up then cuts the voice and unlits the pad. ---
+await host.evaluate(() => { globalThis.__spy.releases = 0; });
+const omgHold = await padBox(host, '#host-sampler .sampler-pad[data-sample="omg"]');
+await host.mouse.move(omgHold.x + omgHold.width / 2, omgHold.y + omgHold.height / 2);
+await host.mouse.down();
+await new Promise((r) => setTimeout(r, 4700));
+const heldLong = await host.evaluate(() => ({
+  sounding: globalThis.__jam.audio.sampler.soundingIds.includes('omg'),
+  lit: document.querySelector('#host-sampler .sampler-pad[data-sample="omg"]').classList.contains('is-lit'),
+}));
+check('host: OMG press-and-hold sustains past the 3.6 s buffer', heldLong.sounding === true && heldLong.lit === true, JSON.stringify(heldLong));
+await host.mouse.up();
+await new Promise((r) => setTimeout(r, 500));
+const afterHold = await host.evaluate(() => ({
+  sounding: globalThis.__jam.audio.sampler.soundingIds.includes('omg'),
+  lit: document.querySelector('#host-sampler .sampler-pad[data-sample="omg"]').classList.contains('is-lit'),
+  releases: globalThis.__spy.releases,
+}));
+check('host: OMG release ends the hold and unlits', afterHold.sounding === false && afterHold.lit === false && afterHold.releases >= 1, JSON.stringify(afterHold));
+
+// --- Keyboard click (detail 0) on a gate pad: no finger-up ever arrives,
+// so the grid arms a bounded preview — the voice must self-release ~1.2 s
+// later instead of droning on the loop forever. ---
+await host.evaluate(() => { globalThis.__spy.releases = 0; });
+await host.evaluate(() => document.querySelector('#host-sampler .sampler-pad[data-sample="omg"]').click());
+await new Promise((r) => setTimeout(r, 350));
+const keyMid = await host.evaluate(() => globalThis.__jam.audio.sampler.soundingIds.includes('omg'));
+await new Promise((r) => setTimeout(r, 1900)); // 1.2 s arm + release ramp + margin
+const keyDone = await host.evaluate(() => ({
+  sounding: globalThis.__jam.audio.sampler.soundingIds.includes('omg'),
+  releases: globalThis.__spy.releases,
+}));
+check('host: keyboard click starts the gate preview', keyMid === true);
+check('host: keyboard click self-releases (bounded preview)', keyDone.sounding === false && keyDone.releases >= 1, JSON.stringify(keyDone));
+
+// A looping gate voice now outlives its buffer — it must stay sounding and
+// lit past the 2.16 s file end, then clear on release (the pad follows
+// onVoice; a stuck flag kept it lit forever once).
+await host.evaluate(() => { globalThis.__jam.audio.sampler.trigger('scratch105', { id: 'smp:host:scratch105:ring' }); });
+await new Promise((r) => setTimeout(r, 2500)); // past the buffer end
 const ringing = await host.evaluate(() => ({
   sounding: globalThis.__jam.audio.sampler.sounding,
   lit: document.querySelector('#host-sampler .sampler-pad[data-sample="scratch105"]').classList.contains('is-lit'),
 }));
+await host.evaluate(() => { globalThis.__jam.audio.sampler.releasePad('scratch105'); });
 const ringDone = await host
-  .waitForFunction(() => globalThis.__jam.audio.sampler.sounding === false, { timeout: 20000 })
+  .waitForFunction(() => globalThis.__jam.audio.sampler.sounding === false, { timeout: 6000 })
   .then(() =>
     host.evaluate(() => ({
       sounding: globalThis.__jam.audio.sampler.sounding,
@@ -499,7 +536,7 @@ const ringDone = await host
     })),
   )
   .catch(() => ({ sounding: true, lit: true, timeout: true }));
-check('host: gate voice unlits after the buffer rings out', ringing.sounding === true && ringing.lit === true && ringDone.sounding === false && ringDone.lit === false, JSON.stringify({ ringing, ringDone }));
+check('host: gate voice loops past buffer end, unlits on release', ringing.sounding === true && ringing.lit === true && ringDone.sounding === false && ringDone.lit === false, JSON.stringify({ ringing, ringDone }));
 
 // --- Gate recording: quantized start, unquantized real hold length. ---
 // (The loop keeps replaying recorded one-shots — `sounding` can't prove a
@@ -559,7 +596,7 @@ const leakProbe = await host.evaluate(async () => {
   const analyser = new globalThis.Tone.Analyser('waveform', 256);
   s.output.connect(analyser);
   const level = () => Math.max(...[...analyser.getValue()].map(Math.abs));
-  for (let i = 0; i < 4; i += 1) s.trigger('omg', { id: `leak:${i}` });
+  for (let i = 0; i < 4; i += 1) s.trigger('omg', { id: `smp:host:omg:leak${i}` });
   await new Promise((r) => setTimeout(r, 300)); // let any stale onstop land
   const before = { level: level(), sounding: s.sounding };
   s.releasePad('omg');

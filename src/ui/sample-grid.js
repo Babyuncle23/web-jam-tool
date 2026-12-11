@@ -80,6 +80,9 @@ export function createSampleGrid(
   const playTimers = new Map();
   /** pointerId → { kind:'solo'|'hit', pad } */
   const held = new Map();
+  /** sampleId → auto-release timer for keyboard clicks (detail 0) on gate
+   * pads: no finger-up ever arrives, so a looped gate would drone forever. */
+  const keyGateTimers = new Map();
   let soloRemote = false;
 
   /** truthy = the edit layer, driven by the view. */
@@ -412,6 +415,12 @@ export function createSampleGrid(
       else if (entry.kind === 'hit' && entry.pad?.dataset.sample) gates.add(entry.pad.dataset.sample);
       litState(entry.pad);
     }
+    // A blur must not strand a keyboard-armed preview either.
+    for (const [id, timer] of [...keyGateTimers.entries()]) {
+      clearTimeout(timer);
+      keyGateTimers.delete(id);
+      gates.add(id);
+    }
     for (const id of gates) {
       if (sampleMode(id) === 'gate') onRelease?.(id);
     }
@@ -494,6 +503,10 @@ export function createSampleGrid(
         setTimeout(() => pad.classList.remove('is-bump'), 160);
         return;
       }
+      // A real press supersedes a keyboard-armed auto-release — its timer
+      // firing mid-hold would cut this finger's voice too.
+      clearTimeout(keyGateTimers.get(sampleId));
+      keyGateTimers.delete(sampleId);
       if (editing()) {
         // A tap picks the sample for the panel and auditions it. Gate pads
         // keep their hold-to-play feel while previewing — the finger lift
@@ -528,6 +541,19 @@ export function createSampleGrid(
       onInteract?.();
       if (editing()) selectSample(pad.dataset.sample, { audition: true });
       else onHit?.(pad.dataset.sample);
+      // A keyboard click has no hold: with the buffer looped, an unending
+      // gate would drone forever — arm a bounded preview instead.
+      const sampleId = pad.dataset.sample;
+      if (sampleMode(sampleId) === 'gate') {
+        clearTimeout(keyGateTimers.get(sampleId));
+        keyGateTimers.set(
+          sampleId,
+          setTimeout(() => {
+            keyGateTimers.delete(sampleId);
+            onRelease?.(sampleId);
+          }, 1200),
+        );
+      }
     });
 
     pads.push(pad);
@@ -621,6 +647,7 @@ export function createSampleGrid(
       window.removeEventListener('pointercancel', endNameGate);
       for (const timer of flashTimers.values()) clearTimeout(timer);
       for (const timer of playTimers.values()) clearTimeout(timer);
+      for (const timer of keyGateTimers.values()) clearTimeout(timer);
       if (padBoxEl) {
         padBoxEl.style.removeProperty('max-height');
         padBoxEl.style.removeProperty('min-height');

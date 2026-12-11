@@ -222,6 +222,9 @@ export class PadSampler {
   #voices = new Map();
   /** owner → generation: silence()/releaseOwner() bump it; leases written before the bump report stale. */
   #ownerGen = new Map();
+  /** Sequence for fallback leases on voiceId-less gate hits — every looped
+   * slot must stay addressable or it becomes an unkillable drone. */
+  #anonSeq = 0;
   /** Called with the sample id each time a pad actually sounds. */
   onFire = null;
   /** Called (sampleId, sounding) when a gate pad starts or stops sounding —
@@ -740,6 +743,16 @@ export class PadSampler {
         slot.loopStart = loopStart;
         slot.loopEnd = loopEnd;
         pad.lastSync = { offset, loopStart, loopEnd };
+      } else if (pad.spec.mode === 'gate') {
+        // A held gate pad loops the whole post-onset buffer — without this a
+        // hold simply played the file once and died at buffer end (omg 3.6s,
+        // scratch105 2.2s) while the finger was still down.
+        source.loop = true;
+        source.loopStart = pad.offset;
+        source.loopEnd = buffer.duration;
+        slot.looping = true;
+        slot.loopStart = pad.offset;
+        slot.loopEnd = buffer.duration;
       } else {
         slot.looping = false;
       }
@@ -779,6 +792,12 @@ export class PadSampler {
         player.loopStart = loopStart;
         player.loopEnd = loopEnd;
         pad.lastSync = { offset, loopStart, loopEnd };
+      } else if (pad.spec.mode === 'gate') {
+        // Same hold contract on the grain engine: loop the post-onset buffer
+        // so the voice sustains until a real release.
+        player.loop = true;
+        player.loopStart = pad.offset;
+        player.loopEnd = pad.buffer.duration;
       } else if (player.loop) {
         player.loop = false;
       }
@@ -795,11 +814,17 @@ export class PadSampler {
     }
     slot.startedAt = when;
     slot.sounding = true;
-    if (voiceId) {
-      slot.voiceId = voiceId;
-      const owner = leaseOwnerOf(voiceId);
-      const kind = String(voiceId).startsWith('loop:') ? 'loop' : pad.spec.mode === 'gate' ? 'live' : 'oneshot';
-      this.#voices.set(voiceId, {
+    // A voiceId-less gate hit still gets a killable lease: with the buffer
+    // looped, a '' id slot would drone forever — owner-scoped releases can't
+    // see it, and only stopAll would end it. Owner 'host' — the page-local
+    // owner, exempt from the watchdog's guest TTL; any other owner would be
+    // dead-owned at the next sweep and the hit would cut almost instantly.
+    const leaseId = voiceId ?? (pad.spec.mode === 'gate' ? `smp:host:${id}:anon${this.#anonSeq++}` : null);
+    if (leaseId) {
+      slot.voiceId = leaseId;
+      const owner = leaseOwnerOf(leaseId);
+      const kind = String(leaseId).startsWith('loop:') ? 'loop' : pad.spec.mode === 'gate' ? 'live' : 'oneshot';
+      this.#voices.set(leaseId, {
         pad: id,
         slot,
         owner,

@@ -300,14 +300,19 @@ function makeStrip(scrollEl, note, midi, row, duration, seg, { steps, stepPx, ro
      same stacking the old sort produced, with no layout work. */
   const ownStrip = strip.dataset.instrument === scrollEl.__instrument;
   strip.style.setProperty('--strip-z', String(ownStrip ? 10 + Math.max(0, 64 - Math.round(duration)) : 2));
+  // Foreign-instrument strips render as dimmed context only — CSS turns off
+  // their hit-testing so taps/drags land on the grid (place/pan) and their
+  // resize grips can't be grabbed. A slightly taller strip peeks a 2 px edge
+  // out from under a same-cell note of the viewed instrument.
+  if (!ownStrip) strip.classList.add('is-foreign');
   if (note.owner && owner && note.owner !== owner) strip.classList.add('is-remote');
   if (scrollEl.__selected?.has(note.voiceId)) strip.classList.add('is-selected');
   if (seg.part !== 'main') strip.classList.add(`roll__note--${seg.part}`);
   const width = Math.max(stepPx - 2, seg.len * stepPx - 2);
   strip.style.left = `${seg.start * stepPx + 1}px`;
   strip.style.width = `${width}px`;
-  strip.style.top = `${row * rowPx + 3}px`;
-  strip.style.height = `${Math.max(6, rowPx - 6)}px`;
+  strip.style.top = `${row * rowPx + (ownStrip ? 3 : 1)}px`;
+  strip.style.height = `${Math.max(6, rowPx - (ownStrip ? 6 : 2))}px`;
   strip.style.background = colorFor(note);
   strip.textContent = lane ? lane.label : midiToName(midi);
   if (rowPx < 20) strip.classList.add('is-tiny');
@@ -788,6 +793,9 @@ function bindPan(scrollEl) {
 function bindResize(grip, strip, note, duration, steps, onResize) {
   grip.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
+    // Foreign strips are inert already (pointer-events:none); this guards the
+    // synthetic-event path — a foreign note must never resize.
+    if (strip.dataset.instrument !== grip.closest('.roll')?.__instrument) return;
     event.stopPropagation();
     event.preventDefault();
     const rollEl = grip.closest('.roll');
@@ -975,13 +983,18 @@ function bindAudition(el, midi, onAudition) {
       el.removeEventListener('pointercancel', end);
       window.removeEventListener('pointerup', end);
       window.removeEventListener('pointercancel', end);
+      window.removeEventListener('blur', gone);
       onAudition?.({ down: false, midi, pointerId: event.pointerId });
     };
+    // A window blur can swallow the pointerup entirely — close the audition
+    // with a synthetic end so the preview voice never pins open.
+    const gone = () => end({ pointerId: event.pointerId });
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
     // If pointer capture fails, a release outside the strip would never reach it.
     window.addEventListener('pointerup', end);
     window.addEventListener('pointercancel', end);
+    window.addEventListener('blur', gone);
   });
   const quiet = (event) => event.preventDefault();
   el.addEventListener('contextmenu', quiet);

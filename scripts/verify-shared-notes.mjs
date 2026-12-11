@@ -258,6 +258,136 @@ try {
   console.log('  wrapped note halves:', halves.parts, '| tail tap removes both:', wrapGone.ok);
   if (!halves.ok || !wrapGone.ok) throw new Error('wrapped-note split regression');
 
+  // ---- Foreign-instrument strips are inert context ----
+  // A note of another instrument paints dimmed + pointer-events:none so taps,
+  // drags and resize grips fall through to the grid — while same-instrument
+  // strips (own or remote) keep editing normally.
+  const foreignSetup = await host.evaluate(() => {
+    const tape = document.getElementById('host-note-tape');
+    const instrument = tape.__instrument || 'pad';
+    // An in-scale row guaranteed by degree:0 (the root) — the strip must be
+    // hittable, so pick a step that no strip already occupies.
+    const occupied = new Set([...tape.querySelectorAll('.roll__note')].map((s) => Number(s.dataset.step)));
+    let step = 12;
+    while (occupied.has(step) && step < 30) step += 2;
+    const voiceId = globalThis.__jam
+      .loopFor('host')
+      .addNote({ step, duration: 2, x: 0.5, y: 0.55, instrument: 'bass', degree: 0 });
+    document.getElementById('btn-notes').click(); // re-paint path
+    return { voiceId, step, instrument };
+  });
+  await sleep(300);
+  const foreignMeta = await host.evaluate(({ voiceId }) => {
+    const strip = [...document.querySelectorAll('#host-note-tape .roll__note')].find((s) => s.dataset.voice === voiceId);
+    if (!strip) return { found: false };
+    const cs = getComputedStyle(strip);
+    return {
+      found: true,
+      foreign: strip.classList.contains('is-foreign'),
+      pe: cs.pointerEvents,
+      opacity: Number(cs.opacity),
+      z: cs.zIndex,
+    };
+  }, foreignSetup);
+  if (!foreignMeta.found) throw new Error('foreign bass strip did not render');
+  if (!(foreignMeta.foreign && foreignMeta.pe === 'none' && foreignMeta.opacity < 0.8))
+    throw new Error(`foreign strip must be is-foreign + pointer-events:none + dimmed: ${JSON.stringify(foreignMeta)}`);
+
+  // Own-instrument strips (incl. a remote player's) must NOT be foreign.
+  const ownMeta = await host.evaluate((instrument) => {
+    const own = [...document.querySelectorAll('#host-note-tape .roll__note')].find((s) => s.dataset.instrument === instrument);
+    if (!own) return { found: false };
+    return {
+      found: true,
+      foreign: own.classList.contains('is-foreign'),
+      remote: own.classList.contains('is-remote'),
+      pe: getComputedStyle(own).pointerEvents,
+    };
+  }, foreignSetup.instrument);
+  if (!ownMeta.found || ownMeta.foreign || ownMeta.pe !== 'auto')
+    throw new Error(`own-instrument strip wrongly inert: ${JSON.stringify(ownMeta)}`);
+
+  // A real tap on the foreign strip passes through to the grid: it places a
+  // note of the VIEWED instrument in that cell and deletes nothing.
+  const beforeTap = await host.evaluate(({ voiceId }) => {
+    const notes = globalThis.__jam.loopFor('host').notes();
+    const strip = [...document.querySelectorAll('#host-note-tape .roll__note')].find((s) => s.dataset.voice === voiceId);
+    strip.scrollIntoView({ block: 'center', inline: 'center' });
+    const r = strip.getBoundingClientRect();
+    return {
+      total: notes.length,
+      bass: notes.find((n) => n.voiceId === voiceId),
+      x: r.left + r.width / 2,
+      y: r.top + r.height / 2,
+    };
+  }, foreignSetup);
+  await host.mouse.click(beforeTap.x, beforeTap.y);
+  const afterTap = await pollExpr(host, `(() => {
+    const notes = globalThis.__jam.loopFor('host').notes();
+    const bassAlive = notes.some((n) => n.voiceId === ${JSON.stringify(foreignSetup.voiceId)});
+    const placed = notes.filter((n) => n.instrument === ${JSON.stringify(foreignSetup.instrument)} && n.voiceId !== ${JSON.stringify(foreignSetup.voiceId)});
+    return { ok: bassAlive && placed.length >= 1 && notes.length === ${beforeTap.total} + 1, bassAlive, total: notes.length, placed: placed.map((n) => n.step) };
+  })()`);
+  console.log('  tap on foreign strip places own note:', JSON.stringify(afterTap.placed));
+
+  // Synthetic grip drag on the foreign strip is doubly inert (CSS + JS guard).
+  const foreignGrip = await host.evaluate(({ voiceId }) => {
+    const strip = [...document.querySelectorAll('#host-note-tape .roll__note')].find((s) => s.dataset.voice === voiceId);
+    const grip = strip?.querySelector('.roll__resize');
+    if (!grip) return { grip: false };
+    const before = Number(strip.dataset.duration);
+    const r = grip.getBoundingClientRect();
+    grip.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 21, button: 0, clientX: r.left + 4, clientY: r.top + 4, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 21, button: 0, clientX: r.left + 4 + 120, clientY: r.top + 4, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 21, button: 0, clientX: r.left + 4 + 120, clientY: r.top + 4, bubbles: true }));
+    return { grip: true, before, after: Number(strip.dataset.duration) };
+  }, foreignSetup);
+  if (!foreignGrip.grip || foreignGrip.before !== foreignGrip.after)
+    throw new Error(`foreign grip resized its note: ${JSON.stringify(foreignGrip)}`);
+
+  // Switching the viewed instrument flips is-foreign immediately: the bass
+  // strip becomes editable (tap deletes it) and pad strips turn inert.
+  await host.evaluate(() => {
+    for (let i = 0; i < 8; i += 1) {
+      if (document.getElementById('host-note-tape').__instrument === 'bass') return;
+      document.getElementById('host-inst-next')?.click();
+    }
+  });
+  const flipped = await pollExpr(host, `(() => {
+    const tape = document.getElementById('host-note-tape');
+    const bass = [...tape.querySelectorAll('.roll__note')].find((s) => s.dataset.voice === ${JSON.stringify(foreignSetup.voiceId)});
+    const pad = [...tape.querySelectorAll('.roll__note')].find((s) => s.dataset.instrument === ${JSON.stringify(foreignSetup.instrument)});
+    return {
+      ok: tape.__instrument === 'bass' && bass && !bass.classList.contains('is-foreign') && pad && pad.classList.contains('is-foreign'),
+      inst: tape.__instrument,
+      bassForeign: bass?.classList.contains('is-foreign'),
+      padForeign: pad?.classList.contains('is-foreign'),
+    };
+  })()`);
+  console.log('  instrument switch flipped is-foreign:', JSON.stringify(flipped));
+
+  // Now editable: a tap on the bass strip deletes it.
+  await host.evaluate(({ voiceId }) => {
+    const strip = [...document.querySelectorAll('#host-note-tape .roll__note')].find((s) => s.dataset.voice === voiceId);
+    strip.scrollIntoView({ block: 'center', inline: 'center' });
+    const r = strip.getBoundingClientRect();
+    strip.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 22, button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true }));
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 22, button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true }));
+  }, foreignSetup);
+  const bassGone = await pollExpr(host, `(() => ({
+    ok: !globalThis.__jam.loopFor('host').notes().some((n) => n.voiceId === ${JSON.stringify(foreignSetup.voiceId)}),
+  }))()`);
+  console.log('  foreign→own strip editable after switch:', bassGone.ok);
+
+  // Back to the original view so later suites see the expected instrument.
+  await host.evaluate((instrument) => {
+    for (let i = 0; i < 8; i += 1) {
+      if (document.getElementById('host-note-tape').__instrument === instrument) return;
+      document.getElementById('host-inst-next')?.click();
+    }
+  }, foreignSetup.instrument);
+  await sleep(250);
+
   const serious = errors.filter((line) => /pageerror|TypeError|ReferenceError|is not a function/i.test(line));
   if (serious.length) throw new Error(serious.join('\n'));
 

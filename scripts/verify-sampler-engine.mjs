@@ -90,7 +90,18 @@ const installBeatSpy = (page) =>
     globalThis.__beatSpy = [];
     const orig = s.trigger.bind(s);
     s.trigger = (id, opts) => {
-      globalThis.__beatSpy.push({ id, voiceId: opts?.id, phase: opts?.phase, cycle: opts?.cycle, at: opts?.time ?? globalThis.Tone.immediate() });
+      globalThis.__beatSpy.push({
+        id,
+        voiceId: opts?.id,
+        phase: opts?.phase,
+        cycle: opts?.cycle,
+        at: opts?.time ?? globalThis.Tone.immediate(),
+        // Live hits phase off audibleTime() — the speaker clock — which on a
+        // high-latency output sits latency+lookAhead behind immediate().
+        // Comparing sess at 'at' would read that pipeline gap as a grid
+        // error, so the check samples sess on the same clock the phase did.
+        aud: opts?.time == null ? globalThis.__jam.audio.engine.audibleTime() : null,
+      });
       return orig(id, opts);
     };
   })()`);
@@ -111,7 +122,7 @@ const phaseLockErr = (page, prefix) =>
     const ticksPerStep = (tr.PPQ || 192) / 4;
     const stepSec = 15 / (tr.bpm.value || 96);
     const cycle = Number.isFinite(hit.cycle) && hit.cycle > 0 ? hit.cycle : steps * stepSec;
-    const sess = ((((tr.getTicksAtTime(hit.at) / ticksPerStep) % steps) + steps) % steps) * stepSec;
+    const sess = ((((tr.getTicksAtTime(hit.aud ?? hit.at) / ticksPerStep) % steps) + steps) % steps) * stepSec;
     const d = (((hit.phase - sess) % cycle) + cycle) % cycle;
     return Math.min(d, cycle - d);
   })()`);
@@ -187,7 +198,7 @@ try {
   await host.evaluate(() => globalThis.__jam.audio.sampler.resetParams('brah'));
 
   // BEAT stays a grain pad on the full rig (bpm tag → GrainPlayer).
-  const beat = await sampler(host, `(() => { s.trigger('boombap', { id: 'probe:beat', phase: 0.5, cycle: 2 }); return s.syncOf('boombap'); })()`);
+  const beat = await sampler(host, `(() => { s.trigger('boombap', { id: 'smp:host:boombap:beat', phase: 0.5, cycle: 2 }); return s.syncOf('boombap'); })()`);
   await sleep(200);
   const t3 = await counts(host);
   check('full: BEAT keeps the grain engine (bpm pad)', t3.gpStart > t2.gpStart, `gpStart ${t2.gpStart}→${t3.gpStart}`);
@@ -195,6 +206,61 @@ try {
   await host.evaluate(() => globalThis.__jam.audio.sampler.releasePad('boombap'));
   await sleep(300);
   check('full: releasePad cuts the BEAT voice', !(await sampler(host, `s.soundingIds.includes('boombap')`)));
+
+  // Held gate pads loop the post-onset buffer: OMG must outlive its 3.63 s
+  // file (pre-change a hold died at buffer end), and an owner-scoped
+  // releasePad must still cut exactly that owner's voice. Owner 'host' —
+  // any guest-named owner is dead-owned by the watchdog's first sweep.
+  await host.evaluate(() => globalThis.__jam.audio.sampler.trigger('omg', { id: 'smp:host:omg:probe0' }));
+  await sleep(4400);
+  check('full: OMG hold sustains past buffer end (3.6s)', await sampler(host, `s.soundingIds.includes('omg')`));
+  await host.evaluate(() => globalThis.__jam.audio.sampler.releasePad('omg', undefined, { owner: 'host' }));
+  await sleep(400);
+  check('full: owner-scoped releasePad cuts the OMG voice', !(await sampler(host, `s.soundingIds.includes('omg')`)));
+
+  // Same for SCR105 on its native path (2.16 s file) — and on the grain
+  // engine once retuned, where player.loop must hold it too.
+  await host.evaluate(() => globalThis.__jam.audio.sampler.trigger('scratch105', { id: 'smp:host:scratch105:probe0' }));
+  await sleep(2800);
+  check('full: SCR105 hold sustains past buffer end (2.2s)', await sampler(host, `s.soundingIds.includes('scratch105')`));
+  await host.evaluate(() => globalThis.__jam.audio.sampler.releasePad('scratch105', undefined, { owner: 'host' }));
+  await sleep(400);
+  check('full: owner-scoped releasePad cuts the SCR105 voice', !(await sampler(host, `s.soundingIds.includes('scratch105')`)));
+
+  const sg0 = await counts(host);
+  await host.evaluate(() => {
+    const s = globalThis.__jam.audio.sampler;
+    s.setParams('scratch105', { pitch: 3 });
+    s.trigger('scratch105', { id: 'smp:host:scratch105:gr0' });
+  });
+  await sleep(2800);
+  const sg1 = await counts(host);
+  check(
+    'full: retuned SCR105 sustains on the grain engine',
+    sg1.gpStart > sg0.gpStart && (await sampler(host, `s.soundingIds.includes('scratch105')`)),
+    JSON.stringify({ gp: sg1.gpStart - sg0.gpStart }),
+  );
+  await host.evaluate(() => {
+    const s = globalThis.__jam.audio.sampler;
+    s.releasePad('scratch105', undefined, { owner: 'host' });
+    s.resetParams('scratch105');
+  });
+  await sleep(400);
+
+  // A voiceId-less gate hit gets a killable anon lease — an unscoped
+  // releasePad (and stopAll) can always end it.
+  await host.evaluate(() => globalThis.__jam.audio.sampler.trigger('omg', {}));
+  await sleep(200);
+  const anon = await sampler(host, `s.leases().find((l) => l.leaseId.startsWith('smp:host:omg:anon'))`);
+  check('full: voiceless gate hit owns an anon lease', anon && anon.owner === 'host' && anon.kind === 'live', JSON.stringify(anon));
+  await host.evaluate(() => globalThis.__jam.audio.sampler.releasePad('omg'));
+  await sleep(400);
+  check('full: unscoped releasePad kills the anon voice', !(await sampler(host, `s.soundingIds.includes('omg')`)));
+
+  // One-shots stay one-shots: BRAH ends itself at buffer end, never loops.
+  await host.evaluate(() => globalThis.__jam.audio.sampler.trigger('brah', { id: 'probe:oneshot' }));
+  await sleep(1100);
+  check('full: one-shot ends itself (no loop)', !(await sampler(host, `s.soundingIds.includes('brah')`)));
 
   // Drum hits no longer run through the Tone.Player pool: start the
   // transport, count real buffer sources, expect zero Player.starts.
@@ -230,7 +296,7 @@ try {
   // Lite BEAT: native looping voice — one start for the whole hold — with an
   // honest buffer position and a working gate release.
   const lb0 = await counts(lite);
-  await lite.evaluate(() => globalThis.__jam.audio.sampler.trigger('boombap', { id: 'probe:lbeat', phase: 0.5, cycle: 2 }));
+  await lite.evaluate(() => globalThis.__jam.audio.sampler.trigger('boombap', { id: 'smp:host:boombap:lbeat', phase: 0.5, cycle: 2 }));
   await sleep(600);
   const lb1 = await counts(lite);
   const beatLit = await sampler(lite, `s.syncOf('boombap')`);
@@ -246,14 +312,15 @@ try {
   await sleep(350);
   check('lite: releasePad cuts the native BEAT voice', !(await sampler(lite, `s.soundingIds.includes('boombap')`)));
 
-  // Lite SCR 105: bpm-locked gate pad plays natively with the vinyl rate.
+  // Lite SCR 105: bpm-locked gate pad plays natively with the vinyl rate —
+  // and now loops its buffer, so the hold outlives the 2.16 s file.
   const ls0 = await counts(lite);
-  await lite.evaluate(() => globalThis.__jam.audio.sampler.trigger('scratch105', { id: 'probe:scr' }));
-  await sleep(400);
+  await lite.evaluate(() => globalThis.__jam.audio.sampler.trigger('scratch105', { id: 'smp:host:scratch105:lite0' }));
+  await sleep(2800);
   const scrSounding = await sampler(lite, `s.soundingIds.includes('scratch105')`);
   const ls1 = await counts(lite);
   check(
-    'lite: SCR 105 gate pad sounds natively',
+    'lite: SCR 105 gate pad loops natively past buffer end',
     scrSounding === true && ls1.gpStart === ls0.gpStart && ls1.bufStart - ls0.bufStart === 1,
     JSON.stringify({ sounding: scrSounding, buf: ls1.bufStart - ls0.bufStart, gp: ls1.gpStart - ls0.gpStart }),
   );

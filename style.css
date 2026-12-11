@@ -2343,6 +2343,15 @@ input[type='range'] {
   opacity: 0.78;
 }
 
+/* Other instruments' notes stay painted as quiet context but are inert:
+   taps pass through to the grid (place/pan) and their grips can't resize.
+   The strip is drawn 4px taller than own notes (JS), so at a same-cell
+   overlap a thin edge still peeks out instead of vanishing underneath. */
+.roll__note.is-foreign {
+  pointer-events: none;
+  opacity: 0.55;
+}
+
 .roll__note.is-undo-preview {
   outline: 3px solid rgb(var(--sun-rgb) / 0.9);
   outline-offset: 1px;

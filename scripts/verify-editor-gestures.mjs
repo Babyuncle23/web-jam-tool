@@ -423,6 +423,89 @@ async function pinch(page, mid, d0, d1, steps = 6) {
   await page.close();
 }
 
+/* ---------- Host portrait: foreign-instrument strips are inert context ---------- */
+{
+  const page = await openHost(390, 844);
+  // Open the sheet first and place the pad note through the real tap path —
+  // the host recorder is lazy and only exists after the first write.
+  await page.evaluate(() => document.getElementById('btn-notes')?.click());
+  await sleep(500);
+  const spot = await page.evaluate(() => {
+    const roll = document.getElementById('host-note-tape');
+    const rollRect = roll.getBoundingClientRect();
+    const keys = [...roll.querySelectorAll('.roll__key:not(.is-blocked)')];
+    for (const key of keys) {
+      const r = key.getBoundingClientRect();
+      if (r.top > rollRect.top + 60 && r.bottom < rollRect.bottom - 20) {
+        return { x: rollRect.left + rollRect.width * 0.55, y: (r.top + r.bottom) / 2 };
+      }
+    }
+    return null;
+  });
+  ok(Boolean(spot), 'in-scale row found for the pad note');
+  if (spot) await tap(page, [spot.x, spot.y]);
+  await sleep(300);
+  // A bass note in the same area — foreign while 'pad' is the viewed
+  // instrument. addNote bypasses dirty marking → re-run the paint path.
+  await page.evaluate(() => {
+    globalThis.__jam.loopFor('host').addNote({ step: 16, duration: 2, x: 0.5, y: 0.55, instrument: 'bass', degree: 0 });
+    document.getElementById('btn-notes').click();
+  });
+  await sleep(500);
+  const meta = await page.evaluate(() => {
+    const tape = document.getElementById('host-note-tape');
+    const foreign = [...tape.querySelectorAll('.roll__note')].find((s) => s.dataset.instrument === 'bass');
+    if (!foreign) return { found: false };
+    foreign.scrollIntoView({ block: 'center', inline: 'center' });
+    const r = foreign.getBoundingClientRect();
+    return {
+      found: true,
+      foreign: foreign.classList.contains('is-foreign'),
+      pe: getComputedStyle(foreign).pointerEvents,
+      x: r.left + r.width / 2,
+      y: r.top + r.height / 2,
+      scrollLeft: tape.scrollLeft,
+      scrollTop: tape.scrollTop,
+      notes: globalThis.__jam.loopFor('host').notes().length,
+    };
+  });
+  ok(meta.found && meta.foreign && meta.pe === 'none', `foreign strip inert (${JSON.stringify(meta)})`);
+
+  // A real touch-drag starting ON the foreign strip must pan the grid —
+  // before the fix it hit a dead zone.
+  if (meta.found) {
+    await drag(page, [meta.x, meta.y], [meta.x - 90, meta.y - 40]);
+    await sleep(200);
+    const panned = await page.evaluate(() => {
+      const tape = document.getElementById('host-note-tape');
+      return { left: tape.scrollLeft, top: tape.scrollTop, notes: globalThis.__jam.loopFor('host').notes().length };
+    });
+    ok((panned.left !== meta.scrollLeft || panned.top !== meta.scrollTop) && panned.notes === meta.notes, `drag on foreign strip pans (${JSON.stringify({ before: { l: meta.scrollLeft, t: meta.scrollTop }, after: panned })})`);
+
+    // A tap ON the foreign strip places a note of the viewed instrument in
+    // that cell — and deletes nothing. The pan moved the strip, so re-query
+    // its position first.
+    await sleep(500); // post-drag tap guard
+    const stripAt = await page.evaluate(() => {
+      const strip = [...document.querySelectorAll('#host-note-tape .roll__note')].find((s) => s.dataset.instrument === 'bass');
+      if (!strip) return null;
+      strip.scrollIntoView({ block: 'center', inline: 'center' });
+      const r = strip.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    ok(Boolean(stripAt), 'foreign strip still present after pan');
+    if (stripAt) await tap(page, [stripAt.x, stripAt.y]);
+    await sleep(300);
+    const tapped = await page.evaluate(() => ({
+      notes: globalThis.__jam.loopFor('host').notes(),
+      strips: document.getElementById('host-note-tape').querySelectorAll('.roll__note').length,
+    }));
+    const placed = tapped.notes.filter((n) => n.instrument === 'pad' && n.step >= 16 && n.step <= 18);
+    ok(tapped.notes.length === meta.notes + 1 && placed.length >= 1 && tapped.notes.some((n) => n.instrument === 'bass'), `tap on foreign strip places own note (${meta.notes} → ${tapped.notes.length}, steps ${placed.map((n) => n.step)})`);
+  }
+  await page.close();
+}
+
 await browser.close();
 if (fails.length) {
   console.log(`\n${fails.length} FAIL: ${fails.join(', ')}`);

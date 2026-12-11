@@ -407,6 +407,10 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
    * its record by a beat is a stuck note, not a held one.
    */
   const previewHolds = new Map();
+  /** Host lane-key auditions still held — pointerId → lane. Each rides a
+   * `smp:host:{lane}:aud:{pointer}` lease so blur/hidden can end exactly the
+   * voice the key started without cutting a live hold on the same pad. */
+  const laneAuditions = new Map();
   /** peerId → last inbound packet ms — the watchdog's guest-liveness TTL. */
   const lastHeard = new Map();
   let watchdog = null;
@@ -2026,11 +2030,17 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
    * recording. Auditions (edit-mode release, roll taps) pass record=false so
    * they never land in history.
    */
-  function fireSample(peerId, sampleId, { record = true, lagMs = 0, clientStep } = {}) {
+  function fireSample(peerId, sampleId, { record = true, lagMs = 0, clientStep, voiceId, previewMs } = {}) {
     if (!audio || !SAMPLE_BANK.some((sample) => sample.id === sampleId)) return false;
     // A hit never knocks a held FX gesture off: the pad modes are exclusive,
     // so the holder can only be another peer whose finger is still down.
-    audio.sampler.trigger(sampleId, { id: `smp:${peerId}:${sampleId}:${liveHitSeq++}`, ...sampleLoopClock() });
+    const id = voiceId ?? `smp:${peerId}:${sampleId}:${liveHitSeq++}`;
+    audio.sampler.trigger(sampleId, { id, ...sampleLoopClock() });
+    // A bounded preview on a gate pad: the buffer loops now, so a fire-once
+    // audition would drone forever without a scheduled note-off.
+    if (previewMs && SAMPLE_BANK.find((sample) => sample.id === sampleId)?.mode === 'gate') {
+      setTimeout(() => audio?.sampler.release(id), previewMs);
+    }
     const wrote = record && recorderFor(peerId)?.captureHit(sampleId, lagMs, clientStep);
     if (wrote) {
       markLoopDirty(peerId);
@@ -2094,7 +2104,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     samplerUi.updateParam(sampleId);
     // 'end' auditions the retuned pad; slider commits arrive as 'set' and
     // stay silent — playback is triggered by the pad/name tap, not the knobs.
-    if (phase === 'end') fireSample(peerId, sampleId, { record: false });
+    // Gate pads get a bounded preview: a fire-once audition must self-release.
+    if (phase === 'end') fireSample(peerId, sampleId, { record: false, previewMs: 1400 });
     queuePatch({ sampler: { params: { [sampleId]: { ...params } } } });
   }
 
@@ -3410,7 +3421,16 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       inScale: (midi) => midiInScale(midi, state.root, state.scale),
       onAudition: ({ down, midi, pointerId, lane }) => {
         if (lane) {
-          if (down) fireSample('host', lane, { record: false });
+          // Voice-id-addressed: the key-up releases exactly the audition it
+          // started — never a live hold ringing on the same pad.
+          const voiceId = `smp:host:${lane}:aud:${pointerId ?? 0}`;
+          if (down) {
+            laneAuditions.set(pointerId ?? 0, lane);
+            fireSample('host', lane, { record: false, voiceId });
+          } else {
+            laneAuditions.delete(pointerId ?? 0);
+            audio?.sampler.release(voiceId);
+          }
           return;
         }
         previewRoll(down, midi, pointerId);
@@ -5225,6 +5245,15 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     // Sampler pads — hits record into the peer's loop, previews never do.
     if (data.sampleHit) fireSample(data.peerId, String(data.sampleHit), { lagMs: data.lagMs, clientStep: data.clientStep });
     if (data.samplePreview) fireSample(data.peerId, String(data.samplePreview), { record: false });
+    if (data.sampleAudition) {
+      // A guest lane-key audition rides the same voice-addressed lease as the
+      // host's own — its 'up' ends only the voice it started.
+      const aud = data.sampleAudition;
+      const audLane = String(aud.id ?? '');
+      const audVoice = `smp:${data.peerId || 'guest'}:${audLane}:aud:${aud.pointerId ?? 0}`;
+      if (aud.down) fireSample(data.peerId, audLane, { record: false, voiceId: audVoice });
+      else audio?.sampler.release(audVoice);
+    }
     if (data.sampleRelease) {
       const releaseId = String(data.sampleRelease);
       // Owner-scoped: a guest's finger-up must not cut another player's
@@ -5863,6 +5892,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     if (document.visibilityState === 'hidden') {
       // IDB may not commit on background timers — the localStorage lane is.
       emergencySave();
+      // A parked lane audition would wake into a drone — its key-up already
+      // happened while the page was away.
+      releaseLaneAuditions();
       beginPark();
     } else beginWake();
   }
@@ -5885,6 +5917,15 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       if (!id.startsWith('preview:host:')) continue;
       previewHolds.delete(id);
       audio?.synth.release(id);
+    }
+    releaseLaneAuditions();
+  }
+
+  /** End every open lane-key audition — blur/hidden never delivers the up. */
+  function releaseLaneAuditions() {
+    for (const [pointerId, lane] of [...laneAuditions.entries()]) {
+      laneAuditions.delete(pointerId);
+      audio?.sampler.release(`smp:host:${lane}:aud:${pointerId}`);
     }
   }
   const onWindowGone = () => releaseHeldInputs();

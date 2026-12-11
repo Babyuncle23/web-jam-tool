@@ -383,6 +383,10 @@ export async function createControllerView({ code, name } = {}) {
 
   let noteZoom = 0;
   let noteRowPx = 28;
+  /** Open lane-key auditions — pointerId → lane. The host owns the voice
+   * (`smp:{peer}:{lane}:aud:{pointer}`); a blur/hidden flush sends each 'up'
+   * so the audition never outlives the finger that started it. */
+  const laneAuditions = new Map();
 
   function guestNoteStepPx() {
     const steps = Math.max(16, state.noteSteps || 32);
@@ -500,7 +504,15 @@ export async function createControllerView({ code, name } = {}) {
             if (down) cueSynth?.click();
             return;
           }
-          if (down) socket.sendControl({ samplePreview: lane });
+          // Voice-addressed audition: the 'up' releases exactly the voice this
+          // key started — never a live hold ringing on the same pad.
+          const key = pointerId ?? 0;
+          if (down) {
+            laneAuditions.set(key, lane);
+            socket.sendControl({ sampleAudition: { id: lane, down: true, pointerId: key } });
+          } else if (laneAuditions.delete(key)) {
+            socket.sendControl({ sampleAudition: { id: lane, down: false, pointerId: key } });
+          }
           return;
         }
         if (state.cue.on) {
@@ -2981,6 +2993,12 @@ export async function createControllerView({ code, name } = {}) {
     pad.releaseHeld();
     fxFingers.clear();
     samplerUi.releaseAll();
+    // Lane-key auditions close over the wire too — a page that hides mid-hold
+    // never gets its key-up.
+    for (const [pointerId, lane] of [...laneAuditions.entries()]) {
+      laneAuditions.delete(pointerId);
+      socket.sendControl({ sampleAudition: { id: lane, down: false, pointerId } });
+    }
     cueSynth?.silence();
   }
   const onLifecycleGone = () => {

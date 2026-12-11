@@ -102,6 +102,85 @@ const afterRelease = await host.evaluate(() => ({
 check('gate hit silenced right after release', afterRelease.sounding === false, JSON.stringify(afterRelease));
 check('the hold still landed in the loop', afterRelease.notes >= 1, `notes=${afterRelease.notes}`);
 
+// --- a recorded OMG hold longer than its 3.63 s buffer replays its whole
+// span: the loop voice loops the buffer too, so the recorded strip must
+// sound past the file end and still cut exactly at the recorded 'up'. ---
+await host.evaluate(() => globalThis.__jam.loopFor('host').clear());
+await host.evaluate(() => {
+  const s = globalThis.__jam.audio.sampler;
+  globalThis.__omgLoop = { started: 0, upReleased: false };
+  const origTrig = s.trigger.bind(s);
+  s.trigger = (id, opts) => {
+    if (id === 'omg' && String(opts?.id || '').startsWith('loop:')) globalThis.__omgLoop.started = performance.now();
+    return origTrig(id, opts);
+  };
+  const origRel = s.release.bind(s);
+  s.release = (voiceId, t) => {
+    if (String(voiceId).startsWith('loop:')) globalThis.__omgLoop.upReleased = true;
+    return origRel(voiceId, t);
+  };
+});
+// Recording may still be on from the previous scenario — make it explicit.
+await host.evaluate(() => {
+  if (!globalThis.__jam.loopFor('host')?.isRecording) document.getElementById('btn-loop').click();
+});
+await sleep(150);
+const omgPad = await (await host.$('#host-sampler .sampler-pad[data-sample="omg"]')).boundingBox();
+await host.mouse.move(omgPad.x + omgPad.width / 2, omgPad.y + omgPad.height / 2);
+await host.mouse.down();
+await sleep(4400); // record a hold longer than the 3.63 s file
+await host.mouse.up();
+await host.evaluate(() => {
+  if (globalThis.__jam.loopFor('host')?.isRecording) document.getElementById('btn-loop').click();
+});
+await sleep(250);
+const omgNote = await host.evaluate(() => globalThis.__jam.loopFor('host').notes().find((n) => n.sample === 'omg'));
+check('recorded OMG hold landed in the loop', Boolean(omgNote), JSON.stringify(omgNote));
+
+// Wait for the next cycle's loop replay to start, then listen ~3.9 s in —
+// past the buffer end but still inside the recorded span (~4.4 s). Reset
+// the spy first: the 'on' may already have replayed inside the record
+// window (live-take loop voice, killed at finger-up).
+await host.evaluate(() => {
+  globalThis.__omgLoop.started = 0;
+  globalThis.__omgLoop.upReleased = false;
+});
+const loopStarted = await (async () => {
+  const start = Date.now();
+  while (Date.now() - start < 12000) {
+    if (await host.evaluate(() => globalThis.__omgLoop.started > 0)) return true;
+    await sleep(150);
+  }
+  return false;
+})();
+check('recorded OMG hold replays as a loop voice', loopStarted === true);
+// The recorded span wraps nearly the whole 4 s loop — the past-buffer-end
+// window is [3.63 s, ~4.0 s). Poll through it instead of sampling a single
+// borderline instant. The wrapped 'up' (step ~9.98) lands ~130 ms before
+// each cycle's 'on' (step 10), so upReleased is often already true — it's
+// the final check's signal, not a stop condition here.
+let pastBufferEnd = null;
+for (let i = 0; i < 45 && pastBufferEnd == null; i += 1) {
+  const st = await host.evaluate(() => ({
+    sounding: globalThis.__jam.audio.sampler.soundingIds.includes('omg'),
+    elapsed: performance.now() - globalThis.__omgLoop.started,
+  }));
+  if (st.elapsed >= 3650) pastBufferEnd = st.sounding;
+  else await sleep(100);
+}
+check('recorded OMG hold sounds past the 3.63 s buffer end', pastBufferEnd === true, `pastBufferEnd=${pastBufferEnd}`);
+
+// And the recorded 'up' must still end it — wait for the voice to fade.
+const loopEnded = await (async () => {
+  const start = Date.now();
+  while (Date.now() - start < 6000) {
+    if (await host.evaluate(() => globalThis.__omgLoop.upReleased === true)) return true;
+    await sleep(150);
+  }
+  return false;
+})();
+check('recorded OMG hold cuts at its recorded up', loopEnded === true);
+
 await browser.close();
 console.log(results.every(Boolean) ? 'PASS' : 'FAIL');
 process.exit(results.every(Boolean) ? 0 : 1);

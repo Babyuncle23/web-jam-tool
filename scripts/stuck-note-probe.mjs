@@ -875,6 +875,146 @@ await guest.evaluate(() => {
 });
 record('S4 cue silences on hidden', cueBefore.voices >= 1 && cueAfter.voices === 0 ? [] : [`before=${JSON.stringify(cueBefore)} after=${JSON.stringify(cueAfter)}`]);
 
+/* ================= S6: lane-key auditions are voice-addressed =================
+ * A lane audition rides `smp:{peer}:{lane}:aud:{pointer}` — its key-up must
+ * release exactly that voice (release(), never a pad-wide releasePad sweep).
+ * boombap and omg both loop while held now, so an unreleased audition would
+ * drone forever. Host first, then the same checks over the wire for the
+ * guest — including blur/hidden, which never delivers the key-up. */
+await guest.evaluate(() => document.querySelector('#cue-segment [data-cue="live"]')?.click());
+await sleep(200);
+
+// Spy: voice-addressed release vs pad-wide releasePad.
+await page.evaluate(() => {
+  const s = globalThis.__jam.audio.sampler;
+  globalThis.__relSpy = { release: [], releasePad: [] };
+  const origRelease = s.release.bind(s);
+  s.release = (voiceId, t) => {
+    globalThis.__relSpy.release.push(voiceId);
+    return origRelease(voiceId, t);
+  };
+  const origPad = s.releasePad.bind(s);
+  s.releasePad = (id, t, o) => {
+    globalThis.__relSpy.releasePad.push(id);
+    return origPad(id, t, o);
+  };
+});
+
+/** pointerdown on a lane key inside a page's note tape. */
+const laneDown = (tapeSel, laneId, pointerId) => `(() => {
+  const tape = document.getElementById(${JSON.stringify(tapeSel)});
+  const i = (tape.__lanes || []).findIndex((l) => l.id === ${JSON.stringify(laneId)});
+  const key = tape.querySelectorAll('.roll__key--lane')[i];
+  if (!key) return -1;
+  key.dispatchEvent(new PointerEvent('pointerdown', { pointerId: ${pointerId}, bubbles: true, pointerType: 'touch', button: 0 }));
+  return i;
+})()`;
+const laneIdx = (tapeSel, laneId) => `(() => {
+  const tape = document.getElementById(${JSON.stringify(tapeSel)});
+  return (tape.__lanes || []).findIndex((l) => l.id === ${JSON.stringify(laneId)});
+})()`;
+const audLeaseCount = (tables, ptr) =>
+  leaseCount(tables, (l) => String(l.leaseId).includes(`:aud:${ptr}`));
+const laneHoldCount = (tables, owner, pad) =>
+  leaseCount(tables, (l) => l.owner === owner && l.voiceId === pad && String(l.leaseId).startsWith('smp:') && !String(l.leaseId).includes(':aud:'));
+
+// Host: open the roll, cycle the carousel to Samples (lane view).
+await page.evaluate(() => document.getElementById('btn-notes').click());
+await sleep(300);
+await page.evaluate(() => {
+  for (let i = 0; i < 8; i += 1) {
+    if (/samples/i.test(document.getElementById('host-inst-name')?.textContent || '')) return;
+    document.getElementById('host-inst-next')?.click();
+  }
+});
+await sleep(350);
+
+// Host OMG lane audition — key-up ends the aud: lease, via release() only.
+let idx = await page.evaluate(laneDown('host-note-tape', 'omg', 96));
+const audLease = await waitLease(`l.leaseId === 'smp:host:omg:aud:96'`, 8000);
+await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 96, bubbles: true, pointerType: 'touch' })));
+await sleep(500);
+const aud96 = audLeaseCount(await leaseTables(), 96);
+const relSpy96 = await page.evaluate(() => ({
+  release: globalThis.__relSpy.release.filter((v) => String(v).includes(':aud:96')),
+  releasePad: globalThis.__relSpy.releasePad.filter((v) => v === 'omg'),
+}));
+record(
+  'S6 host lane audition releases on key-up (omg)',
+  idx >= 0 && audLease && aud96 === 0 && relSpy96.release.length === 1 && relSpy96.releasePad.length === 0
+    ? []
+    : [`idx=${idx} lease=${audLease} left=${aud96} rel=${JSON.stringify(relSpy96)}`],
+);
+
+// Host BEAT lane audition — same contract on the sync pad.
+idx = await page.evaluate(laneDown('host-note-tape', 'boombap', 97));
+const beatAud = await waitLease(`l.leaseId === 'smp:host:boombap:aud:97'`, 8000);
+await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 97, bubbles: true, pointerType: 'touch' })));
+await sleep(500);
+const aud97 = audLeaseCount(await leaseTables(), 97);
+record('S6 host lane audition releases on key-up (boombap)', idx >= 0 && beatAud && aud97 === 0 ? [] : [`idx=${idx} lease=${beatAud} left=${aud97}`]);
+
+// An open OMG audition must not disturb a parallel BEAT hold — the up cuts
+// only the audition voice.
+await page.evaluate(() => {
+  document
+    .querySelector('.sampler [data-sample="boombap"]')
+    .dispatchEvent(new PointerEvent('pointerdown', { pointerId: 98, bubbles: true, pointerType: 'touch', button: 0 }));
+});
+await sleep(250);
+const beatHeld = leaseCount(await leaseTables(), (l) => l.owner === 'host' && l.voiceId === 'boombap' && l.kind === 'live');
+await page.evaluate(laneDown('host-note-tape', 'omg', 99));
+const aud99 = await waitLease(`l.leaseId === 'smp:host:omg:aud:99'`, 8000);
+await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 99, bubbles: true, pointerType: 'touch' })));
+await sleep(500);
+const parallel = await leaseTables();
+const aud99Left = audLeaseCount(parallel, 99);
+const beatLeft = laneHoldCount(parallel, 'host', 'boombap');
+await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 98, bubbles: true, pointerType: 'touch' })));
+await sleep(400);
+record(
+  'S6 audition up never cuts a parallel pad hold',
+  beatHeld >= 1 && aud99 && aud99Left === 0 && beatLeft >= 1 ? [] : [`beat=${beatHeld} aud=${aud99} audLeft=${aud99Left} beatLeft=${beatLeft}`],
+);
+
+// Host blur mid-audition: the key-up never arrives — the barrier must end it.
+await page.evaluate(laneDown('host-note-tape', 'omg', 100));
+const aud100 = await waitLease(`l.leaseId === 'smp:host:omg:aud:100'`, 8000);
+await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+await sleep(600);
+const aud100Left = audLeaseCount(await leaseTables(), 100);
+record('S6 host blur ends an open lane audition', aud100 && aud100Left === 0 ? [] : [`lease=${aud100} left=${aud100Left}`]);
+await page.evaluate(() => document.getElementById('host-notes-close')?.click());
+await sleep(200);
+
+// Guest: open its notes sheet, cycle to Samples, run the same lease checks
+// over the wire — the host owns the voice, the guest only sends up/down.
+await guest.evaluate(() => document.getElementById('controller-notes')?.click());
+await sleep(350);
+await guest.evaluate(() => {
+  for (let i = 0; i < 8; i += 1) {
+    if (/samples/i.test(document.getElementById('controller-inst-name')?.textContent || '')) return;
+    document.getElementById('controller-inst-next')?.click();
+  }
+});
+await sleep(350);
+let gidx = await guest.evaluate(laneIdx('controller-note-tape', 'omg'));
+await guest.evaluate(laneDown('controller-note-tape', 'omg', 101));
+const gAud = await waitLease(`l.owner !== 'host' && String(l.leaseId).includes(':omg:aud:101')`, 8000);
+await guest.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 101, bubbles: true, pointerType: 'touch' })));
+await sleep(700);
+const gAudLeft = audLeaseCount(await leaseTables(), 101);
+record('S6 guest lane audition releases on key-up (omg)', gidx >= 0 && gAud && gAudLeft === 0 ? [] : [`idx=${gidx} lease=${gAud} left=${gAudLeft}`]);
+
+// Guest blur mid-audition: releaseEverything flushes the pending 'up' over
+// the wire — the host voice must still die.
+await guest.evaluate(laneDown('controller-note-tape', 'boombap', 102));
+const gAud2 = await waitLease(`l.owner !== 'host' && String(l.leaseId).includes(':boombap:aud:102')`, 8000);
+await guest.evaluate(() => window.dispatchEvent(new Event('blur')));
+await sleep(900);
+const gAud2Left = audLeaseCount(await leaseTables(), 102);
+record('S6 guest blur ends an open lane audition', gAud2 && gAud2Left === 0 ? [] : [`lease=${gAud2} left=${gAud2Left}`]);
+
 await guest.close();
 
 // Watchdog actions must be empty of false positives: nothing may kill a
