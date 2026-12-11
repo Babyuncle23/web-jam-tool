@@ -1627,6 +1627,30 @@ export class PerformanceRecorder {
     }
   }
 
+  /**
+   * Where a guest's press actually lands. `clientStep` is the guest's own
+   * reading of the host transport at send time — the position their
+   * playhead showed — and beats the wire-hop estimate whenever it agrees:
+   * jittered packets that reach the host early or late no longer drag the
+   * stamp with them. The ±1.5-step corridor around the lag-compensated
+   * position rejects a stale or broken guest clock (transport restart,
+   * pre-warmup send) and falls back silently.
+   */
+  #capturePos(lagMs, clientStep) {
+    const fallback = Math.max(0, this.#posNow() - this.#lagSteps(lagMs));
+    let pos = fallback;
+    if (Number.isFinite(clientStep) && Math.abs(clientStep - fallback) <= 1.5) {
+      pos = Math.max(0, clientStep);
+    }
+    if (globalThis.__captureTrace) {
+      (globalThis.__captureTrace = globalThis.__captureTrace === true ? [] : globalThis.__captureTrace).push({
+        lag: lagMs, cs: clientStep ?? null, fallback, pos,
+      });
+      if (globalThis.__captureTrace.length > 60) globalThis.__captureTrace.shift();
+    }
+    return pos;
+  }
+
   get loopSteps() {
     return this.#loopSteps;
   }
@@ -1839,12 +1863,12 @@ export class PerformanceRecorder {
    * take is still open the hit joins the closed-log so that take's undo keeps
    * it. Never writes pitch data — `sample` says which pad sounded.
    */
-  captureHit(sample, lagMs) {
+  captureHit(sample, lagMs, clientStep) {
     if (!this.#recording || !sample) return false;
     // pos can sit below 0 while the transport counts in (or when the
     // audible clock trails the render clock): a negative quantize wraps
     // the tap to step loopSteps-1 instead of 0 — clamp before the floor.
-    const pos = Math.max(0, this.#posNow() - this.#lagSteps(lagMs));
+    const pos = this.#capturePos(lagMs, clientStep);
     // Same anticipation window as note events — an early hit lands on the
     // coming step instead of dropping a whole 1/16 back. The player's
     // snap grid coarsens it: 1/8 lands on even, 1/4 on every 4th step.
@@ -1893,11 +1917,11 @@ export class PerformanceRecorder {
    * carries `frac` (0..1 of a step), so playback cuts exactly where the
    * finger let go. One-shots never reach this.
    */
-  captureRelease(sample, lagMs) {
+  captureRelease(sample, lagMs, clientStep) {
     const opens = this.#openHits.get(String(sample));
     if (!opens?.length) return false;
     this.#openHits.delete(String(sample));
-    const pos = this.#posNow() - this.#lagSteps(lagMs);
+    const pos = this.#capturePos(lagMs, clientStep);
     for (const hit of opens) {
       // A tap shorter than the anticipation gap still needs a real 'up'.
       // The span is the REAL held time measured from the raw press position,
@@ -1928,7 +1952,7 @@ export class PerformanceRecorder {
     if (!this.#recording) return false;
     // Same <0 clamp as captureHit: a pre-step-0 press must quantize to
     // step 0, not wrap to the strip's far end.
-    const pos = Math.max(0, this.#posNow() - this.#lagSteps(event.lagMs));
+    const pos = this.#capturePos(event.lagMs, event.clientStep);
     // Anticipation window: a press up to 35% early lands on the coming
     // step — floor(pos + 0.35) for 'down' AND 'move' so a quick tap-drag
     // can't write a false back-slide off the 'down'. The release keeps

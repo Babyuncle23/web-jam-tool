@@ -1062,12 +1062,19 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     return absolute % Math.max(1, state.noteSteps);
   }
 
+  /** The transport's real rate — displayBpm() can carry a tap-tempo guess
+     the transport isn't running; guests pace their clocks by this. */
+  function transportRateBpm() {
+    const rate = audio?.engine?.tone?.getTransport?.()?.bpm?.value;
+    return Number.isFinite(rate) ? rate : undefined;
+  }
+
   /** Authoritative pulse for boundaries guests can't guess (start/stop/bpm/join). */
   function pulseNow(reliable = false) {
     if (!state.peers.size) return;
     const at = posNowSteps();
     if (at == null || at < 0) return;
-    socket.pulse(at, { reliable, running: Boolean(audio?.engine.transportRunning), bpm: displayBpm() });
+    socket.pulse(at, { reliable, running: Boolean(audio?.engine.transportRunning), bpm: displayBpm(), rate: transportRateBpm() });
   }
 
   function paintNotePlayhead(drumStep) {
@@ -1082,7 +1089,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     // interpolate the 16ths in between. Reliable boundary ticks go through
     // pulseNow so a dropped volatile frame can't hold a stale step.
     if (state.peers.size && absolute >= 0 && Math.floor(absolute) % 4 === 0) {
-      socket.pulse(absolute, { running: audio.engine.transportRunning, bpm: displayBpm() });
+      socket.pulse(absolute, { running: audio.engine.transportRunning, bpm: displayBpm(), rate: transportRateBpm() });
     }
   }
 
@@ -2000,7 +2007,15 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     // PadSampler.#when falls back to immediate() for live hits, so sampling
     // the phase at now() would enter the beat lookAhead ahead of the grid.
     const when = Number.isFinite(at) ? at : (audio.engine.audibleTime ? audio.engine.audibleTime() : audio.engine.tone.immediate());
-    let pos = transport.getTicksAtTime(when) / ticksPerStep;
+    let pos = 0;
+    try {
+      pos = transport.getTicksAtTime(when) / ticksPerStep;
+    } catch {
+      // getTicksAtTime throws on an empty tick timeline — the brief windows
+      // around restart/stop and mid-ramp rebuilds (same guard posNowSteps
+      // carries): a live hit during them enters at the loop start.
+      pos = 0;
+    }
     if (!Number.isFinite(pos) || pos < 0) pos = 0;
     pos %= steps;
     return { phase: pos * stepSeconds, cycle: steps * stepSeconds };
@@ -2011,12 +2026,12 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
    * recording. Auditions (edit-mode release, roll taps) pass record=false so
    * they never land in history.
    */
-  function fireSample(peerId, sampleId, { record = true, lagMs = 0 } = {}) {
+  function fireSample(peerId, sampleId, { record = true, lagMs = 0, clientStep } = {}) {
     if (!audio || !SAMPLE_BANK.some((sample) => sample.id === sampleId)) return false;
     // A hit never knocks a held FX gesture off: the pad modes are exclusive,
     // so the holder can only be another peer whose finger is still down.
     audio.sampler.trigger(sampleId, { id: `smp:${peerId}:${sampleId}:${liveHitSeq++}`, ...sampleLoopClock() });
-    const wrote = record && recorderFor(peerId)?.captureHit(sampleId, lagMs);
+    const wrote = record && recorderFor(peerId)?.captureHit(sampleId, lagMs, clientStep);
     if (wrote) {
       markLoopDirty(peerId);
       refreshLoops(true);
@@ -5208,14 +5223,14 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     if (Number.isFinite(Number(data.bpmPreview))) previewSharedBpm(Number(data.bpmPreview));
     if (Number.isFinite(Number(data.bpm))) commitSharedBpm(Number(data.bpm));
     // Sampler pads — hits record into the peer's loop, previews never do.
-    if (data.sampleHit) fireSample(data.peerId, String(data.sampleHit), { lagMs: data.lagMs });
+    if (data.sampleHit) fireSample(data.peerId, String(data.sampleHit), { lagMs: data.lagMs, clientStep: data.clientStep });
     if (data.samplePreview) fireSample(data.peerId, String(data.samplePreview), { record: false });
     if (data.sampleRelease) {
       const releaseId = String(data.sampleRelease);
       // Owner-scoped: a guest's finger-up must not cut another player's
       // still-held hit on the same pad.
       audio?.sampler.releasePad(releaseId, undefined, { owner: data.peerId || 'guest' });
-      if (recorderFor(data.peerId)?.captureRelease(releaseId, data.lagMs)) {
+      if (recorderFor(data.peerId)?.captureRelease(releaseId, data.lagMs, data.clientStep)) {
         markLoopDirty(data.peerId);
         refreshLoops(true);
       }

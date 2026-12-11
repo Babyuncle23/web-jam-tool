@@ -1102,7 +1102,24 @@ export async function createControllerView({ code, name } = {}) {
     box.replaceChildren(...buildGuestRows(state.instrument, { compact: true }));
   }
 
-  socket.on('disconnect', () => setStatus('connection lost', 'error'));
+  socket.on('disconnect', () => {
+    setStatus('connection lost', 'error');
+    /* The epoch is over — every piece of wire measurement (RTT window,
+       run-pulse freshness, clock readiness) belongs to the dead socket;
+       drop it so a reconnect re-warms from scratch. */
+    for (const timer of pingBurstTimers.splice(0)) clearTimeout(timer);
+    pongsSeen = 0;
+    lastPongAt = 0;
+    rttSamples.length = 0;
+    oneWayMs = 0;
+    runPulseAt = 0;
+    clockReady = false;
+    trim = 0;
+    pendingCorrection = 0;
+  });
+  // A (re)connect's wire path is unmeasured — re-probe immediately; the
+  // post-join burst covers the very first connect too.
+  socket.on('connect', () => pingBurst());
   socket.on(EVENTS.sessionClosed, () => setStatus('host closed the session', 'error'));
   let guestStep = null;
   /* Sequence guard for volatile pulses: a packet is stale only when its
@@ -1139,8 +1156,7 @@ export async function createControllerView({ code, name } = {}) {
      offset (median RTT/2: at these jitters packets can't overtake, so the
      accepted set's mean transit IS the median hop). */
   function guestOneWaySteps() {
-    const stepMs = wireStepMs || 60000 / Math.min(200, Math.max(40, guestTickBpm)) / 4;
-    return Math.min(3, Math.max(0, oneWayMs / stepMs));
+    return Math.min(3, Math.max(0, oneWayMs / guestStepMs()));
   }
 
   let lastBeatSeconds = 0;
@@ -1184,10 +1200,21 @@ export async function createControllerView({ code, name } = {}) {
     state.transportRunning = next;
     /* A transport stop resets the host's absolute step count to 0 — clear
        the wire-sequence guard or every pulse of the next run would read
-       stale (step ≤ old lastWireStep) and the guest clock would freeze. */
+       stale (step ≤ old lastWireStep) and the guest clock would freeze.
+       The stamp clock disarms with it: only a fresh running pulse re-arms
+       clientStep. */
     if (!next) {
       lastWireStep = -1;
+      runPulseAt = 0;
+      trim = 0;
+      clockReady = false;
+      pendingCorrection = 0;
       if (guestStepTimer) { clearTimeout(guestStepTimer); guestStepTimer = 0; }
+    } else if (lastPongAt > 0 && performance.now() - lastPongAt > 2000) {
+      /* A start after a quiet stretch — the last RTT may predate a network
+         change; re-probe before stamps trust the one-way estimate. (No
+         pong ever → the join burst is still in flight, don't double it.) */
+      pingBurst();
     }
     paintGuestTransport();
   }
@@ -1217,7 +1244,7 @@ export async function createControllerView({ code, name } = {}) {
        (guestTickBpm), not guestDisplayBpm(): a local tempo drag would
        otherwise sweep the playhead at a rate the transport isn't running. */
     const n = Math.max(1, state.noteSteps || 16);
-    const tickBeat = 60 / Math.min(200, Math.max(40, Number(guestTickBpm) || Number(state.bpm) || 96));
+    const tickBeat = (guestStepMs() * 4) / 1000;
     const tickArgs = {
       step: Math.max(0, Math.floor(step)),
       running: on,
@@ -1262,53 +1289,132 @@ export async function createControllerView({ code, name } = {}) {
   }
 
   /* The guest's transport estimate: a base step anchored at a wall instant,
-     extrapolated at the wire tempo. Pulses slew it 35% toward their
-     measured truth (step + RTT/2) — convergence in ~3 pulses with no
-     snap-back, because a pulse's VALUE is an exact posNow sample; only its
-     arrival TIME jitters. The rAF drive renders the estimate every frame —
-     the carrier never free-runs, so there is no slack-band wander and no
-     saw-tooth. */
+     extrapolated at the WIRE rate — nominalStepMs comes off the transport's
+     own bpm (pulse.rate, display bpm as fallback), and a narrow PLL trim
+     absorbs whatever drift is left. Pulses slew the clock toward their
+     measured truth (step + RTT/2): a pulse's VALUE is an exact posNow
+     sample, only its arrival time jitters. The step-boundary drive renders
+     the estimate — the carrier never free-runs. */
   let guestClock = null; // { base: steps, at: perfMs }
   let guestStepTimer = 0;
-  /* The extrapolation rate is MEASURED off the wire — ΔwireStep / Δarrival
-     time, EMA'd. pulse.bpm (displayBpm on the host) can disagree with the
-     transport's true rate (preview drags, restored sessions), and any
-     constant rate error shows up as an unbounded lead the slew can't hold. */
-  let wireStepMs = 0;
-  let wireSamples = 0;
-  let lastPulseStep = -1;
-  let lastPulseAt = 0;
+  /* Nominal 16th-step duration off the wire rate; trim is a slow integral
+     of the phase error — bounded ±1.5% so packet jitter can't steer the
+     rate, only a persistent phase error can. Reset on reliable pulses,
+     rate changes and transport stops. */
+  let nominalStepMs = 156.25; // 60000 / (96 * 4) — guestTickBpm's default
+  let trim = 0;
+  /** perf.now() of the last accepted pulse with running === true — the
+     clientStep gate needs one AFTER the latest start / unhide. */
+  let runPulseAt = 0;
+  /** Latched stamp readiness: running transport + a measured RTT + a fresh
+     running pulse + a real clock — lifecycle events disarm it. */
+  let clockReady = false;
+  /** Per-tick clock corrections stay under the carrier's 0.5-step yank
+     gate — bigger errors are eaten over the next pulses. Rebases AND
+     slews share one queue so two sources can't stack inside one write
+     window and jump the carrier past the gate. */
+  /* The yank gate watches RENDERED frames: a drain's shift plus the
+     carrier's own advance (~0.13/frame) lands in the same ~16ms diff — so
+     the per-window correction must leave headroom under 0.5, AND a
+     pulse-handler drain + boundary-tick drain can share one frame-gap.
+     Sliding window: ≤0.28 steps of correction per 130ms (≈one step) —
+     any single frame can carry at most that much shift (plus ~0.2 of
+     natural advance on a late frame — still under the 0.5-step gate),
+     and back-to-back drains split it instead of stacking into one frame. */
+  const MAX_TICK_CORRECTION = 0.28;
+  const DRAIN_WINDOW_MS = 130;
+  const drainLog = []; // [perfMs, |steps|] — spends inside the window
+  /** PLL: phase error integrates into the rate this slowly (per pulse),
+     and never past ±1.5% in total. */
+  const PLL_GAIN = 0.002;
+  const PLL_TRIM_MAX = 0.015;
+  let pendingCorrection = 0;
+  function shiftClock(delta) {
+    pendingCorrection += delta;
+  }
+  function drainCorrection() {
+    if (!pendingCorrection || guestClock == null) return;
+    const now = performance.now();
+    while (drainLog.length && now - drainLog[0][0] >= DRAIN_WINDOW_MS) drainLog.shift();
+    const avail = Math.max(0, MAX_TICK_CORRECTION - drainLog.reduce((a, [, d]) => a + d, 0));
+    if (avail <= 0) return;
+    const d = Math.min(avail, Math.max(-avail, pendingCorrection));
+    pendingCorrection -= d;
+    drainLog.push([now, Math.abs(d)]);
+    /* Re-anchor at the CURRENT extrapolated position — dropping the
+       (now − at)/stepMs term would rewind the clock by the elapsed
+       stretch every drain. */
+    guestClock = { base: guestClockPos() + d, at: now };
+  }
+  function guestStepMs() {
+    return nominalStepMs * (1 + trim);
+  }
   function guestClockPos() {
-    const stepMs = wireStepMs || 60000 / Math.min(200, Math.max(40, guestTickBpm)) / 4;
-    return guestClock.base + (performance.now() - guestClock.at) / stepMs;
+    return guestClock.base + (performance.now() - guestClock.at) / guestStepMs();
+  }
+  function updateClockReady() {
+    clockReady = Boolean(
+      state.transportRunning && pongsSeen > 0 && runPulseAt > 0 && guestClock != null,
+    );
+  }
+  /** The stamp offered to the host: this clock's own reading — sent only
+     while every leg of the measurement is live, else omitted entirely. */
+  function clientClockPos() {
+    if (!clockReady || !state.transportRunning || guestClock == null) return null;
+    /* The last accepted running pulse must be recent — ~2 wire intervals
+       at the current tempo — a starved clock can't keep stamping on a
+       frozen base. */
+    const freshMs = Math.min(9000, Math.max(2000, 8 * guestStepMs()));
+    if (performance.now() - runPulseAt > freshMs) {
+      clockReady = false;
+      return null;
+    }
+    const pos = guestClockPos();
+    return Number.isFinite(pos) && pos >= 0 ? pos : null;
   }
   /* The carrier free-runs on the compositor — a single step-boundary
      timer re-anchors its phase via applyPulseStep's currentTime write,
      at ~4-8Hz instead of a 60-120Hz rAF loop. */
   function ensureGuestDrive() {
     if (guestStepTimer || !state.transportRunning || guestClock == null || !pulseVisualsNeeded()) return;
-    const stepMs =
-      wireStepMs || 60000 / Math.min(200, Math.max(40, Number(guestTickBpm))) / 4;
+    const stepMs = guestStepMs();
     const local = guestClockPos();
     const wait = Math.max(20, (1 - (local % 1)) * stepMs);
     guestStepTimer = setTimeout(() => {
       guestStepTimer = 0;
       if (!state.transportRunning || guestClock == null || !pulseVisualsNeeded()) return;
+      drainCorrection();
       applyPulseStep(guestClockPos(), true, 0, 0, true);
       ensureGuestDrive();
     }, wait);
   }
 
-  socket.on(EVENTS.pulse, ({ step, running, bpm, reliable }) => {
+  socket.on(EVENTS.pulse, ({ step, running, bpm, reliable, rate }) => {
     if (!(step >= 0)) return;
     // pulse.bpm times the local extrapolation — snapshots still own state.bpm.
     // It also carries live preview tempos: the digits follow without a commit.
     guestTickBpm = Math.min(200, Math.max(40, Number.isFinite(Number(bpm)) ? Number(bpm) : Number(state.bpm) || 96));
     if (Number.isFinite(Number(bpm)) && !guestBpmDrag) paintGuestBpm();
+    /* The clock paces by the transport's real rate (pulse.rate); display
+       bpm can lie during a tap-tempo guess. A rate change drops the trim —
+       it was integrated against the old rate — but sub-0.5% rate noise
+       (transport.bpm.value flickers in the last decimals) must NOT reset
+       the PLL or retune the carrier. */
+    const clockBpm = Math.min(200, Math.max(40, Number.isFinite(Number(rate)) ? Number(rate) : guestTickBpm));
+    const nextNominal = 60000 / (clockBpm * 4);
+    if (Math.abs(nextNominal - nominalStepMs) > nominalStepMs * 0.005) {
+      nominalStepMs = nextNominal;
+      trim = 0;
+    }
     // Pulses carry the ABSOLUTE transport step, which never wraps — stale
-    // means "emitted before the last accepted wire tick", full stop.
+    // means "emitted before the last accepted wire tick", full stop. The
+    // guard applies to RELIABLE pulses too: an independently-jittered
+    // reliable packet can land behind later volatiles, and its re-anchor
+    // is instant — an unguarded one rewinds the clock past the yank gate.
+    // A transport restart is safe: running:false resets lastWireStep
+    // first, so the fresh epoch's step 0 is never stale.
     const lagSteps = guestOneWaySteps();
-    const stale = !reliable && step <= lastWireStep;
+    const stale = step <= lastWireStep;
     if (stale) {
       if (typeof running === 'boolean') syncGuestTransport(running);
       return;
@@ -1316,9 +1422,11 @@ export async function createControllerView({ code, name } = {}) {
     lastWireStep = step;
     /* Every pulse arrives ~one wire hop late — its truth is step + the
        measured RTT/2 (in steps). Boundary pulses snap the clock; volatile
-       ones slew it — jitter averages out of the position instead of
-       saw-ing the carrier. */
+       ones slew it — capped under the playhead's 0.5-step yank gate, so a
+       bigger error spreads over the next ticks instead of jumping the
+       carrier in one frame. */
     const now = performance.now();
+    drainCorrection(); // a queued rebase/slew lands first — still ≤0.40
     const target = step + lagSteps;
     const pos = guestClock ? guestClockPos() : null; // old-rate read: continuous
     if (globalThis.__pulseTrace) {
@@ -1328,41 +1436,90 @@ export async function createControllerView({ code, name } = {}) {
       });
       if (globalThis.__pulseTrace.length > 60) globalThis.__pulseTrace.shift();
     }
-    /* Track the wire's real cadence AFTER reading the clock — a rate switch
-       mid-interval would teleport the extrapolation. Fast EMA while the
-       estimate is fresh (warmup lead cost ~0.5 step/s before this exists),
-       slow once settled. */
-    if (lastPulseAt > 0) {
-      const dStep = step - lastPulseStep;
-      const dMs = now - lastPulseAt;
-      if (dStep > 0.5 && dStep < 12 && dMs > 200 && dMs < 3000) {
-        const ms = dMs / dStep;
-        wireSamples += 1;
-        const k = wireSamples < 6 ? 0.5 : 0.15;
-        wireStepMs = wireStepMs ? wireStepMs + (ms - wireStepMs) * k : ms;
-      }
+    if (running === true) runPulseAt = now;
+    if (reliable || pos == null) {
+      // A boundary re-anchor is also a rate epoch — and swallows the queue.
+      trim = 0;
+      pendingCorrection = 0;
+      guestClock = { base: target, at: now };
+    } else {
+      const err = target - pos;
+      /* A persistent phase error IS a rate error — the PLL integrates it
+         slowly so a jittered packet moves nothing but real drift gets
+         absorbed. err>0 (clock behind) needs a FASTER clock — a smaller
+         stepMs — so the integral runs opposite the error sign. The slew
+         itself queues — the drain below lands ≤0.40 of it now, the rest
+         on the next ticks. */
+      trim = Math.min(PLL_TRIM_MAX, Math.max(-PLL_TRIM_MAX, trim - Math.min(1, Math.max(-1, err)) * PLL_GAIN));
+      /* Queued — the next boundary tick (or the next pulse's drain) lands
+         ≤0.40 of it. Draining right here would stack on top of whatever
+         the top-drain just applied and jump the carrier past the gate. */
+      shiftClock(err * 0.25);
     }
-    lastPulseStep = step;
-    lastPulseAt = now;
-    if (reliable || pos == null) guestClock = { base: target, at: now };
-    else guestClock = { base: pos + (target - pos) * 0.25, at: now };
+    updateClockReady();
     applyPulseStep(guestClockPos(), running, 0, 0, true);
     ensureGuestDrive();
   });
 
-  /* Latency probe: ping the host on join and every ~3s; the pong handler
-     keeps the median of the last 5 RTTs (a single spike can't move it). */
+  /* Latency probes: a 3-ping burst at join, socket reconnect, and stale
+     transport starts — each ping rides the true
+     guest→server→host→server→guest path — then a steady ~3.2s cadence.
+     Burst timers are tracked so disconnect/destroy clears them. */
+  const PING_BURST_OFFSETS = [0, 180, 380];
+  const pingBurstTimers = [];
+  /** Valid pongs since connect — a clientClockReady input. */
+  /** Valid pongs since connect — a clientClockReady input. */
+  let pongsSeen = 0;
+  let lastPongAt = 0;
+  function pingBurst() {
+    for (const timer of pingBurstTimers.splice(0)) clearTimeout(timer);
+    for (const ms of PING_BURST_OFFSETS) {
+      pingBurstTimers.push(setTimeout(() => socket.ping(Date.now()), ms));
+    }
+  }
+  const pingTimer = setInterval(() => socket.ping(Date.now()), 3200);
+
   socket.lagProvider = () => oneWayMs;
+  socket.stepProvider = () => clientClockPos();
   socket.on(EVENTS.pong, ({ t0 } = {}) => {
     const rtt = Date.now() - Number(t0);
     if (!(rtt > 0) || rtt > 2000) return;
     rttSamples.push(rtt);
     if (rttSamples.length > 5) rttSamples.shift();
     const sorted = [...rttSamples].sort((a, b) => a - b);
-    oneWayMs = Math.min(300, Math.max(0, sorted[Math.floor(sorted.length / 2)] / 2));
+    /* One RTT is trusted outright; two take the MIN (a lone TCP spike
+       can't inflate the one-way estimate); three or more take the median —
+       unbiased on symmetric jitter, spikes cut. Clamped to a sane ceiling. */
+    const half =
+      sorted.length === 1
+        ? sorted[0] / 2
+        : sorted.length === 2
+          ? sorted[0] / 2
+          : sorted[Math.floor(sorted.length / 2)] / 2;
+    const prevOneWay = oneWayMs;
+    const rawOneWay = Math.min(300, Math.max(0, half));
+    /* Sub-12ms median moves are jitter, not a transit change — publishing
+       them would swing lagSteps AND rebase the clock by pure noise (~0.1
+       step per publish). Material moves only; the first pong always
+       publishes. */
+    if (pongsSeen === 0 || Math.abs(rawOneWay - oneWayMs) >= 12) {
+      oneWayMs = rawOneWay;
+    }
+    pongsSeen += 1;
+    lastPongAt = performance.now();
+    /* Every PUBLISHED estimate rebases the clock by the delta — during
+       warmup (the anchor went up with oneWayMs = 0) that's the whole
+       anchor correction; afterward it's the median washing out, so an
+       unlucky early median can't hold the clock biased while the window
+       refills. Deltas drain ≤0.40 steps at the next tick/pulse, so the
+       carrier never sees a >0.5-step jump — and lagSteps moves by the
+       same amount, keeping the slew's target consistent. */
+    if (guestClock != null) {
+      const delta = (oneWayMs - prevOneWay) / guestStepMs();
+      if (delta) shiftClock(delta);
+    }
+    updateClockReady();
   });
-  socket.ping(Date.now());
-  const pingTimer = setInterval(() => socket.ping(Date.now()), 3200);
   const GUEST_DIVISIONS = new Set(REPEAT_ORDER);
   /** The master slider under a finger (element), so host echoes don't fight it. */
   let guestMasterDrag = null;
@@ -1825,8 +1982,16 @@ export async function createControllerView({ code, name } = {}) {
       state.noteSteps = Number(payload.loopBars);
       paintGuestBars();
       if (guestStep != null) {
-        strip?.tick({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps), drivePos: state.transportRunning ? guestStep : null });
-        tickFxPlayhead({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps), drivePos: state.transportRunning ? guestStep : null });
+        /* drivePos must be the LIVE clock — guestStep is only the last
+           rendered write, up to a full pulse interval stale (~2-4 steps);
+           stamping it back onto the carrier rewinds the playhead. */
+        const n = Math.max(1, state.noteSteps);
+        const drive = state.transportRunning && guestClock != null
+          ? ((guestClockPos() % n) + n) % n
+          : (state.transportRunning ? ((guestStep % n) + n) % n : null);
+        const beatSec = guestStepMs() * 4 / 1000;
+        strip?.tick({ step: Math.max(0, Math.floor(guestStep)), running: state.transportRunning, beatSeconds: beatSec, steps: n, drivePos: drive });
+        tickFxPlayhead({ step: Math.max(0, Math.floor(guestStep)), running: state.transportRunning, beatSeconds: beatSec, steps: n, drivePos: drive });
       }
     }
     if (payload?.loopNotes && typeof payload.loopNotes === 'object') {
@@ -1835,8 +2000,13 @@ export async function createControllerView({ code, name } = {}) {
         state.noteSteps = Number(pack.noteSteps);
         paintGuestBars();
         if (guestStep != null) {
-          strip?.tick({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps), drivePos: state.transportRunning ? guestStep : null });
-          tickFxPlayhead({ step: guestStep, running: state.transportRunning, beatSeconds: 60 / Math.min(200, Math.max(40, Number(guestDisplayBpm()) || 96)), steps: Math.max(1, state.noteSteps), drivePos: state.transportRunning ? guestStep : null });
+          const n = Math.max(1, state.noteSteps);
+          const drive = state.transportRunning && guestClock != null
+            ? ((guestClockPos() % n) + n) % n
+            : (state.transportRunning ? ((guestStep % n) + n) % n : null);
+          const beatSec = guestStepMs() * 4 / 1000;
+          strip?.tick({ step: Math.max(0, Math.floor(guestStep)), running: state.transportRunning, beatSeconds: beatSec, steps: n, drivePos: drive });
+          tickFxPlayhead({ step: Math.max(0, Math.floor(guestStep)), running: state.transportRunning, beatSeconds: beatSec, steps: n, drivePos: drive });
         }
       }
       const players = pack.players && typeof pack.players === 'object' ? pack.players : {};
@@ -1925,11 +2095,10 @@ export async function createControllerView({ code, name } = {}) {
   }
   state.peerId = joined.peerId;
   setStatus(`${joined.name} · session ${joined.code}`, 'online');
-  /* The join-time ping fired before the role check could pass — re-arm it
-     now (plus one follow-up) so oneWayMs is populated within ~0.5s, long
-     before a guest's first recorded tap could land. */
-  socket.ping(Date.now());
-  setTimeout(() => socket.ping(Date.now()), 700);
+  /* The pre-join ping fired before the role check could pass — the real
+     measurement is the post-join burst: three pings inside ~400ms so the
+     clock rebase lands long before a guest's first recorded tap could. */
+  pingBurst();
 
   function caption(point) {
     return resolveGesture({
@@ -2602,7 +2771,7 @@ export async function createControllerView({ code, name } = {}) {
       live,
       liveClock: {
         posNow: state.transportRunning && guestClock != null ? guestClockPos() : null,
-        stepMs: wireStepMs || 60000 / Math.min(200, Math.max(40, Number(guestTickBpm) || Number(state.bpm) || 96)) / 4,
+        stepMs: guestStepMs(),
         running: Boolean(state.transportRunning),
       },
     });
@@ -2814,9 +2983,18 @@ export async function createControllerView({ code, name } = {}) {
     samplerUi.releaseAll();
     cueSynth?.silence();
   }
-  const onLifecycleGone = () => releaseEverything();
+  const onLifecycleGone = () => {
+    releaseEverything();
+    /* The closing 'up's above still carried the live clientStep — only
+       now disarm the stamp clock: pulses stop being trusted until a fresh
+       running pulse lands after the page comes back. Queued corrections
+       belong to the dead epoch — drop them too. */
+    runPulseAt = 0;
+    clockReady = false;
+    pendingCorrection = 0;
+  };
   const onLifecycleHidden = () => {
-    if (document.visibilityState === 'hidden') releaseEverything();
+    if (document.visibilityState === 'hidden') onLifecycleGone();
   };
   document.addEventListener('visibilitychange', onLifecycleHidden);
   window.addEventListener('pagehide', onLifecycleGone);
@@ -2855,7 +3033,19 @@ export async function createControllerView({ code, name } = {}) {
     /** Test hook: the wire-clock plumbing — where the guest's playhead
      * estimate sits relative to the last pulse it accepted. */
     get dbg() {
-      return { guestStep, lastWireStep, oneWayMs, guestTickBpm, wireStepMs, running: state.transportRunning, clock: guestClock ? guestClockPos() : null };
+      return {
+        guestStep,
+        lastWireStep,
+        oneWayMs,
+        guestTickBpm,
+        stepMs: guestStepMs(),
+        nominalStepMs,
+        trim,
+        clockReady,
+        clientStep: clientClockPos(),
+        running: state.transportRunning,
+        clock: guestClock ? guestClockPos() : null,
+      };
     },
     /** Test hook: Cue state + the local synth's diagnostics. */
     get cue() {
@@ -2880,6 +3070,7 @@ export async function createControllerView({ code, name } = {}) {
       clearTimeout(guestNotesTimer);
       clearTimeout(guestStepTimer);
       clearInterval(pingTimer);
+      for (const timer of pingBurstTimers.splice(0)) clearTimeout(timer);
       clearTimeout(cueToastTimer);
       cueSynth?.dispose();
       el.screen.removeEventListener('click', onChipClick);

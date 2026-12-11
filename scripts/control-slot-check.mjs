@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict';
 
-import { CONTINUOUS_CONTROL_KEYS, controlSlotKey, tailSlot } from '../src/network/control-slot.js';
+import { CONTINUOUS_CONTROL_KEYS, ROUTING_FIELDS, controlSlotKey, tailSlot } from '../src/network/control-slot.js';
 
 /* ---------- preview aliases onto the commit slot ---------- */
 assert.equal(
@@ -54,6 +54,27 @@ assert.equal(
   tailSlot({ bpm: 120 }),
   'server-added fields are stripped from the slot',
 );
+assert.equal(
+  tailSlot({ masterFx: { cutoff: 0.4 }, lagMs: 118, clientStep: 45.2 }),
+  tailSlot({ masterFx: { cutoff: 0.4 } }),
+  'stamp fields (lagMs/clientStep) are stripped from the slot too',
+);
+
+/* ---------- stamp fields never flip a continuous control to reliable ---------- */
+{
+  // Mirror of the server's controller:control classifier — every key must be
+  // a continuous control or a routing field for the packet to fly volatile.
+  const volatile = (payload) =>
+    Object.keys(payload).length > 0 &&
+    Object.keys(payload).every((k) => CONTINUOUS_CONTROL_KEYS.has(k) || ROUTING_FIELDS.has(k));
+  assert.ok(
+    volatile({ masterFx: { cutoff: 0.4 }, lagMs: 118, clientStep: 45.2 }),
+    'a continuous control carrying lagMs+clientStep stays volatile',
+  );
+  assert.ok(volatile({ bpmPreview: 122, lagMs: 90 }), 'bpmPreview + stamp stays volatile');
+  assert.ok(!volatile({ sampleHit: 'omg', lagMs: 90, clientStep: 10 }), 'a discrete control stays reliable');
+  assert.ok(!volatile({ loop: 'record' }), 'loop toggle stays reliable');
+}
 
 /* ---------- payload shape changes the slot ---------- */
 assert.notEqual(

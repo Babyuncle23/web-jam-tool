@@ -7,7 +7,7 @@ import compression from 'compression';
 import express from 'express';
 import { Server } from 'socket.io';
 
-import { CONTINUOUS_CONTROL_KEYS, tailSlot } from '../src/network/control-slot.js';
+import { CONTINUOUS_CONTROL_KEYS, ROUTING_FIELDS, tailSlot } from '../src/network/control-slot.js';
 import { decodeSession, encodeSession } from '../src/state/session-codec.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -211,8 +211,11 @@ io.on('connection', (socket) => {
     if (!session) return;
     // Volatile only when EVERY key is a continuous drag value — discrete
     // controls (notes, undo, syncRequest, ...) must never be dropped.
+    // Routing/stamp fields (lagMs, clientStep, clientTime, ...) ride along
+    // on every packet without changing the classification.
     const keys = payload && typeof payload === 'object' ? Object.keys(payload) : [];
-    const volatile = keys.length > 0 && keys.every((key) => CONTINUOUS_CONTROL_KEYS.has(key));
+    const volatile =
+      keys.length > 0 && keys.every((key) => CONTINUOUS_CONTROL_KEYS.has(key) || ROUTING_FIELDS.has(key));
     const outgoing = {
       ...payload,
       peerId: socket.id,
@@ -253,6 +256,10 @@ io.on('connection', (socket) => {
     const tick = { step: Number(payload?.step) || 0, running: Boolean(payload?.running) };
     const bpm = Number(payload?.bpm);
     if (Number.isFinite(bpm)) tick.bpm = bpm;
+    // The transport's real rate — bpm is the DISPLAY tempo (preview drags),
+    // guests must pace their clocks by what the transport actually runs.
+    const rate = Number(payload?.rate);
+    if (Number.isFinite(rate)) tick.rate = rate;
     // Live ticks may be dropped; boundary ticks (start/stop/bpm change/join)
     // are flagged reliable by the host and must ride the ordered channel.
     // Guests also read the flag: a reliable tick always snaps the playhead,

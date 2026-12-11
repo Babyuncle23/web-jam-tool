@@ -1008,8 +1008,13 @@ export function createRhythmStrip(stageEl, options = {}) {
       if (drivePos != null) {
         /* Driven mode: the CSS sweep keeps running on the compositor and
            the caller's clock re-anchors it via currentTime — no rAF on
-           the main thread, no inline transforms, no delay writes. */
-        const retune = !carrier.running || carrier.seconds !== loopS || carrier.steps !== n;
+           the main thread, no inline transforms, no delay writes. The
+           retune needs a tolerance: a duration write mid-flight re-reads
+           the animation fraction and glitches the playhead for a frame,
+           so sub-1.5% loop changes (PLL trim noise) must not rewrite it —
+           the >10ms phase gate absorbs the rate slack instead. */
+        const retune = !carrier.running || carrier.steps !== n
+          || Math.abs(carrier.seconds - loopS) > Math.max(0.02, carrier.seconds * 0.015);
         carrier = { running: true, seconds: loopS, steps: n, anchorStep: drivePos, anchorAt: now, parked: -1 };
         strip.classList.add('is-running', 'is-driven');
         carrierEl.style.transform = '';
@@ -1023,7 +1028,8 @@ export function createRhythmStrip(stageEl, options = {}) {
         implied = drivePos;
       } else {
         const drift = Math.abs(implied - at) * stepMs;
-        if (!carrier.running || carrier.seconds !== loopS || carrier.steps !== n || drift > slackMs) {
+        if (!carrier.running || carrier.steps !== n || drift > slackMs
+          || Math.abs(carrier.seconds - loopS) > Math.max(0.02, carrier.seconds * 0.015)) {
           carrier = { running: true, seconds: loopS, steps: n, anchorStep: at, anchorAt: now, parked: -1 };
           strip.classList.remove('is-driven');
           strip.style.setProperty('--loop-seconds', `${loopS}s`);

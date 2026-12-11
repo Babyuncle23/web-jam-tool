@@ -79,6 +79,7 @@ try {
     if (!sock || typeof sock.onevent !== 'function') return { ok: false, why: 'no raw socket' };
     window.__pulses = 0;
     window.__pkts = {};
+    window.__pulseTrace = true; // controller's per-pulse diag (lag/target/clock)
     const orig = sock.onevent.bind(sock);
     sock.onevent = (packet) => {
       const n = packet?.data?.[0];
@@ -162,19 +163,36 @@ try {
       const frac = parseFloat(m[1].split(',')[4]) / w + 1; // translateX ∈ [-w, 0] → pos ∈ [0, n)
       return ((frac % 1) + 1) % 1 * n();
     };
+    const ls = () => parseFloat(getComputedStyle(strip).getPropertyValue('--loop-seconds')) || 0;
+    /* The animation's own timing state, so a yank can be told apart:
+       currentTime written wrong vs a transform/duration glitch. */
+    const animInfo = () => {
+      const a = carrier.getAnimations?.()[0];
+      if (!a) return null;
+      return { ct: +(a.currentTime ?? 0).toFixed(1), dur: +(a.effect?.getComputedTiming?.().duration ?? 0).toFixed(1), ps: a.playState };
+    };
     let last = null;
-    const frame = () => {
+    let lastLs = 0;
+    let lastFrameAt = 0;
+    const frame = (now) => {
       const pos = posNow();
-      if (pos != null && last != null) {
+      const curLs = ls();
+      /* A starved rAF (main thread busy >~100ms) shows the carrier frozen
+         then catching up — that diff is accumulated advance, not a
+         per-write yank. Only diff adjacent frames. */
+      const adjacent = now - lastFrameAt <= 100;
+      lastFrameAt = now;
+      if (pos != null && last != null && adjacent) {
         const d = Math.abs(pos - last);
         const jump = Math.min(d, n() - d);
         window.__maxJump = Math.max(window.__maxJump, Math.round(jump * 100) / 100);
         if (jump > 0.5) {
           window.__yanks += 1;
-          window.__yankLog.push(`${Math.round(performance.now())}ms ${last.toFixed(2)}->${pos.toFixed(2)}`);
+          const dbg = globalThis.__jam?.dbg ?? {};
+          window.__yankLog.push(`${Math.round(now)}ms ${last.toFixed(2)}->${pos.toFixed(2)} ls ${lastLs}->${curLs} anim ${JSON.stringify(animInfo())} clk ${JSON.stringify(dbg)}`);
         }
       }
-      if (pos != null) { last = pos; window.__samples = (window.__samples ?? 0) + 1; }
+      if (pos != null) { last = pos; lastLs = curLs; window.__samples = (window.__samples ?? 0) + 1; }
       if (window.__watch) requestAnimationFrame(frame);
     };
     window.__watch = true;
@@ -194,6 +212,7 @@ try {
   const res = await guest.evaluate(() => ({
     pulses: window.__pulses,
     pkts: window.__pkts,
+    trace: globalThis.__pulseTrace,
     sockState: (() => { const s = globalThis.__jam?.socket?.socket; return s ? { id: s.id, conn: s.connected } : null; })(),
     samples: (window.__watch = false, window.__samples ?? 0),
     yanks: window.__yanks,
@@ -207,8 +226,9 @@ try {
   check('guest received wire pulses', res.pulses >= 8, `${res.pulses}`);
   /* ~2 pulses/sec at 120bpm × 9s ≈ 18 packets; the slew-corrected clock may
      re-seek every frame but must never produce a visible (>0.5-step) yank —
-     at most the initial snap and a boundary retune may exceed the gate. */
-  check('carrier never yanks under jitter', res.yanks <= 2, `yanks=${res.yanks} maxJump=${res.maxJump} frames=${res.samples}`);
+     warmup rebases and pulse slews are both capped under the gate, so the
+     budget is now ZERO: even the initial anchor must converge quietly. */
+  check('carrier never yanks under jitter', res.yanks === 0, `yanks=${res.yanks} maxJump=${res.maxJump} frames=${res.samples}`);
   check('carrier stays is-running throughout', res.alwaysRunning && res.runningNow === true);
 } finally {
   await hostBrowser.close();

@@ -19,8 +19,10 @@ export const CONTINUOUS_CONTROL_KEYS = new Set([
   'bpmPreview',
 ]);
 
-/** Routing metadata — present in the payload, never part of a control's identity. */
-const ROUTING_FIELDS = new Set(['peerId', 'name', 'serverTime', 'clientTime']);
+/** Routing/stamping metadata — present in the payload, never part of a
+ * control's identity. `lagMs`/`clientStep` ride every stampable packet:
+ * they must not flip a continuous control to reliable nor change its slot. */
+export const ROUTING_FIELDS = new Set(['peerId', 'name', 'serverTime', 'clientTime', 'lagMs', 'clientStep']);
 
 /** Preview/commit pairs are different wire keys but one logical slot. */
 const SLOT_FIELD_ALIAS = { bpmPreview: 'bpm' };

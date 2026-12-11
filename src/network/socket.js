@@ -291,14 +291,24 @@ export class JamSocket {
    * shift the recorded step back onto the grid the tapper actually saw. */
   lagProvider = null;
 
-  #lagPayload() {
+  /** The guest sets this to its transport-clock reader — stampable packets
+   * then carry the guest's own step estimate (the position their playhead
+   * showed at send time). The host accepts it only when it lands inside a
+   * narrow corridor around its own lag-compensated stamp. */
+  stepProvider = null;
+
+  #stampPayload() {
+    const out = {};
     const lag = this.lagProvider?.();
-    return Number.isFinite(lag) && lag > 0 ? { lagMs: Math.round(lag) } : {};
+    if (Number.isFinite(lag) && lag > 0) out.lagMs = Math.round(lag);
+    const step = this.stepProvider?.();
+    if (Number.isFinite(step) && step >= 0) out.clientStep = step;
+    return out;
   }
 
   sendTouch(touch) {
     if (!this.#socket) return;
-    const payload = { ...touch, clientTime: Date.now(), ...this.#lagPayload() };
+    const payload = { ...touch, clientTime: Date.now(), ...this.#stampPayload() };
     if (touch.type === 'move') this.#socket.volatile.emit(EVENTS.touch, payload);
     else this.#socket.emit(EVENTS.touch, payload);
   }
@@ -308,7 +318,7 @@ export class JamSocket {
     // A reliable value supersedes whatever is queued for the same slot —
     // otherwise a stale volatile could flush after it and undo a release.
     this.#controlPending.delete(controlSlotKey(control));
-    this.#socket.emit(EVENTS.control, { ...control, ...this.#lagPayload() });
+    this.#socket.emit(EVENTS.control, { ...control, ...this.#stampPayload() });
   }
 
   /**
@@ -346,10 +356,10 @@ export class JamSocket {
     const sentAt = Date.now();
     const batch = [...this.#controlPending.entries()];
     this.#controlPending.clear();
-    const lag = this.#lagPayload();
+    const stamp = this.#stampPayload();
     for (const [slot, control] of batch) {
       this.#controlSlotSentAt.set(slot, sentAt);
-      this.#socket?.volatile.emit(EVENTS.control, { ...control, ...lag });
+      this.#socket?.volatile.emit(EVENTS.control, { ...control, ...stamp });
     }
   }
 
@@ -359,10 +369,13 @@ export class JamSocket {
    * flagged `reliable` so the server relays it on the ordered channel too —
    * the volatile flag alone only covers the client→server leg.
    */
-  pulse(step, { reliable = false, running = true, bpm } = {}) {
+  pulse(step, { reliable = false, running = true, bpm, rate } = {}) {
     if (!this.#socket) return;
     const payload = { step, running: Boolean(running) };
     if (Number.isFinite(bpm)) payload.bpm = bpm;
+    // The transport's own bpm — `bpm` is the DISPLAY tempo (it can carry a
+    // tap-preview the transport isn't running); guests pace clocks by rate.
+    if (Number.isFinite(rate)) payload.rate = rate;
     if (reliable) {
       payload.reliable = true;
       this.#socket.emit(EVENTS.pulse, payload);

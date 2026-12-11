@@ -543,4 +543,72 @@ const noteAt = (recorder, step) => recorder.notes().find((note) => note.step ===
   assert.ok(rec.notes().some((n) => n.step === 2), 'nudged note keeps its shift');
 }
 
+// ---------- #capturePos corridor: clientStep accepted only inside ±1.5 ----------
+{
+  const rec = fresh();
+
+  // Inside the corridor the guest's own clock wins: fallback would stamp
+  // pos 3.5→step 3, but clientStep 4.7 (Δ 1.2 < 1.5) is trusted → step 5.
+  tap(rec, 'a', 3.5, { clientStep: 4.7 });
+  assert.ok(eventsOf(rec, 'a#1', 'on').some((e) => e.step === 5), 'corridor clientStep is trusted');
+  lift(rec, 'a', 4.9, { clientStep: 5.1 });
+
+  // Just outside the corridor the fallback wins — same draw lands on 3.
+  tap(rec, 'b', 3.5, { clientStep: 5.2 }); // |5.2 − 3.5| = 1.7 > 1.5
+  assert.ok(eventsOf(rec, 'b#1', 'on').some((e) => e.step === 3), 'out-of-corridor falls back');
+  lift(rec, 'b', 4.9);
+
+  // A stale clock from before a transport restart sits a whole loop off —
+  // the corridor rejects it outright.
+  tap(rec, 'c', 3.5, { clientStep: 35.5 });
+  assert.ok(eventsOf(rec, 'c#1', 'on').some((e) => e.step === 3), '+32 stale clientStep rejected');
+  lift(rec, 'c', 4.9);
+
+  // Negative and non-finite clientStep degrade to the fallback cleanly.
+  tap(rec, 'd', 3.5, { clientStep: -4 });
+  assert.ok(eventsOf(rec, 'd#1', 'on').some((e) => e.step === 3), 'negative clientStep falls back');
+  lift(rec, 'd', 4.9);
+  tap(rec, 'e', 3.5, { clientStep: NaN });
+  assert.ok(eventsOf(rec, 'e#1', 'on').some((e) => e.step === 3), 'NaN clientStep falls back');
+  lift(rec, 'e', 4.9);
+  tap(rec, 'f', 3.5, { clientStep: undefined });
+  assert.ok(eventsOf(rec, 'f#1', 'on').some((e) => e.step === 3), 'absent clientStep = old path');
+  lift(rec, 'f', 4.9);
+
+  // A small accepted clientStep below 0 still clamps at 0 — never wraps.
+  tap(rec, 'g', 0.4, { clientStep: -0.4 });
+  assert.ok(eventsOf(rec, 'g#1', 'on').some((e) => e.step === 0), 'clientStep<0 clamps to step 0');
+  lift(rec, 'g', 1.2);
+}
+
+// ---------- corridor on the sampler paths (captureHit / captureRelease) ----------
+{
+  const rec = fresh();
+
+  // One-shot hit: fallback stamps pos 3.5→4 (4.5+.35 floor) — clientStep
+  // 4.9 inside the corridor lands on 5.
+  at(3.5);
+  rec.captureHit('brah', 0, 4.9);
+  assert.ok(eventsOf(rec, 'hit:t:0', 'on').some((e) => e.step === 5), 'hit honors corridor clientStep');
+
+  // Gate hit + release both honor it: attack at clientStep, span from it.
+  at(6.0);
+  rec.captureHit('omg', 0, 6.8); // corridor |6.8−6.0|=0.8 → onPos 6.8 → on@7
+  at(7.4);
+  rec.captureRelease('omg', 0, 7.5); // |7.5−7.4|=0.1 → held 7.5−6.8=0.7 → up@7+.7
+  const gateUp = eventsOf(rec, 'hit:t:1', 'up')[0];
+  assert.equal(gateUp.step, 7, 'gate release keeps the clientStep step');
+  assert.ok(Math.abs(gateUp.frac - 0.7) < 1e-9, 'gate span measures off the accepted clientStep');
+
+  // Out-of-corridor release falls back to the wire estimate — the take
+  // still closes, never left open.
+  at(10.0);
+  rec.captureHit('scratch105', 0, 10.3);
+  at(11.0);
+  rec.captureRelease('scratch105', 0, 40.0); // rejected → pos 11.0 → held 0.7
+  const fbUp = eventsOf(rec, 'hit:t:2', 'up')[0];
+  assert.equal(fbUp.step, 10, 'rejected clientStep release still closes the take');
+  assert.ok(Math.abs(fbUp.frac - 0.7) < 1e-9, 'fallback span stays honest');
+}
+
 console.log('recorder-quantize-check: all assertions passed');
