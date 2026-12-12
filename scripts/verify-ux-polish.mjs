@@ -90,7 +90,7 @@ async function checkCtrlBarGuest(page, label) {
 }
 
 /* ------------------------------------------------------------- instruments */
-async function checkInstruments(page, scope, label) {
+async function checkInstruments(page, scope, label, gridRows = 1) {
   const row = scope === 'host' ? '#instrument-row' : '#controller-instruments';
   const cards = scope === 'host' ? '#instrument-cards' : '#controller-cards';
   const m = await measure(page, `(() => {
@@ -102,7 +102,7 @@ async function checkInstruments(page, scope, label) {
     const visibleCards = [...box.querySelectorAll('.inst-card')].filter((c) => c.getBoundingClientRect().height > 0);
     return {
       chips: chips.length,
-      oneRow: tops.size === 1,
+      rowCount: tops.size,
       noOverflow: row.scrollWidth <= row.clientWidth + 1,
       chipH: chips[0]?.getBoundingClientRect().height ?? 0,
       visibleCards: visibleCards.length,
@@ -111,7 +111,8 @@ async function checkInstruments(page, scope, label) {
   })()`);
   check(`${label}: ${scope} has 6 chips`, m?.chips === 6, JSON.stringify(m));
   if (!m) return;
-  check(`${label}: ${scope} chips one row, no overflow`, m.oneRow && m.noOverflow, JSON.stringify(m));
+  // Coarse-landscape rail wraps to a 3×2 grid — 2 rows is the design there.
+  check(`${label}: ${scope} chips rows=${gridRows}, no overflow`, m.rowCount === gridRows && m.noOverflow, JSON.stringify(m));
   check(`${label}: ${scope} chips ≥44px`, m.chipH >= 44, `h=${m.chipH}`);
   check(`${label}: ${scope} exactly 1 card visible`, m.visibleCards === 1, `id=${m.visibleCardId}`);
   return m;
@@ -270,7 +271,7 @@ async function checkGuestViewport(v, landscape = false) {
   await page.evaluate(`document.getElementById('controller-splash').hidden = true`);
   const m = await checkCtrlBarGuest(page, v.label);
   if (landscape) check(`${v.label}: guest key/bpm live in the rail`, m?.inFoot === true, JSON.stringify(m));
-  await checkInstruments(page, 'guest', v.label);
+  await checkInstruments(page, 'guest', v.label, landscape ? 2 : 1);
   if (!landscape) {
     await tapInstrument(page, 'guest', 'kalimba');
     const card = await measure(page, `document.querySelector('#controller-cards .inst-card.is-on')?.dataset.card`);
@@ -319,7 +320,7 @@ console.log('\n== HOST 844×390 landscape ==');
   await page.waitForFunction(`document.body.dataset.view === 'host' && Boolean(globalThis.__jam)`, { timeout: 15000 });
   await page.evaluate(`document.getElementById('audio-splash').hidden = true`);
   await checkCtrlBarHost(page, '844×390', true);
-  await checkInstruments(page, 'host', '844×390');
+  await checkInstruments(page, 'host', '844×390', 2);
   const save = await measure(page, `(() => {
     const b = document.getElementById('btn-save');
     const r = b.getBoundingClientRect();

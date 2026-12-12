@@ -1,0 +1,479 @@
+{
+  "toneVersion": "15.0.4",
+  "t1": {
+    "MonoSynth": {
+      "ok": true,
+      "oscType": "custom",
+      "partials": 12,
+      "oscCtor": "nr",
+      "hasRestart": "function",
+      "hasFilter": true,
+      "filterRolloff": -12,
+      "filterQ": 1.1,
+      "hasFilterEnv": true,
+      "portamento": 0.028
+    },
+    "Synth": {
+      "ok": true,
+      "oscType": "custom",
+      "partials": 12,
+      "oscCtor": "nr",
+      "hasRestart": "function",
+      "hasFilter": false,
+      "hasFilterEnv": false,
+      "portamento": 0.028
+    },
+    "Synth-fat-current": {
+      "ok": true,
+      "oscType": "fatsawtooth",
+      "partials": 0,
+      "oscCtor": "nr",
+      "hasRestart": "function",
+      "hasFilter": false,
+      "hasFilterEnv": false,
+      "portamento": 0
+    },
+    "waveShaper": {
+      "ok": true,
+      "oversample": "none",
+      "hasCurve": true
+    },
+    "MonoSynth-render": {
+      "peak": -0.7,
+      "rms": -11.4,
+      "maxStep": 0.0376,
+      "stepsGt01": 0,
+      "harmonics": [
+        {
+          "f": 65.4,
+          "power": 70400
+        },
+        {
+          "f": 130.8,
+          "power": 22600
+        },
+        {
+          "f": 196.2,
+          "power": 4480
+        },
+        {
+          "f": 261.6,
+          "power": 819
+        },
+        {
+          "f": 327,
+          "power": 39.3
+        },
+        {
+          "f": 392.4,
+          "power": 120
+        },
+        {
+          "f": 457.8,
+          "power": 55.1
+        },
+        {
+          "f": 523.3,
+          "power": 6.82
+        },
+        {
+          "f": 588.7,
+          "power": 13.8
+        },
+        {
+          "f": 654.1,
+          "power": 9.83
+        },
+        {
+          "f": 719.5,
+          "power": 12.2
+        },
+        {
+          "f": 784.9,
+          "power": 0.745
+        },
+        {
+          "f": 98.1,
+          "power": 4660
+        }
+      ]
+    },
+    "Synth-render": {
+      "peak": -2,
+      "rms": -12,
+      "maxStep": 0.0336,
+      "stepsGt01": 0,
+      "harmonics": [
+        {
+          "f": 65.4,
+          "power": 66600
+        },
+        {
+          "f": 130.8,
+          "power": 16100
+        },
+        {
+          "f": 196.2,
+          "power": 2570
+        },
+        {
+          "f": 261.6,
+          "power": 556
+        },
+        {
+          "f": 327,
+          "power": 8.45
+        },
+        {
+          "f": 392.4,
+          "power": 38.8
+        },
+        {
+          "f": 457.8,
+          "power": 23
+        },
+        {
+          "f": 523.3,
+          "power": 82.9
+        },
+        {
+          "f": 588.7,
+          "power": 46.4
+        },
+        {
+          "f": 654.1,
+          "power": 82.9
+        },
+        {
+          "f": 719.5,
+          "power": 7.23
+        },
+        {
+          "f": 784.9,
+          "power": 1.84
+        },
+        {
+          "f": 98.1,
+          "power": 4470
+        }
+      ]
+    }
+  },
+  "t2": {
+    "MonoSynth": {
+      "firstNote": {
+        "peak": -1.7,
+        "rms": -9.5,
+        "maxStep": 0.0264,
+        "stepsGt01": 0
+      },
+      "retrigger": {
+        "peak": -1.4,
+        "rms": -9.5,
+        "maxStep": 0.0281,
+        "stepsGt01": 0
+      }
+    },
+    "Synth": {
+      "firstNote": {
+        "peak": -3.9,
+        "rms": -10.1,
+        "maxStep": 0.029,
+        "stepsGt01": 0
+      },
+      "retrigger": {
+        "peak": -3.6,
+        "rms": -10.1,
+        "maxStep": 0.0295,
+        "stepsGt01": 0
+      }
+    },
+    "Synth-fat-current": {
+      "firstNote": {
+        "peak": -7.3,
+        "rms": -15.3,
+        "maxStep": 0.302,
+        "stepsGt01": 61
+      },
+      "retrigger": {
+        "peak": -7.4,
+        "rms": -15.7,
+        "maxStep": 0.2959,
+        "stepsGt01": 97
+      }
+    }
+  },
+  "t3": {
+    "fat-current+restart": {
+      "atRelease": {
+        "peak": -11.5,
+        "rms": -22.9,
+        "maxStep": 0.2385,
+        "stepsGt01": 7
+      },
+      "tail": {
+        "peak": -11.5,
+        "rms": -32.8,
+        "maxStep": 0.2385,
+        "stepsGt01": 7
+      },
+      "restartError": null
+    },
+    "fat-current-restart": {
+      "atRelease": {
+        "peak": -11.5,
+        "rms": -22.9,
+        "maxStep": 0.2385,
+        "stepsGt01": 7
+      },
+      "tail": {
+        "peak": -11.5,
+        "rms": -32.8,
+        "maxStep": 0.2385,
+        "stepsGt01": 7
+      },
+      "restartError": null
+    },
+    "fat-current-diff": {
+      "maxDiff": 0,
+      "diffAtSec": 0,
+      "diffSamples": 0
+    },
+    "MonoSynth+restart": {
+      "atRelease": {
+        "peak": -3.5,
+        "rms": -17,
+        "maxStep": 0.0145,
+        "stepsGt01": 0
+      },
+      "tail": {
+        "peak": -6.6,
+        "rms": -27.9,
+        "maxStep": 0.0145,
+        "stepsGt01": 0
+      },
+      "restartError": null
+    },
+    "MonoSynth-restart": {
+      "atRelease": {
+        "peak": -3.5,
+        "rms": -17,
+        "maxStep": 0.0145,
+        "stepsGt01": 0
+      },
+      "tail": {
+        "peak": -6.6,
+        "rms": -27.9,
+        "maxStep": 0.0145,
+        "stepsGt01": 0
+      },
+      "restartError": null
+    },
+    "MonoSynth-diff": {
+      "maxDiff": 0,
+      "diffAtSec": 0,
+      "diffSamples": 0
+    }
+  },
+  "t4": {
+    "segments": {
+      "A": {
+        "peak": -6.7,
+        "rms": -18.8,
+        "maxStep": 0.0295,
+        "stepsGt01": 0,
+        "bands": [
+          66.2,
+          28.1,
+          5.8,
+          0
+        ]
+      },
+      "B": {
+        "peak": -8.9,
+        "rms": -18.4,
+        "maxStep": 0.0251,
+        "stepsGt01": 0,
+        "bands": [
+          77.1,
+          18.9,
+          4.1,
+          0
+        ]
+      },
+      "C": {
+        "peak": -7.3,
+        "rms": -18.9,
+        "maxStep": 0.2462,
+        "stepsGt01": 576,
+        "bands": [
+          68.3,
+          25.5,
+          4.9,
+          1.3
+        ]
+      },
+      "D": {
+        "peak": -7.4,
+        "rms": -18.7,
+        "maxStep": 0.0592,
+        "stepsGt01": 0,
+        "bands": [
+          66.4,
+          27.9,
+          5.7,
+          0
+        ]
+      },
+      "E": {
+        "peak": 1.2,
+        "rms": -15.3,
+        "maxStep": 0.8777,
+        "stepsGt01": 7341,
+        "bands": [
+          49.4,
+          28,
+          15.9,
+          6.7
+        ]
+      }
+    },
+    "register": {
+      "32.7Hz": 3190000,
+      "49Hz": 3810,
+      "65.4Hz": 642000,
+      "98Hz": 321000,
+      "130.8Hz": 109000
+    }
+  },
+  "t5": {
+    "busFull": {
+      "created": {
+        "toneDispose": 0,
+        "nodes": {
+          "createGain": 267,
+          "createBiquadFilter": 6,
+          "createWaveShaper": 14,
+          "createDelay": 7,
+          "createConvolver": 2,
+          "createConstantSource": 62,
+          "createBufferSource": 19,
+          "createStereoPanner": 7,
+          "createChannelSplitter": 13,
+          "createChannelMerger": 8
+        },
+        "total": 405
+      },
+      "disposeCalls": 1105
+    },
+    "busLite": {
+      "created": {
+        "toneDispose": 0,
+        "nodes": {
+          "createGain": 66,
+          "createBiquadFilter": 6,
+          "createConstantSource": 20
+        },
+        "total": 92
+      },
+      "disposeCalls": 177
+    },
+    "voice-fat-current": {
+      "created": {
+        "toneDispose": 69,
+        "nodes": {
+          "createGain": 39,
+          "createConstantSource": 15
+        },
+        "total": 54
+      },
+      "disposeCalls": 112
+    },
+    "voice-fat-lite1": {
+      "created": {
+        "toneDispose": 69,
+        "nodes": {
+          "createGain": 34,
+          "createConstantSource": 13
+        },
+        "total": 47
+      },
+      "disposeCalls": 89
+    },
+    "voice-mono-full": {
+      "created": {
+        "toneDispose": 0,
+        "nodes": {
+          "createGain": 33,
+          "createBiquadFilter": 1,
+          "createWaveShaper": 1,
+          "createConstantSource": 12,
+          "createBufferSource": 1
+        },
+        "total": 48
+      },
+      "disposeCalls": 172
+    },
+    "voice-synth-lite": {
+      "created": {
+        "toneDispose": 0,
+        "nodes": {
+          "createGain": 14,
+          "createConstantSource": 5
+        },
+        "total": 19
+      },
+      "disposeCalls": 66
+    },
+    "fx-distortion": {
+      "created": {
+        "toneDispose": 0,
+        "nodes": {
+          "createGain": 9,
+          "createWaveShaper": 2,
+          "createConstantSource": 1,
+          "createBufferSource": 1,
+          "createStereoPanner": 1,
+          "createChannelSplitter": 1
+        },
+        "total": 15
+      },
+      "disposeCalls": 44
+    },
+    "fx-waveshaper": {
+      "created": {
+        "toneDispose": 0,
+        "nodes": {
+          "createWaveShaper": 1
+        },
+        "total": 1
+      },
+      "disposeCalls": 1
+    },
+    "fx-biquad-lp": {
+      "created": {
+        "toneDispose": 0,
+        "nodes": {
+          "createGain": 10,
+          "createBiquadFilter": 1,
+          "createConstantSource": 4
+        },
+        "total": 15
+      },
+      "disposeCalls": 32
+    },
+    "fx-biquad-hp": {
+      "created": {
+        "toneDispose": 0,
+        "nodes": {
+          "createGain": 10,
+          "createBiquadFilter": 1,
+          "createConstantSource": 4
+        },
+        "total": 15
+      },
+      "disposeCalls": 32
+    }
+  },
+  "warnings": []
+}

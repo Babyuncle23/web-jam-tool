@@ -46,7 +46,7 @@ function instrument() {
   // Count voices that really attacked (Synth + FMSynth cover every pool).
   // On the native backend (Hard-Lite) sounded voices come from
   // synth.nativeStats.started — the pool-level slot starts.
-  for (const Ctor of [Tone.Synth, Tone.FMSynth]) {
+  for (const Ctor of [Tone.Synth, Tone.FMSynth, Tone.MonoSynth]) {
     const proto = Ctor.prototype;
     const orig = proto.triggerAttack;
     proto.triggerAttack = function patched(note, ...rest) {
