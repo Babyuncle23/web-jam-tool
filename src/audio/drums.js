@@ -259,6 +259,7 @@ export class DrumMachine {
   #length = STEPS;
   #running = false;
   #onStep = null;
+  #engine;
   #currentStep = -1;
   #sampleState = {
     mode: 'kit',
@@ -269,6 +270,7 @@ export class DrumMachine {
   };
 
   constructor(engine, { pattern = DEFAULT_PATTERN } = {}) {
+    this.#engine = engine;
     this.#tone = engine.tone;
     this.#output = new this.#tone.Gain(0.85);
 
@@ -437,11 +439,18 @@ export class DrumMachine {
    * context a lite swap parks, so its clock would freeze the UI; the node's
    * own Draw always ticks where the sequence does. The #onStep guard keeps
    * Tone.Offline exports — which never wire a step callback — away from
-   * Draw entirely.
+   * Draw entirely. The paint lands on the audible clock: Draw ticks on the
+   * render clock, audibleDelay ahead of the speaker, so the step flash led
+   * the beat by 40-70 ms and aimed visual players' taps a 16th early. The
+   * callback hears `at`, not `time`, so the carrier's frac anchors at the
+   * heard boundary; engines without audibleDelay (offline export) keep
+   * render-time paint.
    */
   #schedulePaint(step, time) {
     if (!this.#onStep) return;
-    this.#output.context.draw.schedule(() => this.#onStep?.(step, time), time);
+    const delay = Math.min(0.35, Math.max(0, Number(this.#engine?.audibleDelay?.()) || 0));
+    const at = time + delay;
+    this.#output.context.draw.schedule(() => this.#onStep?.(step, at), at);
   }
 
   #cancelPaints() {

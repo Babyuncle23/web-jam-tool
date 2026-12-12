@@ -655,7 +655,9 @@ export class PadSampler {
    * grains anyway). A grain voice takes detune + playbackRate.
    */
   #applyVoiceParams(pad, slot) {
-    const now = this.#tone.now();
+    /* Live retune: immediate() keeps a held-pad slide on the render clock —
+     * tone.now() would lag every move by the full lookAhead. */
+    const now = this.#tone.immediate();
     slot.source?.playbackRate.setTargetAtTime(1 / pad.params.stretch, now, 0.03);
     if (slot.player?.state === 'started') {
       setTarget(slot.player, 'detune', pad.params.pitch * 100);

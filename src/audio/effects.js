@@ -231,7 +231,7 @@ export function createInstrumentBus(tone, lite) {
   };
   const makeup = {};
   const punch = (instrument) => {
-    makeup[instrument]?.gain.rampTo(makeupFromWets(wetNow[instrument]), 0.05);
+    makeup[instrument]?.gain.rampTo(makeupFromWets(wetNow[instrument]), 0.05, tone.immediate());
   };
   const makeUp = (instrument) => {
     const gain = keep(new tone.Gain(1));
@@ -284,8 +284,8 @@ export function createInstrumentBus(tone, lite) {
           input.connect(convolver);
           convolver.connect(out);
         }
-        input.gain.rampTo(1, 0.018);
-        out.gain.rampTo(1, 0.02);
+        input.gain.rampTo(1, 0.018, tone.immediate());
+        out.gain.rampTo(1, 0.02, tone.immediate());
       },
       /** `releaseSec` = tail still ringing through the send when silence
        * started; the conv's own IR adds `irSeconds` before it is safe to
@@ -294,8 +294,8 @@ export function createInstrumentBus(tone, lite) {
         if (parkTimer || parked) return;
         parkTimer = setTimeout(() => {
           parkTimer = 0;
-          input.gain.rampTo(0, 0.015);
-          out.gain.rampTo(0, 0.035);
+          input.gain.rampTo(0, 0.015, tone.immediate());
+          out.gain.rampTo(0, 0.035, tone.immediate());
           detachTimer = setTimeout(() => {
             detachTimer = 0;
             try {
@@ -492,7 +492,7 @@ export function createInstrumentBus(tone, lite) {
         if (!padSend) return;
         const wet = blend([0, 0.34, 0.62], amount);
         const send = sendLevel(wet, 'reverb');
-        padSend.gain.rampTo(send, 0.06);
+        padSend.gain.rampTo(send, 0.06, tone.immediate());
         trackSend('pad', send);
       },
       chorus: (amount) => {
@@ -500,7 +500,7 @@ export function createInstrumentBus(tone, lite) {
         const wet = blend([0, 0.28, 0.55], amount);
         wetNow.pad.chorus = wet;
         padLfo(wet > 0);
-        padChorus.wet.rampTo(wet, 0.06);
+        padChorus.wet.rampTo(wet, 0.06, tone.immediate());
         punch('pad');
       },
     },
@@ -510,14 +510,14 @@ export function createInstrumentBus(tone, lite) {
         const wet = blend([0, 0.4, 0.7], amount);
         wetNow.organ.chorus = wet;
         organLfo(wet > 0);
-        organChorus.wet.rampTo(wet, 0.06);
+        organChorus.wet.rampTo(wet, 0.06, tone.immediate());
         punch('organ');
       },
       room: (amount) => {
         if (!organSend) return;
         const wet = blend([0, 0.2, 0.42], amount);
         const send = sendLevel(wet, 'room');
-        organSend.gain.rampTo(send, 0.06);
+        organSend.gain.rampTo(send, 0.06, tone.immediate());
         trackSend('organ', send);
       },
     },
@@ -527,15 +527,15 @@ export function createInstrumentBus(tone, lite) {
         if (!kalimbaDelay) return;
         const wet = blend([0, 0.28, 0.5], amount);
         wetNow.kalimba.delay = wet;
-        delayIn.gain.rampTo(Math.sin((wet * Math.PI) / 2), 0.05);
-        delayDry.gain.rampTo(Math.cos((wet * Math.PI) / 2), 0.05);
+        delayIn.gain.rampTo(Math.sin((wet * Math.PI) / 2), 0.05, tone.immediate());
+        delayDry.gain.rampTo(Math.cos((wet * Math.PI) / 2), 0.05, tone.immediate());
         punch('kalimba');
       },
       reverb: (amount) => {
         if (!kalimbaSend) return;
         const wet = blend([0, 0.18, 0.4], amount);
         const send = sendLevel(wet, 'reverb');
-        kalimbaSend.gain.rampTo(send, 0.05);
+        kalimbaSend.gain.rampTo(send, 0.05, tone.immediate());
         trackSend('kalimba', send);
       },
     },
@@ -544,19 +544,19 @@ export function createInstrumentBus(tone, lite) {
         if (!synthSend) return;
         const wet = blend([0, 0.28, 0.5], amount);
         const send = sendLevel(wet, 'room');
-        synthSend.gain.rampTo(send, 0.06);
+        synthSend.gain.rampTo(send, 0.06, tone.immediate());
         trackSend('synth', send);
       },
       chorus: (amount) => {
         if (!synthChorus) return;
         const depth = blend([0.15, 0.55, 0.9], amount);
-        if (typeof synthChorus.depth?.rampTo === 'function') synthChorus.depth.rampTo(depth, 0.06);
+        if (typeof synthChorus.depth?.rampTo === 'function') synthChorus.depth.rampTo(depth, 0.06, tone.immediate());
         else synthChorus.depth = depth;
-        synthChorus.frequency.rampTo(blend([0.3, 1.6, 3.2], amount), 0.06);
+        synthChorus.frequency.rampTo(blend([0.3, 1.6, 3.2], amount), 0.06, tone.immediate());
         const wet = blend([0, 0.5, 0.85], amount);
         wetNow.synth.chorus = wet;
         synthLfo(wet > 0);
-        synthChorus.wet.rampTo(wet, 0.06);
+        synthChorus.wet.rampTo(wet, 0.06, tone.immediate());
         punch('synth');
       },
     },
@@ -593,7 +593,7 @@ export function createInstrumentBus(tone, lite) {
       const next = Boolean(on);
       if (next === dynLite || liteFx) return dynLite;
       dynLite = next;
-      padLiteLift.gain.rampTo(next ? PAD_LITE_LIFT : 1, 0.05);
+      padLiteLift.gain.rampTo(next ? PAD_LITE_LIFT : 1, 0.05, tone.immediate());
       for (const [instrument, parts] of Object.entries(apply)) {
         for (const [id, fn] of Object.entries(parts)) {
           // `preset` is voice-select state, not a wet level — parking it
@@ -617,11 +617,11 @@ export function createInstrumentBus(tone, lite) {
     },
     setLevel(instrument, value) {
       const amount = clampFx(value);
-      inputs[instrument]?.gain.rampTo(amount, 0.04);
+      inputs[instrument]?.gain.rampTo(amount, 0.04, tone.immediate());
       return amount;
     },
     setAudible(instrument, audible) {
-      voiceGains[instrument]?.gain.rampTo(audible ? 1 : 0, 0.03);
+      voiceGains[instrument]?.gain.rampTo(audible ? 1 : 0, 0.03, tone.immediate());
     },
     /** ~3 dB, ~50 ms dip on the low-end bus, scheduled at the kick's own
      * transport time so the dip lands on the transient. Called from
@@ -710,7 +710,7 @@ export function createDrumBus(tone, lite) {
   makeup.gain.value = makeupFromWets({ drive: 0.4, room: 0.17 }) * 0.9;
   const apply = {
     cutoff: (amount) => {
-      filter.frequency.rampTo(blend([14000, 4200, 900], amount), 0.05);
+      filter.frequency.rampTo(blend([14000, 4200, 900], amount), 0.05, tone.immediate());
     },
   };
   return {
@@ -723,7 +723,7 @@ export function createDrumBus(tone, lite) {
       return amount;
     },
     setAudible(heard) {
-      audible.gain.rampTo(heard ? 1 : 0, 0.03);
+      audible.gain.rampTo(heard ? 1 : 0, 0.03, tone.immediate());
     },
     dispose() {
       for (const node of [air, filter, makeup, audible, input, output]) node?.dispose?.();

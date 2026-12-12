@@ -24,16 +24,22 @@ export const LITE_PRE_GAIN = 0.9;
  * kept for re-entries: Chrome caps live AudioContexts.
  */
 /** Option cascade for the lite context, widest first: hardware-size quanta
- * (128/256 frames — whatever the device is built around) with a 14 ms
- * latency hint. Older engines throw on unknown options, so each fallback
- * sheds a flag. */
+ * (128/256 frames — whatever the device is built around) and 'interactive',
+ * which asks the engine for its shortest output pipeline. A numeric hint
+ * sits in Chrome's bucketed sizing: 0.014 measured 20 ms base + 48 ms output
+ * while 'interactive' measures 10 ms + 40 ms — ~15–20 ms less speaker
+ * latency with zero underruns under the same load. Older engines throw on
+ * unknown options, so each fallback sheds a flag. */
 const LITE_CONTEXT_OPTIONS = [
-  { latencyHint: 0.014, renderSizeHint: 'hardware' },
-  { latencyHint: 0.014 },
   { latencyHint: 'interactive', renderSizeHint: 'hardware' },
   { latencyHint: 'interactive' },
   {},
 ];
+/** Assumed output-side latency when the platform reports none — iOS Safari
+ * and some Android WebViews ship no getOutputTimestamp and a 0/undefined
+ * outputLatency. 25 ms covers the typical mobile pipeline; real values are
+ * always preferred when a browser exposes them. */
+const FALLBACK_OUTPUT_LATENCY = 0.025;
 /** The full rig keeps the measured 256-frame quantum — 'hardware' resolves
  * to 128 on desktop Chrome, doubling callback wake-ups; on an already
  * loaded session that overhead visibly drags the render clock behind wall
@@ -205,8 +211,24 @@ export class AudioEngine {
       if (delay >= 0 && delay <= 0.6) return cand;
       if (delay < 0) return ctxNow;
     }
-    const lat = Math.min(0.5, Math.max(0, (raw?.outputLatency || 0) + (raw?.baseLatency || 0)));
+    const base = raw?.baseLatency || 0;
+    const out = raw?.outputLatency;
+    /* iOS Safari and some Android WebViews expose neither a timestamp pair
+     * nor outputLatency — falling back to baseLatency alone stamps on the
+     * render clock, one pipeline ahead of the heard beat. Keep a floor for
+     * the missing half. OfflineAudioContext has no DAC at all: its delay is
+     * truly 0, and pretending otherwise would shift offline render stamps. */
+    const offline = typeof OfflineAudioContext !== 'undefined' && raw instanceof OfflineAudioContext;
+    const outSec = out > 0 ? out : offline ? 0 : FALLBACK_OUTPUT_LATENCY;
+    const lat = Math.min(0.5, Math.max(0, base + outSec));
     return ctxNow - lat;
+  }
+
+  /** Speaker-side delay in seconds — the paint offset for visuals that must
+   * land when a step is heard, not when it renders. */
+  audibleDelay() {
+    const raw = this.#tone.getContext()?.rawContext;
+    return Math.max(0, (raw?.currentTime ?? 0) - this.audibleTime());
   }
 
   /** Probe hook: the device's real output pipeline numbers. */
@@ -375,14 +397,14 @@ export class AudioEngine {
       }
       const context = this.#tone.getContext();
       /** Hard-lite widens the window furthest: the transport clock wakes
-       * less often and a weak CPU gets jitter headroom, at ~35 ms more
-       * latency. lookAhead is assigned first — its setter rewrites
+       * less often and a weak CPU gets jitter headroom, at ~10 ms more
+       * latency than full. lookAhead is assigned first — its setter rewrites
        * updateInterval to ahead/2 — and the finer wake-up is then set
        * explicitly. Tiers: full 0.025/0.012, soft-lite 0.05/0.02,
-       * hard-lite 0.06/0.025. */
-      const ahead = this.#lite?.wideLookAhead ? 0.06 : 0.025;
+       * hard-lite 0.035/0.015. */
+      const ahead = this.#lite?.wideLookAhead ? 0.035 : 0.025;
       if (Number(context.lookAhead) !== ahead) context.lookAhead = ahead;
-      const interval = this.#lite?.wideLookAhead ? 0.025 : 0.012;
+      const interval = this.#lite?.wideLookAhead ? 0.015 : 0.012;
       if (Number(context.updateInterval) !== interval) context.updateInterval = interval;
       this.#masterFx = createMasterFx(this.#tone, this.#bpm, this.#lite);
       this.#compressor?.connect(this.#masterFx.input);
