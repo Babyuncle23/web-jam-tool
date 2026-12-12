@@ -139,6 +139,10 @@
         </header>
 
         <div id="host-toast" class="toast" role="status" aria-live="polite" hidden></div>
+        <div id="host-tempo-hint" class="tempo-hint" role="status" hidden>
+          <span class="tempo-hint__text"></span>
+          <div class="tempo-hint__set" role="button" tabindex="0">Set</div>
+        </div>
 
         <div class="play-bar" id="play-bar">
           <div class="play-bar__modes" id="mode-row">
@@ -589,6 +593,11 @@
         <span class="cue-bar__text">Practice here — only you hear it</span>
         <button id="controller-cue-exit" class="btn btn--primary" type="button">Go Live</button>
         <div id="controller-cue-toast" class="cue-toast" role="status" hidden></div>
+      </div>
+
+      <div id="controller-tempo-hint" class="tempo-hint" role="status" hidden>
+        <span class="tempo-hint__text"></span>
+        <div class="tempo-hint__set" role="button" tabindex="0">Set</div>
       </div>
 
       <main class="pad-wrap">

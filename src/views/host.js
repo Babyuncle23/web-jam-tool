@@ -76,6 +76,7 @@ import { createSampleGrid } from '../ui/sample-grid.js';
 import { createDrumGrid } from '../ui/drum-grid.js';
 import { pressable, setControlEnabled, bindHoldTap, bindHoldRepeat } from '../ui/quiet-touch.js';
 import { createTapTempo } from '../ui/tap-tempo.js';
+import { createTempoHint } from '../ui/tempo-hint.js';
 import { openClearPopover } from '../ui/clear-popover.js';
 import { markPageEdges, markScrollEdges } from '../ui/scroll-edges.js';
 import { JamSocket, EVENTS, isLocalHostname } from '../network/socket.js';
@@ -157,6 +158,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     drumSource: document.getElementById('drum-source'),
     litePill: document.getElementById('host-lite-pill'),
     toast: document.getElementById('host-toast'),
+    tempoHint: document.getElementById('host-tempo-hint'),
     transport: document.getElementById('btn-transport'),
     drumTransport: document.getElementById('host-drums-transport'),
     sequencer: document.getElementById('sequencer'),
@@ -1377,6 +1379,13 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     publishDrums();
     pushDrumEdit(editor, before, drumsSnapshot());
     syncHostHistory();
+    // The tempo hint only answers a LOCAL tap — remote picks, hydration and
+    // undo/redo restore state.drumPreset through other paths.
+    if (editor === 'host' && Number.isFinite(preset.bpm) && Math.abs(preset.bpm - displayBpm()) > 3) {
+      tempoHint.show(preset.label, preset.bpm);
+    } else {
+      tempoHint.hide();
+    }
   }
 
   /** 🗑 — the whole grid to zeros; the 'clear' preset keeps the codec honest. */
@@ -2752,9 +2761,14 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
    * harmony snapshot, masterFx and the sampler's stretch tables only move
    * when the gesture commits.
    */
+  const tempoHint = createTempoHint(el.tempoHint, {
+    onSet: (bpm) => commitSharedBpm(bpm),
+  });
+
   function previewSharedBpm(bpm) {
     const next = clampBpm(bpm);
     if (!next) return;
+    tempoHint.hide(); // any BPM change — scrub, step or wire — retires the offer
     previewBpmValue = next;
     paintTempoChrome();
     const now = performance.now();
@@ -2780,6 +2794,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   function commitSharedBpm(bpm) {
     const next = Math.round(clampBpm(bpm));
     if (!next) return;
+    tempoHint.hide();
     previewBpmValue = null;
     clearTimeout(previewRampTimer);
     previewRampTimer = 0;
@@ -3402,18 +3417,33 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       log('drums cleared', 'drums');
     });
   }
-  // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) — same chronological history.
+  // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) — matched on e.code so every keyboard
+  // layout lands (RU Ctrl+Я too). The drums sheet reroutes to drum history;
+  // everywhere else it's the shared chronological stack.
+  const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'number']);
   document.addEventListener('keydown', (event) => {
-    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
-    const key = event.key.toLowerCase();
-    const tag = event.target?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) return;
-    if (key === 'z' && !event.shiftKey) {
-      if (undoAll('host')) log('change undone', 'loop');
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.repeat) return;
+    const code = event.code;
+    if (code !== 'KeyZ' && code !== 'KeyY') return;
+    const target = event.target;
+    const tag = target?.tagName;
+    if (
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      target?.isContentEditable ||
+      (tag === 'INPUT' && TEXT_INPUT_TYPES.has(target.type ?? 'text'))
+    ) {
+      return;
+    }
+    const drumsOpen = !el.drumsSheet.hidden;
+    if (code === 'KeyZ' && !event.shiftKey) {
       event.preventDefault();
-    } else if ((key === 'z' && event.shiftKey) || key === 'y') {
-      if (redoAll('host')) log('change redone', 'loop');
+      if (drumsOpen ? undoDrums() : undoAll('host')) log('change undone', 'loop');
+    } else if ((code === 'KeyZ' && event.shiftKey) || (code === 'KeyY' && !event.shiftKey)) {
       event.preventDefault();
+      if (drumsOpen ? redoDrums() : redoAll('host')) log('change redone', 'loop');
+    } else {
+      return;
     }
     syncHostHistory();
   });

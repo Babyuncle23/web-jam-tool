@@ -30,7 +30,7 @@ import {
   scaleDegreeToMidi,
   storedInstrument,
 } from './synth.js';
-import { DRUM_PRESETS, tileCells } from './drums.js';
+import { DRUM_PRESETS, DRUM_PRESET_BPM, tileCells } from './drums.js';
 
 const BAR = 16;
 
@@ -537,8 +537,8 @@ export function degreeForMidi(midi, root = 'C', octave = 1, scale = 'major') {
 
 /* ============================ rhythm-grid analysis ============================ */
 
-/** Per-preset genre tempo for the BPM feature — the grid alone can't carry it. */
-const PRESET_BPM = { four: 120, break: 92, offbeat: 123, house: 124, techno: 135, drill: 142, dnb: 174, jersey: 140, trap: 140, clear: 96 };
+/** Per-preset genre tempo for the BPM feature — lives on DRUM_PRESETS itself. */
+const PRESET_BPM = DRUM_PRESET_BPM;
 
 /** Continuous bass behaviour each reference style pulls toward. */
 const PRESET_PARAMS = {

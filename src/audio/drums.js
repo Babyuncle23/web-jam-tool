@@ -62,21 +62,25 @@ export const DRUM_PRESETS = {
   four: {
     id: 'four',
     label: 'Four',
+    bpm: 120,
     pattern: { kick: [0, 4, 8, 12], snare: [4, 12], hat: [0, 2, 4, 6, 8, 10, 12, 14], clap: [], openhat: [], tom: [], cowbell: [] },
   },
   break: {
     id: 'break',
     label: 'Break',
+    bpm: 92,
     pattern: { kick: [0, 3, 10], snare: [4, 12], hat: [2, 6, 8, 10, 14], clap: [4], openhat: [], tom: [], cowbell: [] },
   },
   offbeat: {
     id: 'offbeat',
     label: 'Offbeat',
+    bpm: 123,
     pattern: { kick: [0, 8], snare: [4, 12], hat: [2, 6, 10, 14], clap: [12], openhat: [6, 14], tom: [10], cowbell: [] },
   },
   house: {
     id: 'house',
     label: 'House',
+    bpm: 124,
     span: 32,
     repeat: 2,
     pattern: {
@@ -96,6 +100,7 @@ export const DRUM_PRESETS = {
   techno: {
     id: 'techno',
     label: 'Techno',
+    bpm: 135,
     span: 32,
     repeat: 2,
     pattern: {
@@ -119,6 +124,7 @@ export const DRUM_PRESETS = {
   drill: {
     id: 'drill',
     label: 'Drill',
+    bpm: 142,
     span: 32,
     repeat: 2,
     pattern: {
@@ -142,6 +148,7 @@ export const DRUM_PRESETS = {
   trap: {
     id: 'trap',
     label: 'Trap',
+    bpm: 140,
     span: 32,
     repeat: 2,
     pattern: {
@@ -163,6 +170,7 @@ export const DRUM_PRESETS = {
     id: 'dnb',
     label: 'DnB',
     title: 'Drum & Bass',
+    bpm: 174,
     pattern: {
       // One bar: kick only on the 1, backbeat snare on 2 and again on the
       // 'and' after 3, ghost notes ride the clap voice in the 16th pockets
@@ -182,6 +190,7 @@ export const DRUM_PRESETS = {
     id: 'jersey',
     label: 'Jersey',
     title: 'Jersey Club',
+    bpm: 140,
     span: 32,
     repeat: 2,
     pattern: { kick: [0, 4, 8, 11, 16, 20, 24, 27, 30], snare: [], hat: [], clap: [], openhat: [], tom: [], cowbell: [] },
@@ -192,9 +201,15 @@ export const DRUM_PRESETS = {
     // API/codec/centroid only — clearing is the 🗑 button's job, so this
     // preset stays out of the genre chip grid.
     hidden: true,
+    bpm: 96,
     pattern: { kick: [], snare: [], hat: [], clap: [], openhat: [], tom: [], cowbell: [] },
   },
 };
+
+/** Genre tempo per preset — the single source of truth for the tempo hint. */
+export const DRUM_PRESET_BPM = Object.fromEntries(
+  Object.values(DRUM_PRESETS).map((p) => [p.id, p.bpm]),
+);
 
 /**
  * Repeat mode ("Off" / 1 bar / 2 bars) copies the first bars over the rest of

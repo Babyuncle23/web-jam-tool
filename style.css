@@ -697,6 +697,61 @@ input[type='range'] {
   font-weight: 800;
   cursor: pointer;
 }
+
+/* Floating genre-tempo hint — fixed over the safe area, never in flow. */
+.tempo-hint {
+  position: fixed;
+  left: 50%;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  transform: translate(-50%, 10px);
+  z-index: 390;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 6px 6px 16px;
+  border-radius: 999px;
+  border: 2px solid var(--ink);
+  background: color-mix(in srgb, var(--bg-panel) 88%, transparent);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 8px 28px rgb(var(--shadow-rgb) / 0.5);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+.tempo-hint[hidden] {
+  display: none;
+}
+.tempo-hint.is-on {
+  opacity: 1;
+  transform: translate(-50%, 0);
+  pointer-events: auto;
+}
+/* The lite toast owns the bottom lane — ride above it while it is up. */
+.toast:not([hidden]) + .tempo-hint {
+  bottom: calc(14px + 58px + env(safe-area-inset-bottom));
+}
+.tempo-hint__text {
+  letter-spacing: 0.01em;
+}
+.tempo-hint__set {
+  padding: 7px 16px;
+  border-radius: 999px;
+  border: 2px solid var(--ink);
+  background: var(--ink);
+  color: var(--bg);
+  font-weight: 800;
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+.tempo-hint__set:active {
+  transform: scale(0.94);
+}
 .toast__action:active {
   transform: translateY(1px);
 }

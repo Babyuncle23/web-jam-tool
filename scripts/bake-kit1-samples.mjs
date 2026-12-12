@@ -7,6 +7,8 @@
  *   snare ×0.87 / clap ×1.15 playback-rate resample (baked in, so the
  *     runtime playbackRate stays a pure 2^(pitch/12))
  *   → mono → linear-interp resample 32 kHz → tail cap w/ fade to zero
+ *   → snare/clap per-voice RBJ shelves (the old #snareShape/#snareAir/
+ *     #clapShape routing — baked, zero RT nodes)
  *   → normalize −1.0 dBFS → 16-bit mono WAV.
  * No quantization, no bit-crush, no enforced attack — the authentic
  * character of the original kit is preserved as-is.
@@ -16,6 +18,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { biquad } from '../src/audio/drum-kits.js';
 
 const OUT_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'samples', 'kit-1');
 const CDN = 'https://cdn.jsdelivr.net/gh/fluid-music/open-drums/tr-808/TR808WAV';
@@ -38,8 +41,17 @@ const SOURCES = {
 const SAMPLE_RATE = { snare: 0.87, clap: 1.15 };
 const SAMPLE_DURATION = { clap: 0.24 };
 // Hard tails: keep the musical ring, drop near-silent noise floor (~-40 dB).
-const MAX_SECONDS = { kick: 0.5, snare: 0.5, hat: 0.25, openhat: 0.4, tom: 0.5, cowbell: 0.5, rimshot: 0.25 };
+// openhat/tom/cowbell hold their natural decay (the pre-5f08a6b runtime
+// played them unclipped); the rest already match their source lengths.
+const MAX_SECONDS = { kick: 0.5, snare: 0.5, hat: 0.25, openhat: 0.75, tom: 0.9, cowbell: 0.9, rimshot: 0.25 };
 const TAIL_FADE_MS = 25;
+// Per-voice shelves the old runtime applied live (drums.js @ 54005ba):
+// snare → lowshelf −3 dB @550 → highshelf −3 dB @3k; clap → highshelf
+// +3.5 dB @2200. Baked here so no RT BiquadFilterNodes ride the bus.
+const VOICE_EQ = {
+  snare: [['lowshelf', 550, 0.7, -3], ['highshelf', 3000, 0.7, -3]],
+  clap: [['highshelf', 2200, 0.7, 3.5]],
+};
 
 /* ---- tiny WAV reader (PCM 8/16/24/32f) — same as bake-kit2-cymbals ---- */
 function readWav(bytes) {
@@ -159,6 +171,10 @@ function process(stereo, srcRate, id) {
     const fade = Math.min(data.length, Math.round((TARGET_RATE * TAIL_FADE_MS) / 1000));
     for (let i = data.length - fade; i < data.length; i += 1) data[i] *= (data.length - i) / fade;
   }
+
+  // Baked EQ: the old per-voice shelves, folded into the file before the
+  // final normalize (source order matches the old runtime's EQ → gain).
+  for (const [type, freq, Q, gain] of VOICE_EQ[id] ?? []) biquad(type, freq, Q, gain, TARGET_RATE)(data);
 
   // Normalize to −1.0 dBFS — same headroom every other kit voice carries.
   let peak = 0;

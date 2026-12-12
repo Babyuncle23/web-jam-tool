@@ -24,6 +24,7 @@ export const HELP_SECTIONS = [
       { icon: 'bars', keys: 'tap · hold', text: 'Tap resizes the loop. Holding while it grows copies the bars in play into the new ones — notes and drums alike.' },
       { icon: 'prev', keys: 'hold', text: 'The back arrow leaves the session on a hold — or on two quick taps.' },
       { icon: 'undo', keys: 'hold', text: 'Undo and redo light up the notes they would touch while held.' },
+      { icon: 'undo', keys: '⌃Z ⇧⌃Y', text: 'Ctrl+Z / Cmd+Z undoes the last change — Ctrl+Shift+Z or Ctrl+Y redoes. With the drum sheet open they work on drums alone.' },
       { icon: 'tap', keys: 'tap · hold', text: 'The tempo pill steps ±1 BPM; holding − or + scrolls faster. Its middle opens the Tempo Sheet — slider, ÷2/×2, TAP TEMPO and presets, any tempo from 40 to 200.' },
       { icon: 'sampler', keys: 'tap', text: 'In SMP, tap pads to play the loaded samples — several fingers can hold different pads at once.' },
       { icon: 'sampler', keys: 'hold', text: 'A pad’s SOLO mutes everything else while held; gate pads play for as long as you press.' },

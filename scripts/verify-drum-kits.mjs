@@ -12,9 +12,13 @@
  *  3. Mutual hat↔openhat choke: an openhat ringing when a hat lands loses
  *     its tail within ~20 ms.
  *  4. Loop parity Kit1↔Kit2 (|ΔRMS| ≤ 1 dB, |Δt50| ≤ 1 dB) on
- *     four/break/drill/house/techno, every loop peak ≤ −2.0 dBFS, kit-1
- *     kick phone_t50 ≥ +5 dB over the old #voices baseline (−40.7 dB),
- *     and no rimshot/cowbell/openhat outliers (peak ≤ −8 dBFS).
+ *     four/break/drill/house/techno, every loop drum-bus peak ≤ +0.5 dBFS
+ *     and post-master peak ≤ −1.0 dBFS, kit-1 kick phone_t50 ≥ +5 dB over
+ *     the old #voices baseline (−40.7 dB), and no voice outliers
+ *     (peak ≤ −4 dBFS). Kit 1 voices/loops sit within ±0.5 dB
+ *     (peak/rms/t50) and ±1.5 dB per band of the c241562 CDN-era
+ *     reference embedded below; kit-1 WAV tails keep their natural
+ *     length (openhat/tom/cowbell ≥ 0.75 s).
  *  5. Cowbell↔Ride row label, in-flight kit switch, drumKit in the session
  *     codec, the controller's Cue-mode block, and export-loop (GM 51 on kit2
  *     / 56 on kit1 + a real WAV render of each kit).
@@ -107,9 +111,11 @@ check(/cue\.on\)\s*{\s*cueToast[\s\S]{0,240}?drumKit/.test(controller) || /cue\.
 console.log('\n[2a] samples WAVs are mono 16-bit 32k with the onset at t=0');
 const WAV_EXPECT = {
   'kit-1/kick.wav': 32044, 'kit-1/snare.wav': 32044, 'kit-1/hat.wav': 16044, 'kit-1/clap.wav': 13400,
-  'kit-1/openhat.wav': 25644, 'kit-1/tom.wav': 32044, 'kit-1/cowbell.wav': 32044, 'kit-1/rimshot.wav': 16044,
+  'kit-1/openhat.wav': 48044, 'kit-1/tom.wav': 57644, 'kit-1/cowbell.wav': 57644, 'kit-1/rimshot.wav': 16044,
   'kit-2/hat.wav': 9004, 'kit-2/openhat.wav': 28844, 'kit-2/ride.wav': 41644,
 };
+// Kit-1 natural tails (32 kHz mono → seconds = (bytes − 44) / 64000).
+const WAV_MIN_SECONDS = { 'kit-1/openhat.wav': 0.7, 'kit-1/tom.wav': 0.85, 'kit-1/cowbell.wav': 0.85 };
 for (const [name, expect] of Object.entries(WAV_EXPECT)) {
   const path = join(ROOT, 'samples', name);
   const buf = readFileSync(path);
@@ -128,25 +134,36 @@ for (const [name, expect] of Object.entries(WAV_EXPECT)) {
     if (Math.abs(buf.readInt16LE(i)) > thresh) { onset = (i - 44) / 2 / 32000; break; }
   }
   check(onset >= 0 && onset < 0.003, `${name}: onset ${(onset * 1000).toFixed(1)} ms (< 3 ms, no leading silence)`);
+  const seconds = (buf.length - 44) / 2 / 32000;
+  if (WAV_MIN_SECONDS[name] != null) {
+    check(seconds >= WAV_MIN_SECONDS[name], `${name}: tail ${seconds.toFixed(2)} s ≥ ${WAV_MIN_SECONDS[name]} s (natural decay restored)`);
+  }
 }
+
+// The kit-1 EQ shelves live in the WAVs — the live path must stay filter-free.
+const drumsSrc = readFileSync(join(ROOT, 'src/audio/drums.js'), 'utf8');
+check(!/BiquadFilter/.test(drumsSrc), 'drums.js carries no runtime BiquadFilter nodes (shelves are baked into kit-1 WAVs)');
 
 /* ================= browser half ========================================== */
 
 const browser = await puppeteer.launch({
   executablePath: CHROME,
   headless: true,
-  protocolTimeout: 120000,
+  protocolTimeout: 900000,
   args: ['--autoplay-policy=no-user-gesture-required', '--no-sandbox'],
 });
 
 try {
   const probe = await browser.newPage();
   probe.on('pageerror', (e) => errors.push(`probe pageerror: ${e.message}`));
+  probe.on('console', (m) => console.log('    [page] ' + m.text()));
   await probe.goto(BASE, { waitUntil: 'domcontentloaded' });
   await probe.addScriptTag({ url: 'https://cdn.jsdelivr.net/npm/tone@15.1.22/build/Tone.js' });
   await probe.waitForFunction('globalThis.Tone !== undefined');
 
-  const dsp = await probe.evaluate(async () => {
+  // The renders run as separate evaluates — one long call can blow the
+  // protocol timeout on a loaded machine; context parks on __dspCtx.
+  await probe.evaluate(async () => {
     const Tone = globalThis.Tone;
     const { createDrumBus } = await import('./src/audio/effects.js');
     const { DrumMachine } = await import('./src/audio/drums.js');
@@ -180,6 +197,61 @@ try {
       for (let i = 0; i < p.length; i += 1) s += p[i] * p[i];
       return Math.sqrt(s / p.length);
     };
+    /* FFT band energies — Hann-windowed 8192 frames, power summed into
+     * <160 / 160-500 / 500-1.5k / 1.5k-4k / >4k, reported as dB relative to
+     * the signal's own rms. Biquad-split bands were dropped: a resonant
+     * lowpass tail inflates the subtractive method by ~15%. */
+    const FFTN = 8192;
+    const hann = new Float32Array(FFTN);
+    for (let i = 0; i < FFTN; i += 1) hann[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / FFTN);
+    const fftPower = (re, im) => {
+      for (let i = 1, j = 0; i < FFTN; i += 1) {
+        let bit = FFTN >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j |= bit;
+        if (i < j) {
+          const tr = re[i]; re[i] = re[j]; re[j] = tr;
+          const ti = im[i]; im[i] = im[j]; im[j] = ti;
+        }
+      }
+      for (let len = 2; len <= FFTN; len <<= 1) {
+        const ang = (-2 * Math.PI) / len;
+        const wr = Math.cos(ang), wi = Math.sin(ang);
+        for (let i = 0; i < FFTN; i += len) {
+          for (let k = 0, hr = 1, hi = 0; k < len / 2; k += 1) {
+            const a = i + k, b2 = a + len / 2;
+            const xr = re[b2] * hr - im[b2] * hi;
+            const xi = re[b2] * hi + im[b2] * hr;
+            re[b2] = re[a] - xr; im[b2] = im[a] - xi;
+            re[a] += xr; im[a] += xi;
+            const nr = hr * wr - hi * wi; hi = hr * wi + hi * wr; hr = nr;
+          }
+        }
+      }
+    };
+    const bandEdges = [160, 500, 1500, 4000];
+    const bandEnergies = (d) => {
+      const re = new Float32Array(FFTN);
+      const im = new Float32Array(FFTN);
+      const binHz = SR / FFTN;
+      const bandPow = new Float64Array(5);
+      for (let off = 0; off + FFTN <= d.length; off += FFTN >> 1) {
+        for (let i = 0; i < FFTN; i += 1) { re[i] = d[off + i] * hann[i]; im[i] = 0; }
+        fftPower(re, im);
+        for (let k = 0; k <= FFTN / 2; k += 1) {
+          const p = re[k] * re[k] + im[k] * im[k];
+          let bi = bandEdges.findIndex((e) => k * binHz < e);
+          if (bi < 0) bi = 4;
+          bandPow[bi] += p;
+        }
+      }
+      const tot = bandPow.reduce((a, v) => a + v, 0) || 1e-12;
+      let s = 0;
+      for (const v of d) s += v * v;
+      const rmsDb = db(Math.sqrt(s / d.length));
+      return Array.from(bandPow, (p) => +(rmsDb + 10 * Math.log10(Math.max(1e-12, p / tot))).toFixed(1));
+    };
+
     const measure = async (raw) => {
       const d = raw.getChannelData(0);
       let peak = 0, sum = 0, sum50 = 0, end = 0;
@@ -196,6 +268,7 @@ try {
         t50: +db(Math.sqrt(sum50 / n50)).toFixed(1),
         endPeak: end === 0 ? -Infinity : +db(end).toFixed(0),
         phone: +db(await phoneRms(d)).toFixed(1),
+        bands: bandEnergies(d),
       };
     };
 
@@ -215,7 +288,7 @@ try {
         src.start(0);
       }, buffer.duration + 0.15, 2, SR);
 
-    const renderLoop = (buffers, gains, pattern, steps = 32) => {
+    const renderLoop = (buffers, gains, pattern, steps = 32, { master = false } = {}) => {
       const bpm = 120;
       const slice = 15 / bpm;
       return Tone.Offline(async () => {
@@ -224,7 +297,29 @@ try {
         const head = ctx.createGain();
         head.gain.value = 0.85;
         head.connect(bus.input.input ?? bus.input);
-        bus.output.connect(ctx.destination);
+        let out = bus.output;
+        if (master) {
+          const { createMasterFx } = await import('./src/audio/effects.js');
+          const { softClipCurve } = await import('./src/audio/engine.js');
+          const master = ctx.createGain();
+          master.gain.value = 0.78;
+          const comp = ctx.createDynamicsCompressor();
+          comp.threshold.value = -16;
+          comp.ratio.value = 2.2;
+          comp.attack.value = 0.012;
+          comp.release.value = 0.22;
+          comp.knee.value = 8;
+          const mfx = createMasterFx(Tone, bpm, null);
+          const shaper = ctx.createWaveShaper();
+          shaper.curve = softClipCurve;
+          shaper.oversample = 'none';
+          bus.output.connect(master);
+          master.connect(comp);
+          comp.connect(mfx.input.input ?? mfx.input);
+          mfx.output.connect(shaper);
+          out = shaper;
+        }
+        out.connect(ctx.destination);
         for (const [track, hits] of Object.entries(pattern)) {
           const stored = buffers[track];
           if (!stored) continue;
@@ -274,15 +369,16 @@ try {
       }
     }
 
-    const out = { bakeMs: {}, endPeak: {}, clapCount: 0, clapDiffers: false, voices: {}, loops: {}, choke: {}, midi: {}, exportWav: {} };
+    const out = { bakeMs: {}, endPeak: {}, clapCount: 0, clapDiffers: false, voices: {}, loops: {}, masterLoops: {}, choke: {}, midi: {}, exportWav: {} };
     const wrapCtx = new OfflineAudioContext(1, 1, SR);
     const wrap = (d) => {
       const b = wrapCtx.createBuffer(1, d.length, SR);
       b.copyToChannel(d, 0);
       return b;
     };
+    const kitState = {};
 
-    for (const kit of ['kit1', 'kit2']) {
+    const prepKit = async (kit) => {
       // Best of 3 — single runs jitter ±40 ms with scheduler/GC noise.
       let baked;
       let bakeMs = Infinity;
@@ -292,7 +388,6 @@ try {
         bakeMs = Math.min(bakeMs, performance.now() - t0);
       }
       out.bakeMs[kit] = +bakeMs.toFixed(1);
-      const gains = kits.KIT_GAINS[kit];
       const buffers = {};
       for (const [id, v] of Object.entries(baked)) buffers[id] = Array.isArray(v) ? v.map(wrap) : wrap(v);
       if (kit === 'kit2') {
@@ -319,53 +414,81 @@ try {
         out.endPeak[kit][id] = end === 0 ? -Infinity : +db(end).toFixed(0);
       }
       out.voices[kit] = {};
-      for (const [track, stored] of Object.entries(buffers)) {
-        const buf = Array.isArray(stored) ? stored[0] : stored;
-        out.voices[kit][track] = await measure(await renderVoice(buf, gains[track]));
-      }
       out.loops[kit] = {};
-      for (const [name, pat] of Object.entries(PATTERNS)) out.loops[kit][name] = await measure(await renderLoop(buffers, gains, pat));
-    }
+      out.masterLoops[kit] = {};
+      kitState[kit] = { buffers, gains: kits.KIT_GAINS[kit] };
+    };
+    const voice = async (kit, track) => {
+      const { buffers, gains } = kitState[kit];
+      const stored = buffers[track];
+      const buf = Array.isArray(stored) ? stored[0] : stored;
+      out.voices[kit][track] = await measure(await renderVoice(buf, gains[track]));
+      return `${kit}/${track} peak ${out.voices[kit][track].peak}`;
+    };
+    const loop = async (kit, name, master) => {
+      const { buffers, gains } = kitState[kit];
+      const bucket = master ? out.masterLoops : out.loops;
+      bucket[kit][name] = await measure(await renderLoop(buffers, gains, PATTERNS[name], 32, { master }));
+      return `${kit}/${name}${master ? ' master' : ''} peak ${bucket[kit][name].peak}`;
+    };
+    const tail = async () => {
+      // Choke: openhat at step 0, hat at step 1 (125 ms @ 120 BPM). The drum
+      // bus is LTI (EQ + makeup gain), so (openhat+hat) − (hat) isolates the
+      // openhat contribution — it must go silent ~15 ms after the hat lands.
+      const slice = 15 / 120;
+      const both = (await renderMachine([['openhat', 0], ['hat', 1]], 0.9)).getChannelData(0);
+      const hatOnly = (await renderMachine([['hat', 1]], 0.9)).getChannelData(0);
+      const residual = new Float32Array(Math.min(both.length, hatOnly.length));
+      for (let i = 0; i < residual.length; i += 1) residual[i] = both[i] - hatOnly[i];
+      out.choke = {
+        before: +windowRms(residual, 0.02, 0.11).toFixed(1), // openhat sounding
+        after: +windowRms(residual, 0.145, 0.3).toFixed(1), // hat at 0.125 chokes it
+        sliceMs: +(slice * 1000).toFixed(0),
+      };
 
-    // Choke: openhat at step 0, hat at step 1 (125 ms @ 120 BPM). The drum
-    // bus is LTI (EQ + makeup gain), so (openhat+hat) − (hat) isolates the
-    // openhat contribution — it must go silent ~15 ms after the hat lands.
-    const slice = 15 / 120;
-    const both = (await renderMachine([['openhat', 0], ['hat', 1]], 0.9)).getChannelData(0);
-    const hatOnly = (await renderMachine([['hat', 1]], 0.9)).getChannelData(0);
-    const residual = new Float32Array(Math.min(both.length, hatOnly.length));
-    for (let i = 0; i < residual.length; i += 1) residual[i] = both[i] - hatOnly[i];
-    out.choke = {
-      before: +windowRms(residual, 0.02, 0.11).toFixed(1), // openhat sounding
-      after: +windowRms(residual, 0.145, 0.3).toFixed(1), // hat at 0.125 chokes it
-      sliceMs: +(slice * 1000).toFixed(0),
+      // MIDI layout: kit2's 7th track is the ride → GM 51; kit1 → 56.
+      const drums = { cowbell: [{ on: true }] };
+      for (const kit of ['kit1', 'kit2']) {
+        const smf = buildLoopMidi({ bpm: 120, steps: 32, drums, drumKit: kit });
+        const bytes = smf instanceof Uint8Array ? smf : new Uint8Array(smf);
+        const notes = [];
+        for (let i = 0; i + 2 < bytes.length; i += 1) if (bytes[i] === 0x99) notes.push(bytes[i + 1]);
+        out.midi[kit] = notes;
+      }
+
+      // Real WAV export of each kit (drums only, short loop).
+      for (const kit of ['kit1', 'kit2']) {
+        const rendered = await renderLoopAudio(Tone, {
+          bpm: 120, steps: 16, repeats: 1, drumKit: kit,
+          drums: { kick: [{ on: true }, 0, 0, 0, { on: true }, 0, 0, 0, { on: true }, 0, 0, 0, { on: true }], snare: [0, 0, 0, 0, { on: true }, 0, 0, 0, 0, 0, 0, 0, { on: true }], hat: Array.from({ length: 16 }, () => ({ on: true })), cowbell: [{ on: true }] },
+          levels: {}, effects: {}, mute: {}, solo: {},
+        });
+        const d = rendered.getChannelData(0);
+        let peak = 0, sum = 0;
+        for (let i = 0; i < d.length; i += 1) { peak = Math.max(peak, Math.abs(d[i])); sum += d[i] * d[i]; }
+        out.exportWav[kit] = { peak: +db(peak).toFixed(1), rms: +db(Math.sqrt(sum / d.length)).toFixed(1), seconds: +(d.length / rendered.sampleRate).toFixed(2) };
+      }
+      return 'tail done';
     };
 
-    // MIDI layout: kit2's 7th track is the ride → GM 51; kit1 → 56.
-    const drums = { cowbell: [{ on: true }] };
-    for (const kit of ['kit1', 'kit2']) {
-      const smf = buildLoopMidi({ bpm: 120, steps: 32, drums, drumKit: kit });
-      const bytes = smf instanceof Uint8Array ? smf : new Uint8Array(smf);
-      const notes = [];
-      for (let i = 0; i + 2 < bytes.length; i += 1) if (bytes[i] === 0x99) notes.push(bytes[i + 1]);
-      out.midi[kit] = notes;
-    }
-
-    // Real WAV export of each kit (drums only, short loop).
-    for (const kit of ['kit1', 'kit2']) {
-      const rendered = await renderLoopAudio(Tone, {
-        bpm: 120, steps: 16, repeats: 1, drumKit: kit,
-        drums: { kick: [{ on: true }, 0, 0, 0, { on: true }, 0, 0, 0, { on: true }, 0, 0, 0, { on: true }], snare: [0, 0, 0, 0, { on: true }, 0, 0, 0, 0, 0, 0, 0, { on: true }], hat: Array.from({ length: 16 }, () => ({ on: true })), cowbell: [{ on: true }] },
-        levels: {}, effects: {}, mute: {}, solo: {},
-      });
-      const d = rendered.getChannelData(0);
-      let peak = 0, sum = 0;
-      for (let i = 0; i < d.length; i += 1) { peak = Math.max(peak, Math.abs(d[i])); sum += d[i] * d[i]; }
-      out.exportWav[kit] = { peak: +db(peak).toFixed(1), rms: +db(Math.sqrt(sum / d.length)).toFixed(1), seconds: +(d.length / rendered.sampleRate).toFixed(2) };
-    }
-
-    return out;
+    globalThis.__dspCtx = { out, prepKit, voice, loop, tail, PATTERNS, tracks: ['kick', 'snare', 'hat', 'clap', 'openhat', 'tom', 'cowbell', 'rimshot'] };
+    return 'ctx ready';
   });
+
+  const dspStep = (expr) => probe.evaluate(expr).then((tag) => console.log(`    ${tag}`));
+  for (const kit of ['kit1', 'kit2']) {
+    await dspStep(`globalThis.__dspCtx.prepKit('${kit}')`);
+    for (const track of ['kick', 'snare', 'hat', 'clap', 'openhat', 'tom', 'cowbell', 'rimshot']) {
+      await dspStep(`globalThis.__dspCtx.voice('${kit}', '${track}')`);
+    }
+    for (const name of Object.keys(await probe.evaluate('globalThis.__dspCtx.PATTERNS'))) {
+      await dspStep(`globalThis.__dspCtx.loop('${kit}', '${name}', false)`);
+      await dspStep(`globalThis.__dspCtx.loop('${kit}', '${name}', true)`);
+    }
+    console.log(`    [dsp] ${kit} done`);
+  }
+  await dspStep('globalThis.__dspCtx.tail()');
+  const dsp = await probe.evaluate('globalThis.__dspCtx.out');
 
   /* ---------- 2b. bake / tails / round robin ---------- */
   console.log('\n[2b] bake time, silent tails, round-robin clap');
@@ -386,11 +509,11 @@ try {
 
   /* ---------- 4. levels + parity ---------- */
   console.log('\n[4] voice levels, loop peaks, kit parity, phone readability');
-  // Voices sit at/below the spec bands' lower edge: a coincident
-  // kick+snare+hat at −6…−7.5 each can sum past the hard −2 dBFS loop gate,
-  // and kit-2's acoustic cymbals sit deeper still to keep RMS parity with
-  // kit-1's synthetic metal.
-  const BANDS = { kick: [-11, -5.5], snare: [-11, -5.5], clap: [-11.5, -6.5], tom: [-11.5, -6.5], rimshot: [-12, -7.5], cowbell: [-12.5, -7.5], hat: [-18, -9], openhat: [-18, -9] };
+  // Post-restore voices land at the c241562 loudness: individual peaks
+  // −4…−13 dBFS so coincident kick+snare+hat hits keep every loop's
+  // drum-bus peak ≤ +0.5 dBFS with the post-master peak held ≤ −1 dBFS
+  // by the compressor+soft-clip knee.
+  const BANDS = { kick: [-7, -4], snare: [-7.5, -4.5], clap: [-8.5, -4], tom: [-7, -4], rimshot: [-9, -4.5], cowbell: [-9, -5.5], hat: [-12, -7], openhat: [-14, -11] };
   for (const kit of ['kit1', 'kit2']) {
     for (const [track, [lo, hi]] of Object.entries(BANDS)) {
       const p = dsp.voices[kit][track]?.peak;
@@ -399,13 +522,14 @@ try {
   }
   for (const kit of ['kit1', 'kit2']) {
     for (const outlier of ['rimshot', 'cowbell', 'openhat']) {
-      check(dsp.voices[kit][outlier].peak <= -8, `${kit} ${outlier} peak ${dsp.voices[kit][outlier].peak} ≤ −8 (no old outlier)`);
+      check(dsp.voices[kit][outlier].peak <= -4, `${kit} ${outlier} peak ${dsp.voices[kit][outlier].peak} ≤ −4 (no outlier)`);
     }
   }
   check(dsp.voices.kit1.kick.phone >= -33, `kit1 kick phone_t50 ${dsp.voices.kit1.kick.phone} dB ≥ −33 (+5 over the −40.7 baseline)`);
   for (const kit of ['kit1', 'kit2']) {
     for (const name of ['four', 'break', 'drill', 'house', 'techno']) {
-      check(dsp.loops[kit][name].peak <= -2.0, `${kit} loop ${name} peak ${dsp.loops[kit][name].peak} ≤ −2.0 dBFS`);
+      check(dsp.loops[kit][name].peak <= 0.5, `${kit} loop ${name} drum-bus peak ${dsp.loops[kit][name].peak} ≤ +0.5 dBFS`);
+      check(dsp.masterLoops[kit][name].peak <= -1.0, `${kit} loop ${name} post-master peak ${dsp.masterLoops[kit][name].peak} ≤ −1.0 dBFS`);
     }
   }
   for (const name of ['four', 'break', 'drill', 'house', 'techno']) {
@@ -415,13 +539,53 @@ try {
     check(Math.abs(dT50) <= 1.0, `loop ${name} parity Δt50 ${dT50} dB`);
   }
 
+  /* ---------- 4b. c241562 reference parity (kit 1 juiciness restore) ---- */
+  console.log('\n[4b] kit1 voices/loops within ±0.5 dB (±1.5 dB bands) of c241562');
+  // Measured on the CDN TR808WAV set through the old SAMPLE_GAIN/RATE/DUR +
+  // per-voice RBJ shelf chain and the real createDrumBus, same FFT band
+  // method as `measure` above.
+  const REF_VOICES = {
+    kick: { peak: -6.0, rms: -22.1, t50: -11.7, bands: [-22.1, -62.7, -95.2, -92.4, -83.1] },
+    snare: { peak: -6.2, rms: -28.4, t50: -17.6, bands: [-34.4, -55.7, -43.4, -32.2, -33.7] },
+    hat: { peak: -8.2, rms: -33.0, t50: -24.0, bands: [-75.6, -88.7, -85.5, -62.6, -33.0] },
+    clap: { peak: -7.6, rms: -31.8, t50: -23.3, bands: [-63.2, -54.7, -34.6, -36.3, -41.3] },
+    openhat: { peak: -12.2, rms: -29.3, t50: -22.0, bands: [-101.0, -107.8, -79.2, -54.5, -29.3] },
+    tom: { peak: -6.0, rms: -25.4, t50: -13.0, bands: [-25.4, -47.9, -59.0, -81.9, -82.9] },
+    cowbell: { peak: -6.6, rms: -31.7, t50: -18.9, bands: [-85.5, -93.2, -31.9, -47.8, -56.6] },
+    rimshot: { peak: -7.7, rms: -35.2, t50: -26.2, bands: [-56.1, -38.5, -39.9, -43.0, -52.3] },
+  };
+  const REF_LOOPS = {
+    four: { peak: -0.4, rms: -21.0, t50: -11.4, bands: [-21.9, -36.5, -46.0, -35.2, -30.5] },
+    break: { peak: -1.5, rms: -22.0, t50: -11.7, bands: [-23.2, -35.3, -42.4, -34.1, -31.4] },
+    drill: { peak: -1.5, rms: -21.7, t50: -11.4, bands: [-23.2, -35.6, -45.0, -35.2, -28.4] },
+    house: { peak: -0.6, rms: -19.7, t50: -11.4, bands: [-21.3, -34.2, -40.5, -36.5, -25.9] },
+    techno: { peak: -0.6, rms: -18.8, t50: -11.4, bands: [-20.3, -32.9, -40.1, -37.0, -25.2] },
+  };
+  const refDiff = (now, ref) => ({
+    peak: +(now.peak - ref.peak).toFixed(2),
+    rms: +(now.rms - ref.rms).toFixed(2),
+    t50: +(now.t50 - ref.t50).toFixed(2),
+    bands: now.bands.map((b, i) => +(b - ref.bands[i]).toFixed(2)),
+  });
+  const checkRef = (label, now, ref) => {
+    const d = refDiff(now, ref);
+    check(Math.abs(d.peak) <= 0.5 && Math.abs(d.rms) <= 0.5 && Math.abs(d.t50) <= 0.5,
+      `${label} vs c241562: Δpeak ${d.peak} Δrms ${d.rms} Δt50 ${d.t50} (±0.5)`);
+    // Only audible bands are gated — a 32 kHz resample lifts the noise
+    // floor into the sub-−45 dB regions where a Δ is physically inaudible.
+    const bandFails = d.bands.map((v, i) => (ref.bands[i] >= -45 && Math.abs(v) > 1.5 ? `[${i}]${v}` : null)).filter(Boolean);
+    check(!bandFails.length, `${label} vs c241562 bands Δ ${JSON.stringify(d.bands)} (±1.5 on bands ≥ −45 dB)`);
+  };
+  for (const [track, ref] of Object.entries(REF_VOICES)) checkRef(`kit1 voice ${track}`, dsp.voices.kit1[track], ref);
+  for (const [name, ref] of Object.entries(REF_LOOPS)) checkRef(`kit1 loop ${name}`, dsp.loops.kit1[name], ref);
+
   /* ---------- 5b. codec/MIDI/export ---------- */
   console.log('\n[5b] MIDI GM notes + real WAV export per kit');
   check(dsp.midi.kit1.includes(56) && !dsp.midi.kit1.includes(51), `kit1 MIDI cowbell → GM 56 (${dsp.midi.kit1})`);
   check(dsp.midi.kit2.includes(51) && !dsp.midi.kit2.includes(56), `kit2 MIDI ride → GM 51 (${dsp.midi.kit2})`);
   for (const kit of ['kit1', 'kit2']) {
     const w = dsp.exportWav[kit];
-    check(w.peak <= -2 && w.rms > -40 && w.seconds >= 2.5, `${kit} WAV export renders (peak ${w.peak}, rms ${w.rms}, ${w.seconds}s incl. ≥0.65s tail)`);
+    check(w.peak <= -1 && w.rms > -40 && w.seconds >= 2.5, `${kit} WAV export renders (peak ${w.peak}, rms ${w.rms}, ${w.seconds}s incl. ≥0.65s tail)`);
   }
 
   /* ---------- 1b/5c. host e2e: pill, toggle, Ride label, live switch ------- */

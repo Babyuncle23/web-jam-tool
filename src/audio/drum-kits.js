@@ -509,16 +509,18 @@ export const KIT2_CYMBAL_WAVS = {
 export const KIT_WAVS = { kit1: KIT1_SAMPLE_WAVS, kit2: KIT2_CYMBAL_WAVS };
 
 /**
- * Per-voice gain (linear) per kit — the musical balance. Buffers are
- * normalized to −1 dBFS; these gains land each voice near the bottom of
- * its post-drum-bus target band (~0.5–1 dB under) so that coincident
- * kick+snare+hat hits keep every loop's bus peak ≤ −2 dBFS. Kit 2's
- * cymbal slots sit deeper because the acoustic tails carry more RMS than
- * the synthetic kit-1 metal. Calibrated through scripts/verify-drum-kits.mjs.
+ * Per-voice gain (linear) per kit — the musical balance. Kit 1's values
+ * restore the c241562 era loudness: the RBJ shelves that used to ride on
+ * the live path are baked into the WAVs, so the gains land each voice
+ * within ±0.5 dB of the old chain on peak/rms/t50. Kit 2 sits ~+4 dB
+ * over its previous level for ±1 dB RMS/t50 loop parity with kit 1;
+ * coincident hits keep every loop's bus peak ≤ +0.5 dBFS and the
+ * post-master peak ≤ −1 dBFS. Calibrated through
+ * scripts/verify-drum-kits.mjs.
  */
 export const KIT_GAINS = {
-  kit1: { kick: 0.35, snare: 0.29, hat: 0.125, clap: 0.31, openhat: 0.155, tom: 0.34, cowbell: 0.25, rimshot: 0.25 },
-  kit2: { kick: 0.36, snare: 0.41, hat: 0.15, clap: 0.35, openhat: 0.12, tom: 0.37, cowbell: 0.23, rimshot: 0.34 },
+  kit1: { kick: 0.546, snare: 0.489, hat: 0.386, clap: 0.426, openhat: 0.24, tom: 0.545, cowbell: 0.49, rimshot: 0.389 },
+  kit2: { kick: 0.58, snare: 0.45, hat: 0.25, clap: 0.57, openhat: 0.2, tom: 0.61, cowbell: 0.37, rimshot: 0.55 },
 };
 
 /** Dynamic row label: the 7th track reads 'Ride' on kit2, 'Cowbell' on kit1. */

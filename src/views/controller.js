@@ -18,6 +18,7 @@ import { renderNoteRoll, rollSelection, scrollRollToMidi, selectRollNotes, setRo
 import { createRhythmStrip } from '../ui/rhythm-strip.js';
 import { createSampleGrid } from '../ui/sample-grid.js';
 import { pressable, setControlEnabled, bindHoldTap, bindHoldRepeat } from '../ui/quiet-touch.js';
+import { createTempoHint } from '../ui/tempo-hint.js';
 import { createTapTempo } from '../ui/tap-tempo.js';
 import { openClearPopover } from '../ui/clear-popover.js';
 import { markPageEdges, markScrollEdges } from '../ui/scroll-edges.js';
@@ -113,6 +114,7 @@ export async function createControllerView({ code, name } = {}) {
     cueStart: document.getElementById('controller-cue-start'),
     cueCancel: document.getElementById('controller-cue-cancel'),
     cueToast: document.getElementById('controller-cue-toast'),
+    tempoHint: document.getElementById('controller-tempo-hint'),
   };
 
   const state = {
@@ -744,6 +746,13 @@ export async function createControllerView({ code, name } = {}) {
     paintGuestDrumEditRows();
     renderGuestDrumGrid();
     socket.sendControl({ drumPreset: id });
+    // Local tap only — this path is never remote. Cue rehearses privately,
+    // so the room's tempo stays unoffered there.
+    if (!state.cue?.on && Number.isFinite(preset.bpm) && Math.abs(preset.bpm - guestDisplayBpm()) > 3) {
+      tempoHint.show(preset.label, preset.bpm);
+    } else {
+      tempoHint.hide();
+    }
   }
 
   function tileGuestDrumRepeat() {
@@ -811,10 +820,15 @@ export async function createControllerView({ code, name } = {}) {
     });
   }
 
+  const tempoHint = createTempoHint(el.tempoHint, {
+    onSet: (bpm) => commitGuestBpm(bpm),
+  });
+
   /** Preview leg of the guest's two-phase tempo — volatile and coalesced. */
   function previewGuestBpm(bpm) {
     const next = clampBpm(bpm);
     if (!next) return;
+    tempoHint.hide(); // any BPM change retires the offer
     guestPreviewBpm = next;
     paintGuestBpm();
     socket.sendControlThrottled({ bpmPreview: next });
@@ -824,6 +838,7 @@ export async function createControllerView({ code, name } = {}) {
   function commitGuestBpm(bpm) {
     const next = Math.round(clampBpm(bpm));
     if (!next) return;
+    tempoHint.hide();
     guestPreviewBpm = next;
     guestBpmDrag = false;
     paintGuestBpm();
@@ -2959,6 +2974,38 @@ export async function createControllerView({ code, name } = {}) {
       socket.sendControl({ drumClear: true });
     });
   }
+  // Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) — mirrored from the host on e.code so
+  // every layout lands. Drums sheet open → drum history (Cue refuses, like
+  // the sheet's own buttons); everywhere else the top-bar shared undo.
+  const GUEST_TEXT_INPUTS = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'number']);
+  document.addEventListener('keydown', (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.repeat) return;
+    const code = event.code;
+    if (code !== 'KeyZ' && code !== 'KeyY') return;
+    const target = event.target;
+    const tag = target?.tagName;
+    if (
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      target?.isContentEditable ||
+      (tag === 'INPUT' && GUEST_TEXT_INPUTS.has(target.type ?? 'text'))
+    ) {
+      return;
+    }
+    const isUndo = code === 'KeyZ' && !event.shiftKey;
+    const isRedo = (code === 'KeyZ' && event.shiftKey) || (code === 'KeyY' && !event.shiftKey);
+    if (!isUndo && !isRedo) return;
+    event.preventDefault();
+    if (!el.drumsSheet.hidden) {
+      if (state.cue?.on) {
+        cueToast('Drum history stays in Live');
+        return;
+      }
+      socket.sendControl({ history: isUndo ? 'drum-undo' : 'drum-redo' });
+      return;
+    }
+    socket.sendControl({ history: isUndo ? 'undo-all' : 'redo-all' });
+  });
   // S/M steer the room's drum mix — all audio renders on the host, so the
   // flag travels as a control; the local paint is optimistic.
   for (const flag of document.querySelectorAll('#sec-guest-drums [data-mix]')) {
