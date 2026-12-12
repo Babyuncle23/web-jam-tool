@@ -51,7 +51,7 @@ async function render({ sr, dur = 1.2, mode, x = 0.5, y, script }) {
       const mix = off.createGain();
       mix.connect(off.destination);
       const inputs = {};
-      for (const id of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808']) {
+      for (const id of ['pad', 'bass', 'organ', 'kalimba', 'synth']) {
         const g = off.createGain();
         g.connect(mix);
         inputs[id] = g;

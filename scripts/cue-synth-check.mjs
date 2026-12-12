@@ -209,10 +209,10 @@ s6.attack({ id: 'b2', frequencies: [65], instrument: 'bass', source: 'live' });
 assert.equal(s6.activeVoices, 3, 'organ + two stacked bass notes');
 s6.release('b2');
 assert.equal(s6.activeVoices, 2, 'covered bass note stays held under the lead');
-// 808 rides the same mono path; preset/cutoff are voice params.
-assert.equal(s6.attack({ id: 'e1', frequencies: [49], instrument: '808', source: 'live' }), 1);
-s6.setPreset('808', 0.75);
-s6.setCutoff('808', 0.3);
+// The merged bass rides the same mono path; preset/cutoff are voice params.
+assert.equal(s6.attack({ id: 'e1', frequencies: [49], instrument: 'bass', source: 'live' }), 1);
+s6.setPreset('bass', 0.75);
+s6.setCutoff('bass', 0.3);
 s6.release('e1');
 s6.attack({ id: 'k', frequencies: [880], instrument: 'kalimba', source: 'live' });
 const kGain = s6.ctx.gains.slice(-8).find((g) => g.gain.calls.some((c) => c[0] === 'target'));

@@ -63,8 +63,8 @@ function fixture({ noteSteps = 32 } = {}) {
     octaves: { ...defaultOctaves(), pad: 4, bass: 2 },
     levels: { ...defaultLevels(), pad: 0.8 },
     effects: { ...defaultFxState(), pad: { ...defaultFxState().pad, reverb: 0.7 } },
-    mute: { pad: false, bass: false, organ: false, kalimba: false, synth: false, '808': false, drums: true },
-    solo: { pad: false, bass: true, organ: false, kalimba: false, synth: false, '808': false, drums: false },
+    mute: { pad: false, bass: false, organ: false, kalimba: false, synth: false, drums: true },
+    solo: { pad: false, bass: true, organ: false, kalimba: false, synth: false, drums: false },
     masterFx: { division: '8n', cutoff: 0.6, hipass: 0.2, grit: 0.3, wah: 0.1, hold: true, volume: 0.9 },
     sampleParams: { ...defaultSampleParams(), [SAMPLE_BANK[0].id]: { pitch: -2, stretch: 1.2, volume: 0.9 } },
     drums,
@@ -86,7 +86,7 @@ function fixture({ noteSteps = 32 } = {}) {
       },
       { playerId: 'empty-player', events: [] },
     ],
-    autoIds: { bass: ['a#1', 'b#2'], '808': ['e#3'] },
+    autoIds: { bass: ['a#1', 'b#2'] },
   };
 }
 
@@ -140,9 +140,9 @@ function fixture({ noteSteps = 32 } = {}) {
   const gate = host.events.find((event) => event.frac !== undefined);
   assert.equal(gate.frac, 0.5, 'gate frac survives');
   assert.equal(gate.sample, SAMPLE_BANK[0].id, 'sample id survives');
-  assert.deepEqual(doc.autoIds, { bass: ['a#1', 'b#2'], '808': ['e#3'] });
+  assert.deepEqual(doc.autoIds, { bass: ['a#1', 'b#2'] });
   assert.equal(doc.autoBassIds, undefined, 'new sessions write autoIds, not the legacy flat key');
-  assert.deepEqual(decoded.autoIds, { bass: ['a#1', 'b#2'], '808': ['e#3'] });
+  assert.deepEqual(decoded.autoIds, { bass: ['a#1', 'b#2'] });
   assert.deepEqual(decoded.autoBassIds, []);
 }
 
@@ -170,7 +170,7 @@ function fixture({ noteSteps = 32 } = {}) {
 {
   const old = decodeSession(JSON.stringify({ v: 1, autoBassIds: ['old#1', 'old#2'] }));
   assert.deepEqual(old.autoBassIds, ['old#1', 'old#2']);
-  assert.deepEqual(old.autoIds, { bass: [], '808': [] });
+  assert.deepEqual(old.autoIds, { bass: [] });
 }
 
 // ---------- solo wins over mute on load ----------

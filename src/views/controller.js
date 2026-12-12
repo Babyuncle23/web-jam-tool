@@ -5,8 +5,8 @@
  */
 
 import { TouchPad, TouchPadRenderer } from '../ui/touch-pad.js';
-import { INSTRUMENT_COLORS, INSTRUMENT_IDS, INSTRUMENTS, LOOP_STEPS, NOTE_NAMES, SCALE_LABELS, SCALES, SAMPLER_INSTRUMENT, barCountLabel, defaultOctaves, extensionFromY, instrumentHomeMidi, isMonoInstrument, midiInScale, midiToFrequency, normalizeInstrument, padNoteMarks, padScaleColumns, pitchChoice, resolveGesture, storedInstrument, EIGHT_PRESET_IDS, EIGHT_PRESET_LABELS } from '../audio/synth.js';
-import { eightPresetIndex } from '../audio/native-synth.js';
+import { INSTRUMENT_COLORS, INSTRUMENT_IDS, INSTRUMENTS, LOOP_STEPS, NOTE_NAMES, SCALE_LABELS, SCALES, SAMPLER_INSTRUMENT, barCountLabel, defaultOctaves, extensionFromY, instrumentHomeMidi, isMonoInstrument, midiInScale, midiToFrequency, normalizeInstrument, padNoteMarks, padScaleColumns, pitchChoice, resolveGesture, storedInstrument, BASS_PRESET_IDS, BASS_PRESET_LABELS, KALIMBA_PRESET_IDS, KALIMBA_PRESET_LABELS } from '../audio/synth.js';
+import { bassPresetIndex, kalimbaPresetIndex } from '../audio/native-synth.js';
 import { SAMPLE_BANK, clampSampleVolume, defaultSampleParams, sampleMode } from '../audio/sampler.js';
 import { createCueSynth } from '../audio/cue-synth.js';
 import { FX_COLORS, FX_FULL_LABELS, FX_PAD_DIVISIONS, FX_DUB_DIVISIONS, FX_MODES, clampFx, defaultFxState, defaultLevels, instrumentFxSpecs, masterCutoffHz, masterHipassHz, REPEAT_ORDER } from '../audio/effects.js';
@@ -1178,55 +1178,63 @@ export async function createControllerView({ code, name } = {}) {
   /** Slider rows for one instrument — shared by the More sheet (full) and
    *  the card's inline .inst-ctl (compact: short labels, CSS squeezes). */
   /** Cue-local preset selection — null while Live, so chips follow the room. */
-  let cueEightIdx = null;
-  const eightIdx = () => cueEightIdx ?? eightPresetIndex(state.effects['808']?.preset ?? 0.25);
+  const cuePresetIdx = { bass: null, kalimba: null };
+  const PRESET_CHIP_DEFS = {
+    bass: { ids: BASS_PRESET_IDS, labels: BASS_PRESET_LABELS, index: bassPresetIndex, value: (idx) => idx / 6, fallback: 0 },
+    kalimba: { ids: KALIMBA_PRESET_IDS, labels: KALIMBA_PRESET_LABELS, index: kalimbaPresetIndex, value: (idx) => idx, fallback: 0 },
+  };
+  const presetIdx = (inst) =>
+    cuePresetIdx[inst] ?? PRESET_CHIP_DEFS[inst].index(state.effects[inst]?.preset ?? PRESET_CHIP_DEFS[inst].fallback);
 
-  /** The 808 timbre chips on the guest card + More sheet. In Cue the tap
+  /** The timbre chips on the guest cards + More sheet. In Cue the tap
    * only re-voices the local cue synth — nothing reaches the room. */
-  function buildEightPresets() {
+  function buildPresetChips(target) {
+    const def = PRESET_CHIP_DEFS[target];
     const wrap = document.createElement('div');
-    wrap.className = 'eight-presets';
-    const active = eightIdx();
-    EIGHT_PRESET_IDS.forEach((id, idx) => {
+    wrap.className = 'preset-chips';
+    const active = presetIdx(target);
+    def.ids.forEach((id, idx) => {
       const chip = document.createElement('button');
       chip.type = 'button';
-      chip.className = 'chip eight-presets__chip';
-      chip.dataset.preset808 = String(idx);
-      chip.textContent = EIGHT_PRESET_LABELS[id];
+      chip.className = 'chip preset-chips__chip';
+      chip.dataset[`preset${target}`] = String(idx);
+      chip.textContent = def.labels[id];
       chip.classList.toggle('is-on', idx === active);
-      chip.addEventListener('click', () => applyEightPreset(idx));
+      chip.addEventListener('click', () => applyPreset(target, idx));
       wrap.append(chip);
     });
     return wrap;
   }
 
-  function applyEightPreset(idx) {
-    const value = idx / 4;
+  function applyPreset(target, idx) {
+    const value = PRESET_CHIP_DEFS[target].value(idx);
     if (state.cue.on) {
-      cueEightIdx = idx;
-      cueSynth?.setPreset('808', value);
+      cuePresetIdx[target] = idx;
+      cueSynth?.setPreset(target, value);
     } else {
       // Preset jumps are discrete — immediate send, never the throttle lane.
-      socket.sendControl({ effect: { instrument: '808', id: 'preset', level: value } });
+      socket.sendControl({ effect: { instrument: target, id: 'preset', level: value } });
     }
-    syncEightChips();
+    syncPresetChips(target);
   }
 
   /** Repaint chip is-on + the card pick's preset detail without a rebuild. */
-  function syncEightChips() {
-    const active = eightIdx();
-    el.screen?.querySelectorAll('[data-preset808]').forEach((chip) => {
-      chip.classList.toggle('is-on', Number(chip.dataset.preset808) === active);
+  function syncPresetChips(target) {
+    const def = PRESET_CHIP_DEFS[target];
+    const active = presetIdx(target);
+    el.screen?.querySelectorAll(`[data-preset${target}]`).forEach((chip) => {
+      chip.classList.toggle('is-on', Number(chip.dataset[`preset${target}`]) === active);
     });
-    const pick = el.instCards?.querySelector('.inst-card[data-card="808"] .inst-card__pick');
+    const pick = el.instCards?.querySelector(`.inst-card[data-card="${target}"] .inst-card__pick`);
     if (!pick) return;
-    if (!pick.querySelector('.chip-label')) paintIconButton(pick, '808', '808');
-    setIconLabel(pick, '808', EIGHT_PRESET_LABELS[EIGHT_PRESET_IDS[active]] ?? '808');
+    const label = INSTRUMENTS.find((item) => item.id === target)?.label ?? target;
+    if (!pick.querySelector('.chip-label')) paintIconButton(pick, target, label);
+    setIconLabel(pick, target, def.labels[def.ids[active]] ?? label);
   }
 
   function buildGuestRows(target, { compact = false } = {}) {
     const rows = [];
-    if (target === '808') rows.push(buildEightPresets());
+    if (target === 'bass' || target === 'kalimba') rows.push(buildPresetChips(target));
     const level = clampFx(state.levels[target] ?? 1);
     const volumeRow = document.createElement('label');
     volumeRow.className = 'fx-slider';
@@ -1288,10 +1296,10 @@ export async function createControllerView({ code, name } = {}) {
       input.addEventListener('input', () => {
         const value = Number(input.value) / 100;
         name.textContent = `${specName} · ${input.value}%`;
-        // Cue-local cut: while practicing, the 808 slider must not reach
+        // Cue-local cut: while practicing, the bass slider must not reach
         // the room — and it must not dirty the room state copy either.
-        if (state.cue.on && target === '808') {
-          cueSynth?.setCutoff('808', value);
+        if (state.cue.on && target === 'bass' && spec.id === 'cutoff') {
+          cueSynth?.setCutoff('bass', value);
         } else {
           if (!state.effects[target]) state.effects[target] = {};
           state.effects[target][spec.id] = value;
@@ -2524,12 +2532,15 @@ export async function createControllerView({ code, name } = {}) {
     state.cue.on = true;
     cueSynth = cueSynth ?? createCueSynth();
     cueSynth.ensureRunning();
-    // Enter with the room's 808 settings — cue changes are local-only.
-    cueEightIdx = null;
-    cueSynth.setPreset('808', state.effects['808']?.preset ?? 0.25);
-    cueSynth.setCutoff('808', state.effects['808']?.cutoff ?? 0.5);
+    // Enter with the room's bass/kalimba settings — cue changes are local-only.
+    cuePresetIdx.bass = null;
+    cuePresetIdx.kalimba = null;
+    cueSynth.setPreset('bass', state.effects.bass?.preset ?? 0);
+    cueSynth.setCutoff('bass', state.effects.bass?.cutoff ?? 0.5);
+    cueSynth.setPreset('kalimba', state.effects.kalimba?.preset ?? 0);
     syncCueChrome();
-    syncEightChips();
+    syncPresetChips('bass');
+    syncPresetChips('kalimba');
   }
 
   function exitCue() {
@@ -2539,12 +2550,15 @@ export async function createControllerView({ code, name } = {}) {
     pad.releaseHeld();
     cueSynth?.silence();
     state.cue.on = false;
-    // Back to the room's 808 state — cue-local preset/cut die with the session.
-    cueEightIdx = null;
-    cueSynth?.setPreset('808', state.effects['808']?.preset ?? 0.25);
-    cueSynth?.setCutoff('808', state.effects['808']?.cutoff ?? 0.5);
+    // Back to the room's state — cue-local preset/cut die with the session.
+    cuePresetIdx.bass = null;
+    cuePresetIdx.kalimba = null;
+    cueSynth?.setPreset('bass', state.effects.bass?.preset ?? 0);
+    cueSynth?.setCutoff('bass', state.effects.bass?.cutoff ?? 0.5);
+    cueSynth?.setPreset('kalimba', state.effects.kalimba?.preset ?? 0);
     syncCueChrome();
-    syncEightChips();
+    syncPresetChips('bass');
+    syncPresetChips('kalimba');
   }
 
   function requestCueEnter() {

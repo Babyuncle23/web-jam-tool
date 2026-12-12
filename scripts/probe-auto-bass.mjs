@@ -1,17 +1,17 @@
 /**
- * Auto-bass smoke probe (puppeteer), both bass sources:
+ * Auto-bass smoke probe (puppeteer), the merged bass instrument:
  *  1. Host boots, audio starts, tapping Auto on the bass card starts the
- *     transport and writes real bass notes into the host loop.
- *  2. The 808 card's Auto writes instrument:'808' notes into a SEPARATE
- *     autoIds deck — the bass line is untouched, and the other layer is
- *     auto-muted (reversible via the toast's Unmute).
- *  3. A hand-edited auto note drops out of its deck (adoption): re-roll
- *     keeps it while swapping the rest.
- *  4. Preset / drum-kit changes rewind the variant deck (caption says
- *     '· root'); same-context taps advance it.
- *  5. Solo transfer: soloing 808 then rolling bass moves solo to bass and
- *     mutes 808; Unmute restores both flags.
- *  6. Layout: #btn-auto-808 fits every viewport without overflow.
+ *     transport and writes real bass notes into the host loop, tracked in
+ *     the autoIds.bass deck. There is no 808 deck or button anymore.
+ *  2. A same-context re-roll REPLACES the whole bass layer (auto + manual)
+ *     under one undo step; a wiped manual note surfaces the
+ *     "Bass replaced · Undo" toast, and Undo restores the pre-roll layer.
+ *  3. A hand-edited auto note drops out of its deck (adoption) — it counts
+ *     as manual, so the next re-roll wipes it too and shows the toast.
+ *  4. Preset / drum-kit changes rewind the variant deck (caption says the
+ *     timbre + '· root'); same-context taps advance it.
+ *  5. Rolling while the bass is muted lifts its own mute.
+ *  6. Layout: #btn-auto-bass fits every viewport without overflow.
  */
 import puppeteer from 'puppeteer-core';
 
@@ -57,12 +57,15 @@ try {
     running: globalThis.__jam.audio.engine.transportRunning,
     bass: ${notesOf('bass')},
     autoIds: globalThis.__jam.sessionSnapshot().autoIds,
+    no808btn: !document.getElementById('btn-auto-808'),
+    label: globalThis.__jam.label,
   })`);
   check('first bass roll: transport running', rolled.running, true);
   check('first bass roll: ≥4 bass notes', rolled.bass.length >= 4, true);
   check('first bass roll: placed voiceIds', rolled.bass.every((n) => String(n.voiceId).startsWith('placed:host:')));
   check('bass deck tracked', rolled.autoIds.bass.length, rolled.bass.length);
-  check('808 deck empty', rolled.autoIds['808'].length, 0);
+  check('no btn-auto-808 anywhere', rolled.no808btn, true);
+  check('caption names a bass preset', /· (classic|club|sub|spinz|drill|phonk|pluck) ·/.test(rolled.label), true);
 
   const sounding = await page.evaluate(
     `new Promise((resolve) => setTimeout(() => {
@@ -72,64 +75,31 @@ try {
   );
   check('rolled bass notes sound through loop voice', sounding > 0, true);
 
-  // ---------- 808 card: separate deck + auto-mute of the other layer --------
-  await tap('808');
-  await autoClick("btn-auto-808");
-  await sleep(400);
-  const eight = await page.evaluate(`({
-    eights: ${notesOf('808')},
-    bass: ${notesOf('bass')},
-    snap: globalThis.__jam.sessionSnapshot(),
-    toast: document.getElementById('host-toast').textContent.trim(),
-    toastShown: !document.getElementById('host-toast').hidden,
-    label: globalThis.__jam.label,
-  })`);
-  check('808 roll wrote 808 notes', eight.eights.length >= 4, true);
-  check('808 roll kept the bass line', eight.bass.length, rolled.bass.length);
-  check('808 deck tracked separately', eight.snap.autoIds['808'].length, eight.eights.length);
-  check('bass deck still tracked', eight.snap.autoIds.bass.length, rolled.bass.length);
-  check('auto-mute: bass muted', eight.snap.mute.bass, true);
-  check('auto-mute: toast shown', eight.toastShown, true);
-  check('auto-mute: toast says Bass muted', /Bass muted/.test(eight.toast), true);
-  check('caption names the 808 timbre', /· (sub|spinz|drill|phonk|pluck) ·/.test(eight.label), true);
-
-  // The toast's Unmute restores the saved mix flags in one tap.
-  await page.evaluate(`document.querySelector('#host-toast .toast__action')?.click()`);
-  await sleep(200);
-  const unmuted = await page.evaluate(`globalThis.__jam.sessionSnapshot().mute.bass`);
-  check('Unmute restores the bass layer', unmuted, false);
-
-  // Bass re-roll must not touch the 808 deck.
-  await tap('bass');
+  // ---------- same-context re-roll: swaps the deck, no toast ----------------
   await autoClick("btn-auto-bass");
   await sleep(400);
   const rerolled = await page.evaluate(`({
     bass: ${notesOf('bass')},
-    eights: ${notesOf('808')},
     snap: globalThis.__jam.sessionSnapshot(),
     toast: document.getElementById('host-toast').textContent.trim(),
+    toastShown: !document.getElementById('host-toast').hidden,
   })`);
-  const oldIds = new Set(rolled.bass.map((n) => n.voiceId));
-  check('bass re-roll swapped the line', rerolled.bass.length > 0 && rerolled.bass.every((n) => !oldIds.has(n.voiceId)), true);
-  check('bass re-roll kept the 808 line', rerolled.eights.length, eight.eights.length);
-  check('auto-mute: 808 muted', rerolled.snap.mute['808'], true);
-  check('auto-mute toast: 808 muted', /808 muted/.test(rerolled.toast), true);
-  await page.evaluate(`document.querySelector('#host-toast .toast__action')?.click()`);
-  await sleep(150);
-  check('Unmute restores 808', await page.evaluate(`globalThis.__jam.sessionSnapshot().mute['808']`), false);
+  const firstIds = new Set(rolled.bass.map((n) => n.voiceId));
+  check('re-roll swapped the whole line', rerolled.bass.length > 0 && rerolled.bass.every((n) => !firstIds.has(n.voiceId)), true);
+  check('re-roll tracked a fresh deck', rerolled.snap.autoIds.bass.length, rerolled.bass.length);
+  check('pure-auto re-roll shows no replace toast', /Bass replaced/.test(rerolled.toast) && rerolled.toastShown, false);
 
   // ---------- adoption: a resized auto note leaves the deck -----------------
-  await tap('808');
   await page.click('#btn-notes');
   await sleep(500);
-  // Pick an auto 808 strip and drag its resize grip by +2 steps — the
+  // Pick an auto bass strip and drag its resize grip by +2 steps — the
   // gesture is a plain pointer resize like any musician's own note.
   const adopted = await page.evaluate(`(() => {
     const tape = document.getElementById('host-note-tape');
     const snap = globalThis.__jam.sessionSnapshot();
-    const ids = new Set(snap.autoIds['808']);
+    const ids = new Set(snap.autoIds.bass);
     const strip = [...tape.querySelectorAll('.roll__note')].find((s) => ids.has(s.dataset.voice));
-    if (!strip) return { ok: false, why: 'no auto 808 strip rendered', strips: tape.querySelectorAll('.roll__note').length };
+    if (!strip) return { ok: false, why: 'no auto bass strip rendered', strips: tape.querySelectorAll('.roll__note').length };
     const grip = strip.querySelector('.roll__resize');
     if (!grip) return { ok: false, why: 'no resize grip' };
     const r = grip.getBoundingClientRect();
@@ -140,94 +110,99 @@ try {
     window.dispatchEvent(new PointerEvent('pointerup', opts(r.x + 2 + dx, r.y + r.height / 2)));
     return { ok: true, voice: strip.dataset.voice };
   })()`);
-  check('auto 808 strip found in the roll', adopted.ok, true);
+  check('auto bass strip found in the roll', adopted.ok, true);
   await sleep(300);
   const afterResize = await page.evaluate(`({
     snap: globalThis.__jam.sessionSnapshot(),
     dur: globalThis.__jam.loopFor('host').notes().find((n) => n.voiceId === '${adopted.voice}')?.duration,
   })`);
-  check('resize removed the note from the deck', afterResize.snap.autoIds['808'].includes(adopted.voice), false);
-  // Re-roll: the adopted note must survive while the rest swap out.
-  const preIds = new Set(await page.evaluate(`${notesOf('808')}.map((n) => n.voiceId)`));
+  check('resize removed the note from the deck', afterResize.snap.autoIds.bass.includes(adopted.voice), false);
   await page.evaluate(`document.getElementById('host-notes-close').click()`); // close the sheet
   await page.waitForFunction(`document.getElementById('host-notes-sheet').hidden`, { timeout: 4000 });
   await sleep(250);
-  await autoClick("btn-auto-808");
+
+  // ---------- wipe-all: the adopted note counts as manual -------------------
+  const preWipe = await page.evaluate(`(() => {
+    const n = globalThis.__jam.loopFor('host').notes().find((x) => x.voiceId === '${adopted.voice}');
+    return {
+      bass: ${notesOf('bass')},
+      adopted: n ? { step: n.step, endStep: n.endStep } : null,
+    };
+  })()`);
+  await autoClick("btn-auto-bass");
   await sleep(400);
-  const kept = await page.evaluate(`({
-    eights: ${notesOf('808')},
+  const wiped = await page.evaluate(`({
+    bass: ${notesOf('bass')},
     snap: globalThis.__jam.sessionSnapshot(),
+    toast: document.getElementById('host-toast').textContent.trim(),
+    toastShown: !document.getElementById('host-toast').hidden,
   })`);
-  check('adopted note survives re-roll', kept.eights.some((n) => n.voiceId === adopted.voice), true);
-  check('other auto notes swapped', kept.eights.filter((n) => preIds.has(n.voiceId)).length, 1);
-  check('adopted id not re-tracked', kept.snap.autoIds['808'].includes(adopted.voice), false);
+  const preVoices = new Set(preWipe.bass.map((n) => String(n.voiceId).split('@@')[0]));
+  const wipedVoices = wiped.bass.map((n) => String(n.voiceId).split('@@')[0]);
+  check('wipe re-roll wrote a fresh line', wipedVoices.length > 0 && wipedVoices.every((id) => !preVoices.has(id)), true);
+  check('adopted manual note was wiped', wipedVoices.includes(String(adopted.voice).split('@@')[0]), false);
+  check('wipe shows "Bass replaced" toast', /Bass replaced/.test(wiped.toast) && wiped.toastShown, true);
+  check('toast offers Undo', /Undo/.test(wiped.toast), true);
+
+  // The toast's Undo restores the whole pre-roll layer in one tap.
+  await page.evaluate(`document.querySelector('#host-toast .toast__action')?.click()`);
+  await sleep(400);
+  const undone = await page.evaluate(`({
+    bass: ${notesOf('bass')},
+  })`);
+  check('Undo restores the pre-roll bass layer', undone.bass.length, preWipe.bass.length);
+  check('Undo restores the adopted note (resized duration)',
+    undone.bass.some((n) => n.step === preWipe.adopted?.step && n.endStep === preWipe.adopted?.endStep), true);
 
   // ---------- deck rewind: preset / kit change ------------------------------
   const rollLabel = async () => {
-    await autoClick("btn-auto-808");
+    await autoClick("btn-auto-bass");
     await sleep(400);
     return page.evaluate(`globalThis.__jam.label`);
   };
   const sameCtx = await rollLabel();
   check('same-context roll advances the deck', /· (bounce|walk|sync|deep|root)/.test(sameCtx), true);
   // Switch timbre → context key changes → deck restarts at 'root'.
-  await page.evaluate(`document.querySelector('.inst-card[data-card="808"] .eight-presets button:nth-of-type(1)').click()`);
+  await page.evaluate(`document.querySelector('.inst-card[data-card="bass"] .preset-chips button:nth-of-type(2)').click()`);
   await sleep(300);
   const presetLabel = await rollLabel();
-  check('preset change rewinds deck + tags timbre', /· sub · root/.test(presetLabel), true);
+  check('preset change rewinds deck + tags timbre', /· club · root/.test(presetLabel), true);
   // Switch drum kit → same rewind.
   await page.evaluate(`document.querySelector('#host-screen [data-kit="kit2"]').click()`);
   await sleep(300);
   const kitLabel = await rollLabel();
-  check('kit change rewinds the deck', /· sub · root/.test(kitLabel), true);
+  check('kit change rewinds the deck', /· club · root/.test(kitLabel), true);
   await page.evaluate(`document.querySelector('#host-screen [data-kit="kit1"]').click()`);
+  await sleep(200);
 
   // ---------- muted target lifts its own mute -------------------------------
-  await page.evaluate(`document.querySelector('#instrument-cards [data-mix="mute"][data-voice="808"]').click()`);
+  await page.evaluate(`document.querySelector('#instrument-cards [data-mix="mute"][data-voice="bass"]').click()`);
   await sleep(200);
-  await autoClick("btn-auto-808");
-  await sleep(400);
-  const liftMute = await page.evaluate(`globalThis.__jam.sessionSnapshot().mute['808']`);
-  check('roll on muted 808 lifts the mute', liftMute, false);
-
-  // ---------- solo transfer --------------------------------------------------
-  await page.evaluate(`document.querySelector('#instrument-cards [data-mix="solo"][data-voice="808"]').click()`);
-  await sleep(200);
-  await tap('bass');
   await autoClick("btn-auto-bass");
   await sleep(400);
-  const soloXfer = await page.evaluate(`({
-    snap: globalThis.__jam.sessionSnapshot(),
-    toast: document.getElementById('host-toast').textContent.trim(),
-  })`);
-  check('solo moves to the rolled target', soloXfer.snap.solo.bass, true);
-  check('soloed other layer muted', soloXfer.snap.mute['808'], true);
-  check('solo flag cleared on muted layer', soloXfer.snap.solo['808'], false);
-  await page.evaluate(`document.querySelector('#host-toast .toast__action')?.click()`);
-  await sleep(200);
-  const restored = await page.evaluate(`globalThis.__jam.sessionSnapshot()`);
-  check('Unmute restores the 808 solo', restored.solo['808'], true);
-  check('Unmute clears the transferred solo', restored.solo.bass, false);
-  check('Unmute unmutes 808', restored.mute['808'], false);
-  await page.evaluate(`document.querySelector('#instrument-cards [data-mix="solo"][data-voice="808"]').click()`);
-  await sleep(150);
+  const liftMute = await page.evaluate(`globalThis.__jam.sessionSnapshot().mute.bass`);
+  check('roll on muted bass lifts the mute', liftMute, false);
 
   // ---------- held chord still drives the detector ---------------------------
-  await page.evaluate(`globalThis.__jam.audio.synth.attack({ id: 'probe:chord', midi: 65, mode: 'chords', instrument: 'pad', x: 0.29, y: 0.5 })`);
-  await sleep(200);
-  await autoClick("btn-auto-bass");
-  await sleep(400);
+  // Live voices get folded into the recorder's take at the loop boundary —
+  // attack + roll in one synchronous evaluate so the chord is still live
+  // when rollAutoBass reads soundingNotes().
+  await page.evaluate(`(() => {
+    globalThis.__jam.audio.synth.attack({ id: 'probe:chord', midi: 65, mode: 'chords', instrument: 'pad', x: 0.29, y: 0.5 });
+    document.getElementById('btn-auto-bass').click();
+  })()`);
+  await sleep(500);
   const named = await page.evaluate(`globalThis.__jam.label`);
   check('held chord detected in caption', /F/.test(named), true);
   await page.evaluate(`globalThis.__jam.audio.synth.release('probe:chord')`);
 
   // ---------- layout: the button fits every viewport -------------------------
-  await tap('808');
+  await tap('bass');
   for (const [w, h] of [[320, 568], [390, 844], [844, 390], [1366, 800]]) {
     await page.setViewport({ width: w, height: h });
     await sleep(350);
     const fit = await page.evaluate(`(() => {
-      const btn = document.getElementById('btn-auto-808');
+      const btn = document.getElementById('btn-auto-bass');
       if (!btn) return { missing: true };
       const r = btn.getBoundingClientRect();
       const card = btn.closest('.inst-card');
@@ -241,7 +216,7 @@ try {
         overflow: r.right > innerWidth + 1 || r.width < 40 || r.height < 30 || r.width > (cr?.width ?? 0) + 1,
       };
     })()`);
-    check(`layout ${w}x${h}: #btn-auto-808 visible, fits card`, fit.missing !== true && !fit.overflow, true);
+    check(`layout ${w}x${h}: #btn-auto-bass visible, fits card`, fit.missing !== true && !fit.overflow, true);
     if (fit.overflow || fit.missing) console.log(`       ↳ ${JSON.stringify(fit)}`);
   }
 

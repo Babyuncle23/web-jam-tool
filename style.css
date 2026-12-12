@@ -4396,15 +4396,18 @@ input[type='range'] {
   }
 }
 
-/** 808 timbre picker — a compact five-chip row inside the card ctl and the
- *  More sheet; the active chip keeps the instrument's swatch color. */
-.eight-presets {
+/** Timbre picker — a compact chip row inside the card ctl and the More
+ *  sheet (7 bass presets / 2 kalimba timbres); wraps to 4+3 under ~360 px
+ *  so the labels stay legible. The active chip keeps the instrument's
+ *  swatch color. */
+.preset-chips {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   width: 100%;
 }
 
-.eight-presets__chip {
+.preset-chips__chip {
   flex: 1 1 0;
   min-width: 0;
   min-height: 36px;
@@ -4412,7 +4415,7 @@ input[type='range'] {
   font-size: 12px;
 }
 
-.eight-presets__chip.is-on {
+.preset-chips__chip.is-on {
   color: var(--ink);
   background: var(--inst, #d63384);
   border-color: var(--ink);
@@ -4448,7 +4451,6 @@ input[type='range'] {
 .inst-card[data-card='organ'] { --inst: #3d6f9a; }
 .inst-card[data-card='kalimba'] { --inst: #e0a12e; }
 .inst-card[data-card='synth'] { --inst: #6b4423; }
-.inst-card[data-card='808'] { --inst: #d63384; }
 
 /* The selected card fills with its instrument colour, but the frame stays
    the plain black border every card has — colour lives only inside. */
@@ -5400,12 +5402,12 @@ input[type='range'] {
     display: none;
   }
 
-  /* Narrow side column: six chips can't stay in one row (they'd squeeze
-     under 44 px) — a 3×2 grid keeps every hit target ≥44×44 px. */
+  /* Narrow side column: five chips now fit one row (labels hide below,
+     under 44 px) — a 1×5 row keeps every hit target ≥44×44 px. */
   .host-app .inst-chips,
   .screen--controller .inst-chips {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     gap: 4px;
   }
 

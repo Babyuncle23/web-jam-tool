@@ -12,7 +12,7 @@
  * gains (the bus the host would use), so every instrument sounds the same
  * on all three tiers. A zero-latency soft clip guards the sum of stacked
  * chords, then a single master gain lands Cue loudness on the Hard-Lite
- * mix level. 808 mono notes ride the same mono-stack rules TouchSynth
+ * mix level. Bass mono notes ride the same mono-stack rules TouchSynth
  * uses (lead = latest finger, covered notes wait underneath).
  */
 
@@ -28,7 +28,7 @@ const CLICK_GAIN = 0.07;
 
 /** Step length of a queued sampler hit when no audio stands in for it. */
 const CLICK_TAIL_S = 0.12;
-const MONO_IDS = ['bass', '808'];
+const MONO_IDS = ['bass'];
 const monoIds = new Set(MONO_IDS);
 
 /**
@@ -80,7 +80,7 @@ export function createCueSynth({ AudioContextClass, nav, doc, ctxArgs } = {}) {
     master.connect(ctx.destination);
     const levels = defaultLevels();
     const inputs = {};
-    for (const id of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808']) {
+    for (const id of ['pad', 'bass', 'organ', 'kalimba', 'synth']) {
       const input = ctx.createGain();
       input.gain.value = (levels[id] ?? 0.8) * (CUE_TRIM[id] ?? 1);
       input.connect(sum);
@@ -308,7 +308,7 @@ export function createCueSynth({ AudioContextClass, nav, doc, ctxArgs } = {}) {
     return true;
   }
 
-  /** Cue-local 808 preset switch — voice param, never leaves the device. */
+  /** Cue-local preset switch — voice param, never leaves the device. */
   function setPreset(instrument, value) {
     voiceSet?.voices[instrument]?.setPreset?.(value);
   }

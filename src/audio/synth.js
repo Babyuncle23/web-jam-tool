@@ -7,12 +7,16 @@
 import { sampleMode } from './sampler.js';
 import {
   createNativeVoices,
-  EIGHT_PRESETS,
-  EIGHT_PRESET_IDS,
-  eightCutScale,
-  eightPresetIndex,
+  createBassVoice,
+  createCowbellPool,
+  createTimbreVoice,
 } from './native-synth.js';
-export { EIGHT_PRESET_IDS, EIGHT_PRESET_LABELS } from './native-synth.js';
+export {
+  BASS_PRESET_IDS,
+  BASS_PRESET_LABELS,
+  KALIMBA_PRESET_IDS,
+  KALIMBA_PRESET_LABELS,
+} from './native-synth.js';
 
 
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -42,7 +46,6 @@ export const MODE_VELOCITY = {
   kalimba: { single: 1.3, chords: 0.68 },
   organ: { chords: 0.7 },
   synth: { chords: 0.62 },
-  '808': { single: 1.0 },
 };
 
 export const INSTRUMENTS = [
@@ -51,7 +54,6 @@ export const INSTRUMENTS = [
   { id: 'organ', label: 'Organ' },
   { id: 'kalimba', label: 'Kalimba' },
   { id: 'synth', label: 'Synth' },
-  { id: '808', label: '808' },
 ];
 
 export const INSTRUMENT_COLORS = {
@@ -60,12 +62,11 @@ export const INSTRUMENT_COLORS = {
   organ: '#3d6f9a',
   kalimba: '#e0a12e',
   synth: '#6b4423',
-  '808': '#d63384',
   sampler: '#7c53b8',
 };
 
 /** Mono-stack instruments: single-mode only, one gliding voice each. */
-const MONO_INSTRUMENT_IDS = new Set(['bass', '808']);
+const MONO_INSTRUMENT_IDS = new Set(['bass']);
 export const isMonoInstrument = (id) => MONO_INSTRUMENT_IDS.has(id);
 
 export const INSTRUMENT_IDS = INSTRUMENTS.map((item) => item.id);
@@ -83,7 +84,6 @@ export function defaultOctaves() {
     organ: DEFAULT_OCTAVE,
     kalimba: DEFAULT_OCTAVE + 1,
     synth: DEFAULT_OCTAVE + 1,
-    '808': DEFAULT_OCTAVE - 1,
   };
 }
 
@@ -287,6 +287,7 @@ export function extensionFromY(y) {
 
 export function normalizeInstrument(instrument) {
   if (instrument === 'piano') return 'synth';
+  if (instrument === '808') return 'bass'; // pre-merge session notes join the bass layer
   return INSTRUMENT_IDS.includes(instrument) ? instrument : 'pad';
 }
 
@@ -583,212 +584,6 @@ function floorTime(tone, time, node) {
   return Number.isFinite(time) ? Math.max(time, floor) : tone.immediate();
 }
 
-/** Single phase-coherent 12-partial stack — replaces the detuned fatsawtooth
- * pair (two free-running phases beat against each other and read as mud on
- * small speakers). Harmonics decay like a soft saw. */
-export const BASS_PARTIALS = [1.0, 0.62, 0.42, 0.28, 0.2, 0.14, 0.1, 0.075, 0.055, 0.04, 0.03, 0.02];
-
-/** Full/soft-lite bass voice: MonoSynth carries its own filter + filter
- * envelope; hard-lite keeps the plain Synth so the voice stays lean. */
-const BASS_VOICE_FULL = {
-  oscillator: { type: 'custom', partials: BASS_PARTIALS },
-  envelope: { attack: 0.014, decay: 0.22, sustain: 0.72, release: 0.18 },
-  filter: { type: 'lowpass', rolloff: -12, Q: 1.1 },
-  filterEnvelope: { attack: 0.006, decay: 0.11, sustain: 0.25, release: 0.15, baseFrequency: 260, octaves: 1.8 },
-  portamento: 0.028,
-  volume: -6.5,
-};
-const BASS_VOICE_LITE = {
-  oscillator: { type: 'custom', partials: BASS_PARTIALS },
-  envelope: { attack: 0.014, decay: 0.22, sustain: 0.72, release: 0.18 },
-  portamento: 0.028,
-  volume: -6.5,
-};
-
-/**
- * One bass voice for the whole instrument. A new pitch always retriggers.
- * TouchSynth decides when a covered note comes back; this node does not glide.
- */
-function createMonoVoice(tone, SynthClass, options, destination) {
-  const synth = new SynthClass(options).connect(destination);
-  let on = false;
-  /** Source.start asserts strictly increasing start times — nudge same-tick retriggers. */
-  let lastAttack = 0;
-  return {
-    kind: 'mono',
-    trigger(frequencies, time, velocity) {
-      const when = floorTime(tone, time, synth);
-      const frequency = frequencies.find((value) => value > 0);
-      if (!(frequency > 0)) return;
-      lastAttack = Math.max(when, lastAttack + 0.0001);
-      synth.triggerAttack(frequency, lastAttack, velocity);
-      on = true;
-    },
-    release(_frequencies, time) {
-      if (!on) return;
-      const at = Math.max(floorTime(tone, time, synth), lastAttack + 0.0005);
-      synth.triggerRelease(at);
-      on = false;
-    },
-    silence() {
-      if (!on) return;
-      try {
-        synth.triggerRelease(Math.max(tone.immediate(), lastAttack + 0.0005));
-      } catch {
-        // The oscillator had already stopped.
-      }
-      on = false;
-    },
-    warmUp() {},
-    dispose() {
-      synth.dispose();
-    },
-  };
-}
-
-/**
- * 808 voice on the Full backend — Tone.MonoSynth mirrors the native voice:
- * per-preset wave/LP/envelope, pitch drop on fresh attacks only, and true
- * legato glide (no envelope retrigger) while the preset's `legato` flag is
- * set. The legato release is deferred ~20 ms so a same-breath re-attack
- * cancels the decay instead of killing the tail.
- */
-function createEightVoice(tone, destination) {
-  const gate = new tone.Gain(1);
-  gate.connect(destination);
-  let presetId = 'spinz';
-  let preset = EIGHT_PRESETS[presetId];
-  let cutScale = 1;
-  /** Preset gain rides the output volume — same trim semantic as the
-   * native voice's env-peak multiplier. −3.5 dB is the calibrated spinz
-   * level (bus peak ≈ −7.4 dBFS, RMS ≈ a bass note). */
-  const volDb = () => -3.5 + 20 * Math.log10(preset.gain);
-  const synth = new tone.MonoSynth({
-    oscillator: { type: 'custom', partials: preset.partials },
-    envelope: { attack: preset.env[0], decay: preset.env[1], sustain: preset.env[2], release: preset.env[3] },
-    filter: { type: 'lowpass', rolloff: -12, Q: preset.lp[2] },
-    filterEnvelope: {
-      attack: 0.001,
-      decay: Math.max(0.04, preset.tau * 4),
-      sustain: 0,
-      release: preset.env[3],
-      baseFrequency: preset.lp[0],
-      octaves: Math.log2(preset.lp[1]),
-    },
-    portamento: preset.port,
-    volume: volDb(),
-  });
-  synth.connect(gate);
-  let on = false;
-  let stopping = false;
-  let lastAttack = 0;
-  let lastReleaseAt = -Infinity;
-  const applyLp = () => {
-    synth.filterEnvelope.baseFrequency = preset.lp[0] * cutScale;
-    synth.filter.Q.value = preset.lp[2];
-  };
-  const pitchDrop = (at) => {
-    const d = synth.oscillator.detune;
-    if (!d?.setTargetAtTime) return;
-    d.cancelScheduledValues(at);
-    d.setValueAtTime(preset.detune, at);
-    d.setTargetAtTime(0, at, preset.tau);
-  };
-  const holdDrop = (at) => {
-    const d = synth.oscillator.detune;
-    if (!d?.setValueAtTime) return;
-    d.cancelScheduledValues(at);
-    d.setValueAtTime(0, at);
-  };
-  const glideTo = (frequency, at) => {
-    const f = synth.oscillator.frequency;
-    f.setTargetAtTime(frequency, at, Math.max(0.001, preset.port / 3));
-  };
-  return {
-    kind: 'mono',
-    get preset() {
-      return presetId;
-    },
-    get legato() {
-      return preset.legato;
-    },
-    trigger(frequencies, time, velocity) {
-      const when = floorTime(tone, time, synth);
-      const frequency = frequencies.find((value) => value > 0);
-      if (!(frequency > 0)) return;
-      lastAttack = Math.max(when, lastAttack + 0.0001);
-      const at = lastAttack;
-      if (preset.legato && on && !stopping) {
-        glideTo(frequency, at);
-        holdDrop(at);
-      } else {
-        const resume = preset.legato && stopping && at - lastReleaseAt < 0.02;
-        try {
-          synth.triggerAttack(frequency, at, velocity);
-        } catch {
-          synth.oscillator.frequency.value = frequency;
-        }
-        if (resume) holdDrop(at);
-        else pitchDrop(at);
-      }
-      on = true;
-      stopping = false;
-    },
-    release(_frequencies, time) {
-      if (!on) return;
-      const at = Math.max(floorTime(tone, time, synth), lastAttack + 0.0005);
-      synth.triggerRelease(preset.legato ? at + 0.02 : at);
-      on = false;
-      stopping = true;
-      lastReleaseAt = at;
-    },
-    silence() {
-      if (!on) return;
-      try {
-        synth.triggerRelease(Math.max(tone.immediate(), lastAttack + 0.0005));
-      } catch {
-        // The oscillator had already stopped.
-      }
-      on = false;
-      stopping = false;
-    },
-    setPreset(value) {
-      const idx = eightPresetIndex(value);
-      const id = EIGHT_PRESET_IDS[idx];
-      if (!id) return;
-      presetId = id;
-      preset = EIGHT_PRESETS[id];
-      const at = tone.now() + 0.002;
-      if (on && !stopping) {
-        gate.gain.setTargetAtTime(0.15, at, 0.004);
-        gate.gain.setTargetAtTime(1, at + 0.012, 0.004);
-      }
-      try {
-        synth.oscillator.partials = preset.partials;
-      } catch {
-        synth.oscillator.type = 'sine';
-      }
-      synth.portamento = preset.port;
-      synth.envelope.attack = preset.env[0];
-      synth.envelope.decay = preset.env[1];
-      synth.envelope.sustain = preset.env[2];
-      synth.envelope.release = preset.env[3];
-      synth.filterEnvelope.octaves = Math.log2(preset.lp[1]);
-      synth.volume.value = volDb();
-      applyLp();
-    },
-    setCutoff(value) {
-      cutScale = eightCutScale(value);
-      applyLp();
-    },
-    warmUp() {},
-    dispose() {
-      synth.dispose();
-      gate.dispose();
-    },
-  };
-}
-
 /**
  * One voice per held finger note. A new pitch retriggers that finger, and a
  * slot is free the moment it is released — not when its tail ends — so a
@@ -1046,12 +841,9 @@ export class TouchSynth {
         inputs.pad,
         poly.pad,
       ),
-      bass: createMonoVoice(
-        this.#tone,
-        lite?.reducedFx ? this.#tone.Synth : this.#tone.MonoSynth,
-        lite?.reducedFx ? BASS_VOICE_LITE : BASS_VOICE_FULL,
-        inputs.bass,
-      ),
+      // One raw-WebAudio bass voice on every backend — same preset table,
+      // same 2-slot ping-pong joint handling (native-synth.js).
+      bass: createBassVoice(this.#tone, inputs.bass),
       organ: createPooledVoice(
         this.#tone,
         this.#tone.Synth,
@@ -1063,22 +855,25 @@ export class TouchSynth {
         inputs.organ,
         poly.organ,
       ),
-      kalimba: createPooledVoice(
-        this.#tone,
-        this.#tone.FMSynth,
-        {
-          harmonicity: 8,
-          modulationIndex: 1.4,
-          oscillator: { type: 'sine' },
-          envelope: { attack: 0.004, decay: 0.32, sustain: 0, release: 0.18 },
-          modulation: { type: 'triangle' },
-          modulationEnvelope: { attack: 0.002, decay: 0.14, sustain: 0, release: 0.1 },
-          volume: 2.5,
-        },
-        inputs.kalimba,
-        poly.kalimba,
-        { strum: 0.003 },
-      ),
+      kalimba: createTimbreVoice({
+        kalimba: createPooledVoice(
+          this.#tone,
+          this.#tone.FMSynth,
+          {
+            harmonicity: 8,
+            modulationIndex: 1.4,
+            oscillator: { type: 'sine' },
+            envelope: { attack: 0.004, decay: 0.32, sustain: 0, release: 0.18 },
+            modulation: { type: 'triangle' },
+            modulationEnvelope: { attack: 0.002, decay: 0.14, sustain: 0, release: 0.1 },
+            volume: 2.5,
+          },
+          inputs.kalimba,
+          poly.kalimba,
+          { strum: 0.003 },
+        ),
+        cowbell: createCowbellPool(this.#tone, inputs.kalimba, poly.kalimba),
+      }),
       synth: createPooledVoice(
         this.#tone,
         this.#tone.Synth,
@@ -1090,13 +885,15 @@ export class TouchSynth {
         inputs.synth,
         poly.synth,
       ),
-      '808': createEightVoice(this.#tone, inputs['808']),
     };
     // Cut/preset ride the bus's effect path but drive voice parameters —
     // no extra nodes: the sink reaches the live oscillator directly.
-    this.#bus?.bindVoiceParams?.('808', {
-      cutoff: (v) => this.#voices['808']?.setCutoff?.(v),
-      preset: (v) => this.#voices['808']?.setPreset?.(v),
+    this.#bus?.bindVoiceParams?.('bass', {
+      cutoff: (v) => this.#voices.bass?.setCutoff?.(v),
+      preset: (v) => this.#voices.bass?.setPreset?.(v),
+    });
+    this.#bus?.bindVoiceParams?.('kalimba', {
+      preset: (v) => this.#voices.kalimba?.setPreset?.(v),
     });
     this.#root = root;
     this.#octave = octave;
@@ -1608,8 +1405,8 @@ export class TouchSynth {
   }
 
   /** Drill preset rides the live osc — same-step on+up must keep it gliding. */
-  eightGlides() {
-    return this.#voices['808']?.legato === true;
+  bassGlides() {
+    return this.#voices.bass?.legato === true;
   }
 
   dispose() {
@@ -2746,17 +2543,17 @@ export class PerformanceRecorder {
     // 'up' events always perform before 'on' events on the same step: an
     // on-before-up ordering on the shared mono bass would release the NEW
     // attack 0.5 ms after it fired. Bucket order inside each class is kept.
-    // Exception: a legato 808 (drill) flips it — its 'on' glides the still-
+    // Exception: a legato bass (drill) flips it — its 'on' glides the still-
     // held mono voice, then the old note's 'up' only frees the stack slot.
-    const gliding = this.#synth.eightGlides?.() === true;
+    const gliding = this.#synth.bassGlides?.() === true;
     for (const event of events) {
-      if (event.type !== 'up' && gliding && normalizeInstrument(event.instrument) === '808') {
+      if (event.type !== 'up' && gliding && normalizeInstrument(event.instrument) === 'bass') {
         this.#perform(event, time);
       }
     }
     for (const event of events) if (event.type === 'up') this.#perform(event, time);
     for (const event of events) {
-      if (event.type !== 'up' && !(gliding && normalizeInstrument(event.instrument) === '808')) {
+      if (event.type !== 'up' && !(gliding && normalizeInstrument(event.instrument) === 'bass')) {
         this.#perform(event, time);
       }
     }

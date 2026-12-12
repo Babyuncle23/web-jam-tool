@@ -116,7 +116,7 @@ try {
       transport.start(0);
     }, 1.6);
 
-    for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808']) {
+    for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth']) {
       const single = await instrumentRender(instrument, 'single');
       out.instruments[instrument] = stats(single);
       out.instruments[`${instrument}:held`] = stats(single, 0.2, 0.8);
@@ -143,10 +143,10 @@ try {
       drums.output.connect(drumsFx.input);
       drumsFx.output.connect(master);
       await drums.loadKit('kit1');
-      for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808']) bus.setLevel(instrument, 0.8);
+      for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth']) bus.setLevel(instrument, 0.8);
       const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major' });
       const transport = Tone.getTransport();
-      for (const [i, instrument] of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808'].entries()) {
+      for (const [i, instrument] of ['pad', 'bass', 'organ', 'kalimba', 'synth'].entries()) {
         transport.schedule((time) => synth.attack({ id: `t${i}`, instrument, x: 0.3 + i * 0.1, y: 0.5, mode: 'single', time }), 0.1 + i * 0.4);
         transport.schedule((time) => synth.release(`t${i}`, time), 3.9);
       }

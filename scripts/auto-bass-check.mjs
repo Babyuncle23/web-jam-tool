@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 
 import {
-  EIGHT_NOTE_PROFILES,
+  BASS_NOTE_PROFILES,
   PRESET_PARAMS,
   RBF_SIGMA,
   analyzeRhythmProfile,
@@ -734,14 +734,14 @@ assert.equal(spansV4Cm.length, 1, 'static Cm must be one span');
   assert.ok(hiShare / total < 0.25, `high-register share ${(100 * hiShare / total).toFixed(0)}% >= 25%`);
 }
 
-// heavy808 stays a continuous RBF parameter for custom beats, and the deck
+// heavyBass stays a continuous RBF parameter for custom beats, and the deck
 // still gives >=3 distinct masks on heavy kits too.
 {
   const hybrid = analyzeRhythmProfile({
     grid: drumGridOf({ kick: [0, 10, 16, 26, 30], snare: [4, 12], hat: [0, 2, 4, 6, 8, 10, 12, 14], openhat: [20] }, 16),
     steps: 32, bpm: 110,
   });
-  assert.ok(hybrid.params.heavy808 > 0 && hybrid.params.heavy808 < 1, `heavy808 not continuous: ${hybrid.params.heavy808}`);
+  assert.ok(hybrid.params.heavyBass > 0 && hybrid.params.heavyBass < 1, `heavyBass not continuous: ${hybrid.params.heavyBass}`);
   for (const kitId of ['trap', 'drill', 'break']) {
     const preset = DRUM_PRESETS[kitId];
     const drums = { grid: drumGridOf(preset.pattern, preset.span), steps: 32, bpm: 120 };
@@ -753,7 +753,7 @@ assert.equal(spansV4Cm.length, 1, 'static Cm must be one span');
 /* ---------- Phase 2: per-bar floor, 808 timbres, drum kit ---------- */
 
 assert.equal(RBF_SIGMA, 0.6, 'RBF sigma must stay at the measured 0.60 setting');
-assert.deepEqual(Object.keys(EIGHT_NOTE_PROFILES).sort(), ['drill', 'phonk', 'pluck', 'spinz', 'sub']);
+assert.deepEqual(Object.keys(BASS_NOTE_PROFILES).sort(), ['classic', 'club', 'drill', 'phonk', 'pluck', 'spinz', 'sub']);
 for (const preset of Object.values(DRUM_PRESETS)) {
   assert.ok(PRESET_PARAMS[preset.id], `PRESET_PARAMS missing ${preset.id}`);
 }
@@ -792,8 +792,8 @@ const profileLine = ({ timbre, kitId, seed = 7, rollIndex = 0, steps = 32, drumK
     rng: mulberry32(seed),
     drums: { grid: drumGridOf(preset.pattern, preset.span, steps), steps, bpm: preset.bpm },
     rollIndex,
-    instrument: '808',
-    eightPreset: timbre,
+    instrument: 'bass',
+    bassPreset: timbre,
     drumKit,
   });
 };
@@ -822,14 +822,20 @@ const profileStats = (timbre, kitId, seeds = V4_SEEDS.slice(0, 12)) => {
   return out;
 };
 
-// Five 808 timbres are statistically distinct and match their characters.
+// Seven bass presets are statistically distinct and match their characters.
 {
+  const classic = profileStats('classic', 'four');
+  const club = profileStats('club', 'house');
   const sub = profileStats('sub', 'drill');
   const spinz = profileStats('spinz', 'trap');
   const drill = profileStats('drill', 'drill');
   const phonk = profileStats('phonk', 'house');
   const pluck = profileStats('pluck', 'house');
 
+  assert.ok(classic.avgNotes >= 4 && classic.avgNotes <= 16, `classic baseline density drifted: ${classic.avgNotes}`);
+  assert.ok(club.avgNotes >= 10, `club should be a dense offbeat pump: ${club.avgNotes}`);
+  assert.ok(club.maxDur <= 4, `club duration cap broken: ${club.maxDur}`);
+  assert.ok(club.avgDur <= 3, `club tails should stay tight: ${club.avgDur}`);
   assert.ok(sub.avgNotes <= 6, `sub too dense: ${sub.avgNotes}`);
   assert.ok(sub.avgDur >= 7, `sub tails too short: ${sub.avgDur}`);
   assert.ok(spinz.avgNotes > sub.avgNotes, `spinz should be busier than sub: ${spinz.avgNotes}`);

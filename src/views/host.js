@@ -39,10 +39,12 @@ import {
   storedInstrument,
   SAMPLER_INSTRUMENT,
   isMonoInstrument,
-  EIGHT_PRESET_IDS,
-  EIGHT_PRESET_LABELS,
+  BASS_PRESET_IDS,
+  BASS_PRESET_LABELS,
+  KALIMBA_PRESET_IDS,
+  KALIMBA_PRESET_LABELS,
 } from '../audio/synth.js';
-import { eightPresetIndex } from '../audio/native-synth.js';
+import { bassPresetIndex, kalimbaPresetIndex } from '../audio/native-synth.js';
 import {
   SAMPLE_BANK,
   PadSampler,
@@ -270,7 +272,6 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     instruments: document.getElementById('instrument-row'),
     instCards: document.getElementById('instrument-cards'),
     autoBass: document.getElementById('btn-auto-bass'),
-    auto808: document.getElementById('btn-auto-808'),
     padMode: document.getElementById('host-pad-mode'),
     playBar: document.getElementById('play-bar'),
     modeRow: document.getElementById('mode-row'),
@@ -305,20 +306,19 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     effects: defaultFxState(),
     levels: defaultLevels(),
     octaves: defaultOctaves(),
-    mute: { pad: false, bass: false, organ: false, kalimba: false, synth: false, '808': false, drums: false },
-    solo: { pad: false, bass: false, organ: false, kalimba: false, synth: false, '808': false, drums: false },
+    mute: { pad: false, bass: false, organ: false, kalimba: false, synth: false, drums: false },
+    solo: { pad: false, bass: false, organ: false, kalimba: false, synth: false, drums: false },
     masterFx: { mode: 'roll', division: '16n', cutoff: 0, hipass: 0, grit: 0, wah: 0, wahSweep: 0, hold: false, dub: 0, dubDiv: '8n', volume: DEFAULT_MASTER_GAIN },
     padMode: 'notes',
-    // Every voice id Auto ever wrote per bass layer — undo can bring a
-    // rolled line back, so the whole history is what a re-roll removes, not
-    // just the newest take. Bass and 808 roll independently.
-    autoIds: { bass: new Set(), '808': new Set() },
+    // Every voice id Auto ever wrote — undo can bring a rolled line back,
+    // so the whole history is what a re-roll removes, not the newest take.
+    autoIds: { bass: new Set() },
     // Re-roll deck position + the harmony/rhythm context the last roll heard.
-    // A changed context (spans, drum grid, BPM, key, loop length, instrument,
-    // 808 preset, drum kit) rewinds the deck to variant 0; a same-context
+    // A changed context (spans, drum grid, BPM, key, loop length, bass
+    // preset, drum kit) rewinds the deck to variant 0; a same-context
     // tap walks it forward.
-    autoRollIdx: { bass: 0, '808': 0 },
-    autoContextKey: { bass: '', '808': '' },
+    autoRollIdx: { bass: 0 },
+    autoContextKey: { bass: '' },
     // 'sampler' parks the roll on the lane view; anything else follows the
     // pad instrument.
     rollView: null,
@@ -1494,7 +1494,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     for (const [instrument, level] of Object.entries(state.levels)) audio.bus.setLevel(instrument, level);
   }
 
-  const MIX_VOICES = ['pad', 'bass', 'organ', 'kalimba', 'synth', '808', 'drums'];
+  const MIX_VOICES = ['pad', 'bass', 'organ', 'kalimba', 'synth', 'drums'];
 
   function applyMix() {
     if (!audio) return;
@@ -2527,7 +2527,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       card.classList.toggle('is-on', on);
       card.querySelector('[data-instrument]')?.classList.toggle('is-on', on);
     });
-    syncEightPick();
+    syncPresetPick('bass');
+    syncPresetPick('kalimba');
   }
 
   el.hostScreen.querySelector('#mode-row')?.addEventListener('click', (event) => {
@@ -2627,7 +2628,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     // and S / M / More / Auto used to land on nothing. The inline controls
     // and their sliders keep their own gestures though.
     const card = event.target.closest('.inst-card');
-    if (!card || event.target.closest('[data-mix], [data-fx-open], #btn-auto-bass, #btn-auto-808, .btn, .inst-ctl, .fx-slider, input')) return;
+    if (!card || event.target.closest('[data-mix], [data-fx-open], #btn-auto-bass, .btn, .inst-ctl, .fx-slider, input')) return;
     pickInstrument(card.dataset.card);
   });
 
@@ -2641,9 +2642,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
      loading must not start a parallel roll over a half-read harmony. */
   let autoBassModule = null;
   let autoBassLoading = false;
-  async function rollAutoBass(instrument = 'bass') {
+  async function rollAutoBass() {
     if (!audio) return;
-    const inst = instrument === '808' ? '808' : 'bass';
+    const inst = 'bass';
     const recorder = recorderFor('host');
     if (!recorder) return;
     if (!autoBassModule) {
@@ -2670,76 +2671,67 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       atStep: at >= 0 ? at : 0,
       audible,
     });
-    const eightPreset = EIGHT_PRESET_IDS[eightPresetIndex(state.effects['808']?.preset ?? 0.25)];
-    // Re-roll context: harmony path + live kit + tempo + key + instrument,
-    // 808 timbre and drum kit — any change rewinds the variant deck; a
-    // same-context tap advances it.
+    const bassPreset = BASS_PRESET_IDS[bassPresetIndex(state.effects.bass?.preset ?? 0)];
+    // Re-roll context: harmony path + live kit + tempo + key + bass timbre
+    // and drum kit — any change rewinds the variant deck; a same-context
+    // tap advances it.
     const drumsSig = TRACKS.map((t) => drumsPayload().grid[t.id]).join('');
     const contextKey = [
       state.root, state.scale, steps, state.drumSteps, state.bpm, drumsSig,
-      inst, inst === '808' ? eightPreset : '', state.drumKit,
+      inst, bassPreset, state.drumKit,
       spans.map((s) => `${s.from}:${s.chord.rootPc}`).join(','),
     ].join('|');
     const live = new Set(recorder.notes().map((note) => String(note.voiceId).split('@@')[0]));
-    const autoLeft = [...state.autoIds[inst]].filter((id) => live.has(id));
-    if (contextKey !== state.autoContextKey[inst] || autoLeft.length === 0) {
+    const autoLeft = [...state.autoIds.bass].filter((id) => live.has(id));
+    if (contextKey !== state.autoContextKey.bass || autoLeft.length === 0) {
       // Fresh context (or the user cleared the line): the deck restarts.
-      state.autoRollIdx[inst] = 0;
-      state.autoContextKey[inst] = contextKey;
+      state.autoRollIdx.bass = 0;
+      state.autoContextKey.bass = contextKey;
     }
     const line = generateBassLine({
       bars: Math.max(1, Math.round(steps / 16)),
       spans,
-      bassHome: () => instrumentHomeMidi(state.root, state.octaves[inst]),
+      bassHome: () => instrumentHomeMidi(state.root, state.octaves.bass),
       root: state.root,
       scale: state.scale,
       drums: { grid: state.grid, steps: state.drumSteps, bpm: state.bpm },
-      rollIndex: state.autoRollIdx[inst],
+      rollIndex: state.autoRollIdx.bass,
       instrument: inst,
-      eightPreset: inst === '808' ? eightPreset : null,
+      bassPreset,
       drumKit: state.drumKit,
     });
-    // The target must sound — lift its mute. Then the OTHER bass layer
-    // ducks so two sub lines never smear: its notes stay put, its mix flags
-    // are saved and the toast's Unmute restores them in one tap.
+    // The target must sound — lift its mute.
     const targetWasMuted = state.mute[inst];
-    if (targetWasMuted) state.mute[inst] = false;
-    const other = inst === 'bass' ? '808' : 'bass';
-    const otherHasNotes = [...audio.loops.values()].some((r) =>
-      r.notes().some((note) => storedInstrument(note.instrument) === other));
-    const otherAudible = !state.mute[other] && (!anySolo || state.solo[other]);
-    let mutedOther = false;
-    if (otherHasNotes && otherAudible) {
-      const saved = { muted: state.mute[other], soloed: state.solo[other], targetSolo: state.solo[inst] };
-      state.mute[other] = true;
-      // A soloed layer going under moves the solo to the target — otherwise
-      // the room drops to silence.
-      if (saved.soloed) {
-        state.solo[other] = false;
-        state.solo[inst] = true;
-      }
-      const label = INSTRUMENTS.find((item) => item.id === other)?.label ?? other;
-      showLiteToast(`${label} muted`, {
-        label: 'Unmute',
-        onTap: () => {
-          state.mute[other] = saved.muted;
-          state.solo[other] = saved.soloed;
-          state.solo[inst] = saved.targetSolo;
-          paintMixFlags();
-          applyMix();
-          markDirty();
-        },
-      });
-      mutedOther = true;
-    }
-    if (targetWasMuted || mutedOther) {
+    if (targetWasMuted) {
+      state.mute[inst] = false;
       paintMixFlags();
       applyMix();
       markDirty();
     }
-    // One undo step covers the whole swap — old auto strips leave, new ones land.
-    rememberEdit('host', ['host']);
-    for (const id of autoLeft) recorder.removeNote(id);
+    // The roll REPLACES the bass layer: every bass note on every recorder
+    // (host's auto strips, hand-drawn host notes, guest bass) leaves under
+    // one undo step, then the new line lands.
+    const affected = [];
+    const removedIds = [];
+    for (const [peerId, r] of audio.loops) {
+      // notes() can split a wrapped voice into `base@@step` segments —
+      // dedupe to the base id so removeNote drops the whole voice.
+      const bassIds = [
+        ...new Set(
+          r.notes()
+            .filter((note) => storedInstrument(note.instrument) === inst)
+            .map((note) => String(note.voiceId).split('@@')[0]),
+        ),
+      ];
+      if (bassIds.length) {
+        affected.push(peerId);
+        removedIds.push(...bassIds.map((id) => ({ peerId, id })));
+      }
+    }
+    rememberEdit('host', affected.length ? affected : ['host']);
+    for (const { peerId, id } of removedIds) audio.loops.get(peerId)?.removeNote(id);
+    const manualWiped = removedIds.some(({ id }) => !state.autoIds.bass.has(id));
+    state.autoIds.bass.clear();
     const ids = line.map((event) =>
       recorder.addNote({
         step: event.step,
@@ -2751,28 +2743,32 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
         duration: event.duration,
       }),
     );
-    for (const id of ids) state.autoIds[inst].add(id);
-    state.autoRollIdx[inst] += 1;
+    for (const id of ids) state.autoIds.bass.add(id);
+    state.autoRollIdx.bass += 1;
     ensureTransport();
     markLoopDirty('host');
     refreshLoops();
     flushLoopPush();
+    if (manualWiped) {
+      showLiteToast('Bass replaced', {
+        label: 'Undo',
+        onTap: () => undoOwn('host'),
+      });
+    }
     // The caption is the detector's readout: the heard progression in
     // order — that is exactly what the generator was voicing against —
-    // plus the kit's detected style, the 808 timbre, and which deck
+    // plus the kit's detected style, the bass timbre, and which deck
     // variant just rolled.
     const meta = line.meta ?? { style: 'free', variant: 'classic' };
     const heard = [];
     for (const span of spans) {
       if (heard.at(-1) !== span.chord.name) heard.push(span.chord.name);
     }
-    const presetTag = inst === '808' ? ` · ${eightPreset}` : '';
-    setLabel(`${heard.join(' → ')} · ${meta.style}${presetTag} · ${meta.variant}`);
-    log(`auto ${inst} rolled ${line.length} notes over ${heard.join(' → ')} (${meta.style}${presetTag} · ${meta.variant}) — tap to re-roll`, inst);
+    setLabel(`${heard.join(' → ')} · ${meta.style} · ${bassPreset} · ${meta.variant}`);
+    log(`auto bass rolled ${line.length} notes over ${heard.join(' → ')} (${meta.style} · ${bassPreset} · ${meta.variant}) — tap to re-roll`, inst);
   }
 
-  el.autoBass?.addEventListener('click', () => rollAutoBass('bass'));
-  el.auto808?.addEventListener('click', () => rollAutoBass('808'));
+  el.autoBass?.addEventListener('click', () => rollAutoBass());
 
   /* Section headers toggle; carousel arrows and card MORE live outside the
      heads so they never fight the collapse toggle. Heads are plain divs so
@@ -3105,7 +3101,6 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     if (targets.some((target) => target.events?.length)) pushEdit('host', targets);
     recorderFor('host').clear();
     state.autoIds.bass.clear();
-    state.autoIds['808'].clear();
     markLoopDirty('host');
     refreshLoops();
     flushLoopPush();
@@ -3120,7 +3115,6 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     if (targets.some((target) => target.events?.length)) pushEdit('host', targets);
     for (const recorder of audio.loops.values()) recorder.clear();
     state.autoIds.bass.clear();
-    state.autoIds['808'].clear();
     markAllLoopsDirty();
     refreshLoops();
     flushLoopPush();
@@ -3137,9 +3131,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     if (!recorder?.notes().some((note) => storedInstrument(note.instrument) === inst)) return;
     rememberEdit('host', ['host']);
     recorder.clearInstrument(inst);
-    if (inst === 'bass' || inst === '808') {
-      state.autoRollIdx[inst] = 0;
-      state.autoIds[inst].clear();
+    if (inst === 'bass') {
+      state.autoRollIdx.bass = 0;
+      state.autoIds.bass.clear();
     }
     markLoopDirty('host');
     refreshLoops();
@@ -3833,7 +3827,6 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     for (const id of voiceIds || []) {
       const key = String(id);
       state.autoIds.bass.delete(key);
-      state.autoIds['808'].delete(key);
     }
   }
 
@@ -3844,7 +3837,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     const recorder = recorderFor('host');
     if (!recorder) return shape;
     const notes = new Map(recorder.notes().map((n) => [n.voiceId, n]));
-    for (const inst of ['bass', '808']) {
+    for (const inst of ['bass']) {
       for (const id of state.autoIds[inst]) {
         const note = notes.get(id);
         if (note) shape.set(id, `${note.step}:${note.endStep ?? note.step + 1}`);
@@ -4379,47 +4372,58 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     queueLoopPush();
   }
 
-  /** The 808's timbre chips — card + More sheet share the row. Active chip
-   * tracks state.effects['808'].preset (idx/4 encoding, codec clamps 0..1). */
-  function buildEightPresets() {
+  /** Preset chip rows — bass's 7 timbres and the kalimba|cowbell switch.
+   * Active chip tracks state.effects[inst].preset (bass: idx/6 encoding;
+   * kalimba: 0|1 — the codec clamps fx levels to 0..1 either way). */
+  const PRESET_CHIP_DEFS = {
+    bass: { ids: BASS_PRESET_IDS, labels: BASS_PRESET_LABELS, index: bassPresetIndex, value: (idx) => idx / 6 },
+    kalimba: { ids: KALIMBA_PRESET_IDS, labels: KALIMBA_PRESET_LABELS, index: kalimbaPresetIndex, value: (idx) => idx },
+  };
+
+  function buildPresetChips(instrument) {
+    const def = PRESET_CHIP_DEFS[instrument];
     const wrap = document.createElement('div');
-    wrap.className = 'eight-presets';
-    const active = eightPresetIndex(state.effects['808']?.preset ?? 0.25);
-    EIGHT_PRESET_IDS.forEach((id, idx) => {
+    wrap.className = 'preset-chips';
+    const active = def.index(state.effects[instrument]?.preset ?? 0);
+    def.ids.forEach((id, idx) => {
       const chip = document.createElement('button');
       chip.type = 'button';
-      chip.className = 'chip eight-presets__chip';
-      chip.dataset.preset808 = String(idx);
-      chip.textContent = EIGHT_PRESET_LABELS[id];
+      chip.className = 'chip preset-chips__chip';
+      chip.dataset[`preset${instrument}`] = String(idx);
+      chip.textContent = def.labels[id];
       chip.classList.toggle('is-on', idx === active);
-      chip.addEventListener('click', () => applyEightPreset(idx));
+      chip.addEventListener('click', () => applyPreset(instrument, idx));
       wrap.append(chip);
     });
     return wrap;
   }
 
-  /** Preset chips ride the normal effect slot — the value (idx/4) reaches
-   * the voice through the bus's voice-param sink, and goes out to guests
+  /** Preset chips ride the normal effect slot — the value reaches the
+   * voice through the bus's voice-param sink, and goes out to guests
    * immediately instead of waiting on the ~85 ms patch merge. */
-  function applyEightPreset(idx) {
-    const value = idx / 4;
-    state.effects['808'] = { ...(state.effects['808'] ?? {}), preset: value };
-    audio?.bus.setEffect('808', 'preset', value);
-    queuePatch({ effects: { '808': { preset: value } } });
+  function applyPreset(instrument, idx) {
+    const def = PRESET_CHIP_DEFS[instrument];
+    const value = def.value(idx);
+    state.effects[instrument] = { ...(state.effects[instrument] ?? {}), preset: value };
+    audio?.bus.setEffect(instrument, 'preset', value);
+    queuePatch({ effects: { [instrument]: { preset: value } } });
     flushPatch();
-    if (!el.fxSheet.hidden && state.fxFor === '808') renderFxSliders();
-    if (state.instrument === '808') renderInstCtl();
-    syncEightPick();
-    log(`808 · ${EIGHT_PRESET_LABELS[EIGHT_PRESET_IDS[idx]] ?? 'preset'}`, 'effect');
+    if (!el.fxSheet.hidden && state.fxFor === instrument) renderFxSliders();
+    if (state.instrument === instrument) renderInstCtl();
+    syncPresetPick(instrument);
+    log(`${INSTRUMENTS.find((item) => item.id === instrument)?.label ?? instrument} · ${def.labels[def.ids[idx]] ?? 'preset'}`, 'effect');
   }
 
-  /** The 808 pick chip carries the active preset as its detail line. */
-  function syncEightPick() {
-    const idx = eightPresetIndex(state.effects['808']?.preset ?? 0.25);
-    const pick = el.instCards?.querySelector('.inst-card[data-card="808"] .inst-card__pick');
+  /** The card pick chip carries the active preset as its detail line. */
+  function syncPresetPick(instrument) {
+    const def = PRESET_CHIP_DEFS[instrument];
+    if (!def) return;
+    const idx = def.index(state.effects[instrument]?.preset ?? 0);
+    const pick = el.instCards?.querySelector(`.inst-card[data-card="${instrument}"] .inst-card__pick`);
     if (!pick) return;
-    if (!pick.querySelector('.chip-label')) paintIconButton(pick, '808', '808');
-    setIconLabel(pick, '808', EIGHT_PRESET_LABELS[EIGHT_PRESET_IDS[idx]] ?? '808');
+    const label = INSTRUMENTS.find((item) => item.id === instrument)?.label ?? instrument;
+    if (!pick.querySelector('.chip-label')) paintIconButton(pick, instrument, label);
+    setIconLabel(pick, instrument, def.labels[def.ids[idx]] ?? label);
   }
 
   /** Slider rows for one instrument — shared by the More sheet (full) and
@@ -4427,7 +4431,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
    *  CSS squeezes the geometry). */
   function buildFxRows(instrument, { compact = false } = {}) {
     const rows = [];
-    if (instrument === '808') rows.push(buildEightPresets());
+    if (instrument === 'bass' || instrument === 'kalimba') rows.push(buildPresetChips(instrument));
     const level = clampFx(state.levels[instrument] ?? 1);
     const volumeRow = document.createElement('label');
     volumeRow.className = 'fx-slider';
@@ -4674,7 +4678,6 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     setControlEnabled(el.transport, true);
     setControlEnabled(el.drumTransport, true);
     setControlEnabled(el.autoBass, true);
-    setControlEnabled(el.auto808, true);
     el.audioStatus.textContent = 'audio: on';
     el.audioStatus.dataset.state = 'online';
     syncStrip();
@@ -5003,7 +5006,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       sampleParams: state.sampleParams,
       drums: state.grid,
       players,
-      autoIds: { bass: [...state.autoIds.bass], '808': [...state.autoIds['808']] },
+      autoIds: { bass: [...state.autoIds.bass] },
     };
   }
 
@@ -5111,11 +5114,10 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     state.sampleParams = snap.sampleParams;
     state.autoIds = {
       bass: new Set(snap.autoIds?.bass ?? snap.autoBassIds ?? []),
-      '808': new Set(snap.autoIds?.['808'] ?? []),
     };
     // A next Auto roll replaces the loaded bass line instead of layering.
-    state.autoRollIdx = { bass: 0, '808': 0 };
-    state.autoContextKey = { bass: '', '808': '' };
+    state.autoRollIdx = { bass: 0 };
+    state.autoContextKey = { bass: '' };
     fitDrumRows(state.drumSteps);
     for (const track of TRACKS) {
       const row = snap.drums[track.id] ?? [];
@@ -5864,7 +5866,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     audio?.bus.setEffect(instrument, effect.id, level);
     if (state.fxFor === instrument && !el.fxSheet.hidden) renderFxSliders();
     if (state.instrument === instrument) renderInstCtl();
-    if (instrument === '808' && effect.id === 'preset') syncEightPick();
+    if ((instrument === 'bass' || instrument === 'kalimba') && effect.id === 'preset') syncPresetPick(instrument);
     queuePatch({ effects: { [instrument]: { [effect.id]: level } } });
     log(`${data.name ?? 'guest'} · ${instrument} ${effect.id} ${fxAmountLabel(level)}`, 'effect');
   }

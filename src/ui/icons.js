@@ -16,9 +16,6 @@ const PATHS = {
   synth:
     'M2 8.2h3.3v12.4H2zM6.1 8.2h3.3v12.4H6.1zM10.2 8.2h3.3v12.4h-3.3zM14.3 8.2h3.3v12.4h-3.3zM18.4 8.2h3.4v12.4h-3.4z' +
     'M4.5 8.2h2.5v7H4.5zM8.6 8.2h2.5v7H8.6zM12.7 8.2h2.5v7h-2.5zM16.8 8.2h2.5v7h-2.5z',
-  '808':
-    'M12 1.6a10.4 10.4 0 1 0 0 20.8 10.4 10.4 0 0 0 0-20.8zM12 4.4a7.6 7.6 0 1 1 0 15.2 7.6 7.6 0 0 1 0-15.2z' +
-    'M12 7.2a4.8 4.8 0 1 0 0 9.6 4.8 4.8 0 0 0 0-9.6zM12 9.8a2.2 2.2 0 1 1 0 4.4 2.2 2.2 0 0 1 0-4.4z',
   sampler:
     'M2.6 2.6h7.9a1 1 0 0 1 1 1v7.9a1 1 0 0 1-1 1H2.6a1 1 0 0 1-1-1V3.6a1 1 0 0 1 1-1z' +
     'M13.5 2.6h7.9a1 1 0 0 1 1 1v7.9a1 1 0 0 1-1 1h-7.9a1 1 0 0 1-1-1V3.6a1 1 0 0 1 1-1z' +
@@ -124,7 +121,7 @@ const PATHS = {
 /** The loop icon's center pip — its own node so .is-on can paint it red. */
 const LOOP_DOT = 'M12 9.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 1 1 0-5z';
 
-const EVENODD = new Set(['kick', 'cowbell', 'rimshot', 'bass', '808', 'room', 'loop', 'erase', 'trash', 'scissors', 'tap', 'hold', 'zoom', 'help', 'floppy']);
+const EVENODD = new Set(['kick', 'cowbell', 'rimshot', 'bass', 'room', 'loop', 'erase', 'trash', 'scissors', 'tap', 'hold', 'zoom', 'help', 'floppy']);
 const FILLED = new Set(Object.keys(PATHS));
 
 function svgEl(name) {

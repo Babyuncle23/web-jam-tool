@@ -22,8 +22,8 @@
  * no preset-id checks — and a five-variant deck makes each repeated
  * Auto tap a musical re-roll instead of the same groove again.
  *
- * The same engine serves both mono basses: `instrument: '808'` layers a
- * per-timbre profile (EIGHT_NOTE_PROFILES) on top of the blended drum
+ * One mono bass: the preset's per-timbre profile (BASS_NOTE_PROFILES)
+ * layers on top of the blended drum
  * params — sub stays sparse and long, drill chains legato slide joints,
  * phonk runs a dense short drive, pluck plays syncopated staccato.
  */
@@ -278,7 +278,7 @@ export function loopChordSpans(bundles, { steps = 32, root = 'C', scale = 'major
     const groupBest = new Map();
     for (const note of bundle.notes || []) {
       const inst = storedInstrument(note.instrument);
-      if (inst === 'bass' || inst === '808' || inst === SAMPLER_INSTRUMENT) continue;
+      if (inst === 'bass' || inst === SAMPLER_INSTRUMENT) continue;
       if (heard && !heard.has(inst)) continue;
       const pc = notePc(note, root, scale);
       const midi = noteMidi(note, root, scale);
@@ -377,7 +377,7 @@ export function loopChordSpans(bundles, { steps = 32, root = 'C', scale = 'major
   const liveGroups = new Map();
   for (const row of live || []) {
     const inst = storedInstrument(row?.instrument);
-    if (inst === 'bass' || inst === '808' || inst === SAMPLER_INSTRUMENT) continue;
+    if (inst === 'bass' || inst === SAMPLER_INSTRUMENT) continue;
     if (heard && !heard.has(inst)) continue;
     // Loop playback voices are already in bundles — letting them re-claim
     // the bar would double-count whatever happens to sound at tap time.
@@ -549,22 +549,22 @@ const PRESET_BPM = DRUM_PRESET_BPM;
 
 /** Continuous bass behaviour each reference style pulls toward. */
 export const PRESET_PARAMS = {
-  four: { kickLock: 1, offbeatPump: 0.6, sustainCap: 0.7, staccato: 0.2, slideProb: 0.1, snareDodge: 0.4, ghostProb: 0.15, heavy808: 0 },
-  break: { kickLock: 0.9, offbeatPump: 0.3, sustainCap: 0.55, staccato: 0.35, slideProb: 0.2, snareDodge: 0.5, ghostProb: 0.3, heavy808: 0 },
-  offbeat: { kickLock: 0.8, offbeatPump: 0.9, sustainCap: 0.6, staccato: 0.3, slideProb: 0.15, snareDodge: 0.5, ghostProb: 0.2, heavy808: 0 },
+  four: { kickLock: 1, offbeatPump: 0.6, sustainCap: 0.7, staccato: 0.2, slideProb: 0.1, snareDodge: 0.4, ghostProb: 0.15, heavyBass: 0 },
+  break: { kickLock: 0.9, offbeatPump: 0.3, sustainCap: 0.55, staccato: 0.35, slideProb: 0.2, snareDodge: 0.5, ghostProb: 0.3, heavyBass: 0 },
+  offbeat: { kickLock: 0.8, offbeatPump: 0.9, sustainCap: 0.6, staccato: 0.3, slideProb: 0.15, snareDodge: 0.5, ghostProb: 0.2, heavyBass: 0 },
   // House pumps hard on the offbeat open hats; techno stays a staccato,
   // locked driving machine with a weaker pump (its hats run the 16ths).
-  house: { kickLock: 1, offbeatPump: 0.9, sustainCap: 0.65, staccato: 0.3, slideProb: 0.12, snareDodge: 0.5, ghostProb: 0.2, heavy808: 0 },
-  techno: { kickLock: 1, offbeatPump: 0.55, sustainCap: 0.55, staccato: 0.5, slideProb: 0.1, snareDodge: 0.55, ghostProb: 0.15, heavy808: 0 },
-  drill: { kickLock: 0.85, offbeatPump: 0.06, sustainCap: 0.88, staccato: 0.08, slideProb: 0.65, snareDodge: 0.96, ghostProb: 0.05, heavy808: 1 },
-  dnb: { kickLock: 0.7, offbeatPump: 0.3, sustainCap: 0.8, staccato: 0.15, slideProb: 0.35, snareDodge: 0.3, ghostProb: 0.45, heavy808: 0 },
-  jersey: { kickLock: 0.9, offbeatPump: 0.5, sustainCap: 0.5, staccato: 0.5, slideProb: 0.25, snareDodge: 0.4, ghostProb: 0.4, heavy808: 0 },
-  trap: { kickLock: 0.9, offbeatPump: 0.04, sustainCap: 0.94, staccato: 0.04, slideProb: 0.45, snareDodge: 0.98, ghostProb: 0.04, heavy808: 1 },
-  clear: { kickLock: 0, offbeatPump: 0.2, sustainCap: 0.85, staccato: 0.1, slideProb: 0.05, snareDodge: 0, ghostProb: 0.05, heavy808: 0 },
+  house: { kickLock: 1, offbeatPump: 0.9, sustainCap: 0.65, staccato: 0.3, slideProb: 0.12, snareDodge: 0.5, ghostProb: 0.2, heavyBass: 0 },
+  techno: { kickLock: 1, offbeatPump: 0.55, sustainCap: 0.55, staccato: 0.5, slideProb: 0.1, snareDodge: 0.55, ghostProb: 0.15, heavyBass: 0 },
+  drill: { kickLock: 0.85, offbeatPump: 0.06, sustainCap: 0.88, staccato: 0.08, slideProb: 0.65, snareDodge: 0.96, ghostProb: 0.05, heavyBass: 1 },
+  dnb: { kickLock: 0.7, offbeatPump: 0.3, sustainCap: 0.8, staccato: 0.15, slideProb: 0.35, snareDodge: 0.3, ghostProb: 0.45, heavyBass: 0 },
+  jersey: { kickLock: 0.9, offbeatPump: 0.5, sustainCap: 0.5, staccato: 0.5, slideProb: 0.25, snareDodge: 0.4, ghostProb: 0.4, heavyBass: 0 },
+  trap: { kickLock: 0.9, offbeatPump: 0.04, sustainCap: 0.94, staccato: 0.04, slideProb: 0.45, snareDodge: 0.98, ghostProb: 0.04, heavyBass: 1 },
+  clear: { kickLock: 0, offbeatPump: 0.2, sustainCap: 0.85, staccato: 0.1, slideProb: 0.05, snareDodge: 0, ghostProb: 0.05, heavyBass: 0 },
 };
 
 /**
- * Per-timbre personalities for `instrument: '808'` — they ride ON TOP of
+ * Per-timbre personalities for `instrument: 'bass'` — they ride ON TOP of
  * the blended drum profile (PRESET_PARAMS), so a trap kit under 'spinz'
  * still reads heavier than a break kit under the same timbre.
  *   `set`   — absolute param overrides (post-blend).
@@ -572,11 +572,25 @@ export const PRESET_PARAMS = {
  *   `mask`  — a mask pass that runs after the variant deck (see code).
  *   `durMul`/`durMax` — duration-pass scaling/cap.
  *   `slides` — drill's legato joints: the voicing pass stitches selected
- *             pairs with `duration = next.step - step` so the 808 voice's
+ *             pairs with `duration = next.step - step` so the bass voice's
  *             glide path fires instead of a retriggered pitch drop.
  *   `tense` — extra pc bias toward tense diatonic degrees (phonk's II/VI).
  */
-export const EIGHT_NOTE_PROFILES = {
+export const BASS_NOTE_PROFILES = {
+  classic: {
+    // The old bass line: root/5th anchors on kick locks, moderate tails.
+    set: {},
+    mask: 'classic',
+    durMul: 1.0,
+  },
+  club: {
+    // House bounce: dense offbeat pump glued to four-on-floor kicks,
+    // octave hops, medium-tight durations.
+    set: { kickLock: 0.95, offbeatPump: 0.85, staccato: 0.4, sustainCap: 0.55, ghostProb: 0.3, snareDodge: 0.5, slideProb: 0.05 },
+    mask: 'club',
+    durMul: 0.75,
+    durMax: 4,
+  },
   sub: {
     // Deep sparse sub: anchors on changes + main kicks only, long tails,
     // almost no ghost 16ths, hard snare dodge, no doubled sub-kicks.
@@ -619,7 +633,7 @@ export const EIGHT_NOTE_PROFILES = {
 const TRESILLO = new Set([0, 3, 6, 8, 11, 14]); // 3+3+2 per 16 steps
 const JERSEY_KICK = new Set([0, 4, 8, 11]);
 const OFFBEATS = new Set([2, 6, 10, 14]);
-const ACCENT_808 = new Set([6, 10, 14, 22, 26, 30]); // syncopated 808 spots per 32-step cycle
+const ACCENT_BASS = new Set([6, 10, 14, 22, 26, 30]); // syncopated bass accents per 32-step cycle
 const BACKBEAT = new Set([4, 12]);
 const QUARTERS = new Set([0, 4, 8, 12]);
 const GRID_TRACKS = ['kick', 'snare', 'hat', 'clap', 'openhat', 'tom', 'cowbell', 'rimshot'];
@@ -743,12 +757,12 @@ const VARIANT_DECK = ['root', 'bounce', 'walk', 'sync', 'deep'];
  * RBF profile and picks the groove from the 5-variant deck by `rollIndex`;
  * left null, the original one-bar groove tiles the loop unchanged.
  *
- * `instrument` ('bass' | '808'), `eightPreset` (one of EIGHT_PRESET_IDS)
- * and `drumKit` ('kit1' | 'kit2') shape the line further: the 808 timbre
- * profile retunes the blended params + mask + durations, and kit2 pushes
- * club grooves a touch harder on the offbeat pump.
+ * `bassPreset` (one of BASS_PRESET_IDS) and `drumKit` ('kit1' | 'kit2')
+ * shape the line further: the preset's timbre profile retunes the blended
+ * params + mask + durations, and kit2 pushes club grooves a touch harder
+ * on the offbeat pump.
  */
-export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, root = 'C', scale = 'major', rng = Math.random, drums = null, rollIndex = 0, instrument = 'bass', eightPreset = null, drumKit = 'kit1' } = {}) {
+export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, root = 'C', scale = 'major', rng = Math.random, drums = null, rollIndex = 0, instrument = 'bass', bassPreset = null, drumKit = 'kit1' } = {}) {
   const steps = Math.max(BAR, bars * BAR);
   /** Slots voice against the span their step falls in; no detection means the session tonic. */
   const chordAt = (at) => chordAtStep(spans, at % steps) ?? tonicChord(root, scale);
@@ -763,25 +777,24 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
 
   const profile = drums ? analyzeRhythmProfile(drums) : null;
   const variant = drums ? VARIANT_DECK[Math.abs(Math.round(rollIndex)) % VARIANT_DECK.length] : 'classic';
-  const isEight = instrument === '808';
-  const eight = isEight ? EIGHT_NOTE_PROFILES[eightPreset] ?? EIGHT_NOTE_PROFILES.spinz : null;
+  const timbre = BASS_NOTE_PROFILES[bassPreset] ?? BASS_NOTE_PROFILES.classic;
   /** Blended drum params + kit/timbre retuning — every downstream read goes through `p`. */
   const p = { ...(profile?.params ?? {}) };
   if (profile) {
     if (drumKit === 'kit2' && ['four', 'house', 'techno', 'offbeat'].includes(profile.style)) {
       // The 909-ish kit pumps club grooves a hair harder and clips their tails.
       p.offbeatPump = Math.min(1, (p.offbeatPump ?? 0) + 0.12);
-      if (!isEight) p.sustainCap = Math.max(0, (p.sustainCap ?? 0) - 0.08);
+      p.sustainCap = Math.max(0, (p.sustainCap ?? 0) - 0.08);
     }
-    for (const [key, value] of Object.entries(eight?.set ?? {})) p[key] = value;
-    for (const [key, value] of Object.entries(eight?.mul ?? {})) p[key] = clamp((p[key] ?? 0) * value, 0, 1);
-    if (drumKit === 'kit2' && isEight && eightPreset === 'spinz' && (Number(drums?.bpm) || 0) > 128) {
+    for (const [key, value] of Object.entries(timbre?.set ?? {})) p[key] = value;
+    for (const [key, value] of Object.entries(timbre?.mul ?? {})) p[key] = clamp((p[key] ?? 0) * value, 0, 1);
+    if (drumKit === 'kit2' && bassPreset === 'spinz' && (Number(drums?.bpm) || 0) > 128) {
       // Fast spinz tails gather up so the bounce doesn't smear the grid;
       // applied after the timbre's own sustain default so kit2 still matters.
       p.sustainCap = Math.max(0, (p.sustainCap ?? 0) - 0.08);
     }
   }
-  const heavy = p.heavy808 ?? 0;
+  const heavy = p.heavyBass ?? 0;
   const heavyOn = heavy >= 0.5;
 
   /** One 16-slot groove for the whole loop — repetition is the safe part (legacy path). */
@@ -839,7 +852,7 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
         // 1–2 syncopated octave/fifth accents on the 808 spots, off the snare.
         const cand = [];
         for (let s = 0; s < steps; s += 1) {
-          if (ACCENT_808.has(s % 32) && free(s) && !snareAt(s)) cand.push(s);
+          if (ACCENT_BASS.has(s % 32) && free(s) && !snareAt(s)) cand.push(s);
         }
         let want = Math.min(cand.length, 1 + (rng() < 0.5 ? 1 : 0));
         while (want > 0 && cand.length) {
@@ -938,8 +951,22 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
     for (const s of spanStarts) slots[s] = 'root';
     if (!slots.some(Boolean)) slots[0] = 'root';
 
-    /* ---- 808 timbre masks: personality on top of the blended groove ---- */
-    if (eight?.mask === 'sub') {
+    /* ---- timbre masks: personality on top of the blended groove ---- */
+    if (timbre?.mask === 'club') {
+      // House pump: offbeat 8ths planted as fifths/octaves between the
+      // kick-locked roots — dense but still clipped by durMax above.
+      for (const s of OFFBEATS) {
+        for (let at = s; at < steps; at += BAR) {
+          if (free(at) && !snareAt(at) && rng() < 0.8) {
+            slots[at] = rng() < 0.6 ? 'fifth' : 'octave';
+          }
+        }
+      }
+      for (let s = 0; s < steps; s += 2) {
+        if (free(s) && on('kick', s) && rng() < 0.5) slots[s] = 'root';
+      }
+      for (const s of spanStarts) slots[s] = 'root';
+    } else if (timbre?.mask === 'sub') {
       // Sparse deep sub: keep only chord turns, bar-strong anchors and main
       // kick hits — never more than ~4 notes per bar, no doubled sub-kicks.
       for (let s = 0; s < steps; s += 1) {
@@ -952,7 +979,7 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
         for (let s = b * BAR; s < b * BAR + BAR; s += 1) if (slots[s]) kept.push(s);
         for (const s of kept.slice(4)) if (!spanStarts.has(s)) slots[s] = null;
       }
-    } else if (eight?.mask === 'spinz') {
+    } else if (timbre?.mask === 'spinz') {
       // Syncopated lead-ins: a 16th pickup right before an even-step kick,
       // and an octave accent at the 2nd/4th bar turnarounds.
       for (let s = 2; s < steps; s += 2) {
@@ -963,7 +990,7 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
         const s = barEnd - 2;
         if (free(s) && !snareAt(s)) slots[s] = 'octave';
       }
-    } else if (eight?.mask === 'drill') {
+    } else if (timbre?.mask === 'drill') {
       // Air first — thin non-boundary mid-bar hits — then plant slide
       // targets at the 2nd/4th bar ends: the voicing pass stitches them
       // into legato joints (duration = gap) so the voice glides.
@@ -986,7 +1013,7 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
       for (const a of drillAnchors) {
         if (a > 0 && slots[a - 1] === 'approach') slots[a - 1] = null;
       }
-    } else if (eight?.mask === 'phonk') {
+    } else if (timbre?.mask === 'phonk') {
       // Dense aggressive drive: fill most even steps, ghost approaches on
       // odd 16ths — clipped short by durMul below.
       for (let s = 2; s < steps; s += 2) {
@@ -996,7 +1023,7 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
         if (free(s) && slots[(s + 1) % steps] && rng() < 0.3) slots[s] = 'approach';
       }
       for (const s of spanStarts) slots[s] = 'root';
-    } else if (eight?.mask === 'pluck') {
+    } else if (timbre?.mask === 'pluck') {
       // Syncopated bounce: odd-16th approaches and fifth/octave leaps on
       // the free even pockets.
       for (let s = 1; s < steps; s += 2) {
@@ -1052,7 +1079,7 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
       default: {
         // Phonk leans on the tense diatonic steps (II/VI) — they are not
         // chord tones, so the timbre picks them outright on a coin flip.
-        if (eight?.tense && rng() < 0.45) {
+        if (timbre?.tense && rng() < 0.45) {
           const stepsOf = SCALE_STEPS[scale] ?? SCALE_STEPS.major;
           const deg = rng() < 0.5 ? stepsOf[1] ?? 2 : stepsOf[5] ?? 9;
           return mod12((NOTE_INDEX[root] ?? 0) + deg);
@@ -1178,11 +1205,11 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
     }
   }
 
-  // Duration caps breathe with the style and stretch with heavy808 — long
+  // Duration caps breathe with the style and stretch with heavyBass — long
   // fat sustains on trap/drill — while never crossing the next attack.
   const capScale = profile ? (0.45 + 0.75 * (p.sustainCap ?? 0.7)) * (1 - 0.5 * (p.staccato ?? 0)) : 1;
-  const durMul = eight?.durMul ?? 1;
-  const durMax = eight?.durMax ?? Infinity;
+  const durMul = timbre?.durMul ?? 1;
+  const durMax = timbre?.durMax ?? Infinity;
   const qBase = 6 + 4 * heavy;
   const offBase = 3 + 5 * heavy;
 
@@ -1207,7 +1234,7 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
    * `duration = next.step - step` — so the 808's legato path glides
    * instead of retriggering the pitch drop. Anchors (bar lines and chord
    * turns) always keep a ≥1-step gap so their fresh attack keeps its drop. */
-  if (eight?.slides && events.length > 1) {
+  if (timbre?.slides && events.length > 1) {
     const anchors = new Set([0]);
     for (const span of spans || []) {
       if (span.from > 0 && span.from < steps) anchors.add(span.from);
@@ -1268,7 +1295,7 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
     delete event.midi;
   }
   Object.defineProperty(events, 'meta', {
-    value: { style: profile?.style ?? 'free', variant, instrument, eightPreset, params: profile ? p : null },
+    value: { style: profile?.style ?? 'free', variant, instrument, bassPreset, params: profile ? p : null },
     enumerable: false,
   });
   return events;

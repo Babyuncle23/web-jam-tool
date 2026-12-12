@@ -438,7 +438,7 @@ try {
       if (stripHold) delete AudioParam.prototype.cancelAndHoldAtTime;
       try {
         const ctx = new AudioContext({ sampleRate: 48000 });
-        const inputs = Object.fromEntries(['pad', 'bass', 'organ', 'kalimba', 'synth', '808'].map((id) => [id, ctx.createGain()]));
+        const inputs = Object.fromEntries(['pad', 'bass', 'organ', 'kalimba', 'synth'].map((id) => [id, ctx.createGain()]));
         const fakeTone = { getContext: () => ({ rawContext: ctx, isOffline: false }), immediate: () => ctx.currentTime };
         const { voices } = createNativeVoices(fakeTone, inputs, { pad: 8, organ: 8, kalimba: 5, synth: 6 });
         const mixBus = ctx.createGain();

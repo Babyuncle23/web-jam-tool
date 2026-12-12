@@ -387,7 +387,7 @@ async function pressClear(page) {
 const { browser, page } = await launch();
 
 // --- Scenario 1: plain tap on every instrument -------------------------
-for (const instrument of ['pad', 'organ', 'kalimba', 'synth', 'bass', '808']) {
+for (const instrument of ['pad', 'organ', 'kalimba', 'synth', 'bass']) {
   await pickInstrument(page, instrument);
   await page.evaluate(firePointer, 'pointerdown', 1, 0.4, 0.5);
   await sleep(300);

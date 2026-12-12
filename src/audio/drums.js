@@ -589,7 +589,7 @@ export class DrumMachine {
 
   #hit(track, time) {
     /** Kick hits also fire the low-end sidechain hook: the instrument bus
-     * dips its 808/bass ducks at this same transport time (host wires
+     * dips its bass duck at this same transport time (host wires
      * onKick → bus.duckLowEnd; unassigned → plain hit). */
     if (this.#triggerSample(track, time) && track === 'kick') this.onKick?.(time);
   }

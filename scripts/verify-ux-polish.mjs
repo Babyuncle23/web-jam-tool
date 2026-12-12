@@ -109,9 +109,9 @@ async function checkInstruments(page, scope, label, gridRows = 1) {
       visibleCardId: visibleCards[0]?.dataset.card ?? null,
     };
   })()`);
-  check(`${label}: ${scope} has 6 chips`, m?.chips === 6, JSON.stringify(m));
+  check(`${label}: ${scope} has 5 chips`, m?.chips === 5, JSON.stringify(m));
   if (!m) return;
-  // Coarse-landscape rail wraps to a 3×2 grid — 2 rows is the design there.
+  // Coarse-landscape rail fits all 5 chips in one row (labels hidden there).
   check(`${label}: ${scope} chips rows=${gridRows}, no overflow`, m.rowCount === gridRows && m.noOverflow, JSON.stringify(m));
   check(`${label}: ${scope} chips ≥44px`, m.chipH >= 44, `h=${m.chipH}`);
   check(`${label}: ${scope} exactly 1 card visible`, m.visibleCards === 1, `id=${m.visibleCardId}`);
@@ -167,9 +167,9 @@ for (const v of VIEWPORTS) {
   await tapInstrument(page, 'host', 'bass');
   const autoBass = await measure(page, `document.querySelector('#instrument-cards .inst-card.is-on #btn-auto-bass') !== null`);
   check(`${v.label}: host bass card shows Auto`, autoBass);
-  await tapInstrument(page, 'host', '808');
-  const auto808 = await measure(page, `document.querySelector('#instrument-cards .inst-card.is-on #btn-auto-808') !== null`);
-  check(`${v.label}: host 808 card shows Auto`, auto808);
+  await tapInstrument(page, 'host', 'bass');
+  const autoBassBtn = await measure(page, `document.querySelector('#instrument-cards .inst-card.is-on #btn-auto-bass') !== null`);
+  check(`${v.label}: host bass card shows Auto`, autoBassBtn);
 
   // S/M badge appears on the bass chip after soloing bass.
   await page.evaluate(`document.querySelector('#instrument-cards [data-mix="solo"][data-voice="bass"]').click()`);
@@ -274,7 +274,7 @@ async function checkGuestViewport(v, landscape = false) {
   await page.evaluate(`document.getElementById('controller-splash').hidden = true`);
   const m = await checkCtrlBarGuest(page, v.label);
   if (landscape) check(`${v.label}: guest key/bpm live in the rail`, m?.inFoot === true, JSON.stringify(m));
-  await checkInstruments(page, 'guest', v.label, landscape ? 2 : 1);
+  await checkInstruments(page, 'guest', v.label, 1);
   if (!landscape) {
     await tapInstrument(page, 'guest', 'kalimba');
     const card = await measure(page, `document.querySelector('#controller-cards .inst-card.is-on')?.dataset.card`);
@@ -323,7 +323,7 @@ console.log('\n== HOST 844×390 landscape ==');
   await page.waitForFunction(`document.body.dataset.view === 'host' && Boolean(globalThis.__jam)`, { timeout: 15000 });
   await page.evaluate(`document.getElementById('audio-splash').hidden = true`);
   await checkCtrlBarHost(page, '844×390', true);
-  await checkInstruments(page, 'host', '844×390', 2);
+  await checkInstruments(page, 'host', '844×390', 1);
   const save = await measure(page, `(() => {
     const b = document.getElementById('btn-save');
     const r = b.getBoundingClientRect();

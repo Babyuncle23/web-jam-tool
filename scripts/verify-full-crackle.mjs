@@ -127,8 +127,8 @@ async function micro() {
   const prevError = window.__lastPageError;
   window.__lastPageError = null;
 
-  const RELEASE = { pad: 2.2, organ: 0.16, kalimba: 0.28, synth: 0.5, '808': 0.42 };
-  for (const inst of ['pad', 'organ', 'kalimba', 'synth', '808']) {
+  const RELEASE = { pad: 2.2, organ: 0.16, kalimba: 0.28, synth: 0.5, 'bass': 0.42 };
+  for (const inst of ['pad', 'organ', 'kalimba', 'synth', 'bass']) {
     // --- cold re-attack: silence longer than the tail before re-touching ---
     const g1 = synth.attack({ id: `m-${inst}-a`, instrument: inst, x: 0.5, y: 0.55, mode: 'single' });
     const want = g1?.frequencies?.[0] ?? 0;
@@ -264,7 +264,7 @@ async function scenario(cfg) {
   const B = snap();
   out.windows.idle = delta(A, B);
 
-  const instruments = ['pad', 'organ', 'kalimba', 'synth', '808'];
+  const instruments = ['pad', 'organ', 'kalimba', 'synth', 'bass'];
   const t0 = performance.now();
   let i = 0;
   while (performance.now() - t0 < cfg.loadS * 1000) {

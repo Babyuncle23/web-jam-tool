@@ -34,7 +34,6 @@ export const INSTRUMENT_CHANNEL = {
   organ: 2,
   kalimba: 3,
   synth: 4,
-  '808': 5,
 };
 
 export function loopSeconds(bpm, steps) {
@@ -261,7 +260,7 @@ export async function renderLoopAudio(tone, spec) {
       }
     }
     for (const [instrument, level] of Object.entries(spec.levels || {})) bus.setLevel(instrument, level);
-    const voices = ['pad', 'bass', 'organ', 'kalimba', 'synth', '808', 'drums'];
+    const voices = ['pad', 'bass', 'organ', 'kalimba', 'synth', 'drums'];
     const anySolo = voices.some((id) => spec.solo?.[id]);
     for (const id of voices) {
       const heard = !spec.mute?.[id] && (!anySolo || spec.solo?.[id]);

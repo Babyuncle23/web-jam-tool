@@ -139,7 +139,7 @@ try {
               }
               const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major', lite });
               const fx = defaultFxState();
-              for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808']) {
+              for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth']) {
                 bus.setLevel(instrument, 0.8);
                 for (const [id, amount] of Object.entries(fx[instrument])) bus.setEffect(instrument, id, amount);
               }
@@ -213,7 +213,7 @@ try {
         drumsFx.output.connect(master);
         synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major', lite });
         const fx = defaultFxState();
-        for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808']) {
+        for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth']) {
           bus.setLevel(instrument, 0.8);
           for (const [id, amount] of Object.entries(fx[instrument])) bus.setEffect(instrument, id, amount);
         }

@@ -13,8 +13,10 @@ export const INSTRUMENT_FX = {
     { id: 'chorus', label: 'Chor' },
   ],
   bass: [
-    { id: 'drive', label: 'Dist' },
     { id: 'cutoff', label: 'Cut' },
+    // Preset is a chip row, not a slider — hidden keeps it out of the FX
+    // sheets while the codec/wire path treats it like any other level.
+    { id: 'preset', label: 'Preset', hidden: true },
   ],
   organ: [
     { id: 'chorus', label: 'Chor' },
@@ -23,16 +25,12 @@ export const INSTRUMENT_FX = {
   kalimba: [
     { id: 'delay', label: 'Delay' },
     { id: 'reverb', label: 'Rev' },
+    // Timbre switch (Kalimba | Cowbell) — chip row like the bass presets.
+    { id: 'preset', label: 'Preset', hidden: true },
   ],
   synth: [
     { id: 'room', label: 'Room' },
     { id: 'chorus', label: 'Chor' },
-  ],
-  '808': [
-    { id: 'cutoff', label: 'Cut' },
-    // Preset is a chip row, not a slider — hidden keeps it out of the FX
-    // sheets while the codec/wire path treats it like any other level.
-    { id: 'preset', label: 'Preset', hidden: true },
   ],
 };
 
@@ -92,11 +90,10 @@ export const FX_LEVELS = ['Off', 'Low', 'High'];
 export function defaultFxState() {
   return {
     pad: { reverb: 0.35, chorus: 0.3 },
-    bass: { drive: 0, cutoff: 0.62 },
+    bass: { cutoff: 0.5, preset: 0 }, // preset = idx/6 → 0 is classic
     organ: { chorus: 0, room: 1 },
-    kalimba: { delay: 0, reverb: 0.5 },
+    kalimba: { delay: 0, reverb: 0.5, preset: 0 }, // preset 0 = kalimba, 1 = cowbell
     synth: { room: 0.5, chorus: 0 },
-    '808': { cutoff: 0.5, preset: 0.25 }, // preset = idx/4 → 0.25 is spinz
     drums: { cutoff: 0 },
   };
 }
@@ -105,7 +102,7 @@ export function defaultFxState() {
  *  well under the rest — its stacked chords are the loudest thing in the
  *  mix, and 0.8→0.56 read as only ~3 dB, which ears barely notice. */
 export function defaultLevels() {
-  return { pad: 0.6, bass: 0.8, organ: 0.88, kalimba: 0.88, synth: 0.88, '808': 0.74 };
+  return { pad: 0.6, bass: 0.8, organ: 0.88, kalimba: 0.88, synth: 0.88 };
 }
 
 export function clampFx(value) {
@@ -172,35 +169,6 @@ function sendLevel(wet, kind) {
   return Math.sin((clampFx(wet) * Math.PI) / 2) * makeupFromWets({ [kind]: wet });
 }
 
-/** Warm-exciter drive curve for the bass bus: asymmetric tanh with a 0.26
- * bias (adds even harmonics), peak-normalized so the shaped output reaches
- * full scale regardless of drive depth — the old slope-at-zero
- * normalization capped the wet leg near 0.1 peak, ~30dB under the dry
- * path, which is why Dist was inaudible. The wet/dry mix carries the
- * loudness-compensation instead. Cached at 1/256 steps since the drive
- * slider re-enters apply() on every tick. */
-const warmCurveCache = new Map();
-function makeWarmCurve(amount) {
-  const key = Math.round(clampFx(amount) * 256);
-  let curve = warmCurveCache.get(key);
-  if (curve) return curve;
-  const g = 1.6 * (1.5 + 4.5 * (key / 256));
-  const bias = 0.26;
-  const tanhBias = Math.tanh(bias);
-  const peak = Math.max(
-    Math.abs(Math.tanh(g + bias) - tanhBias),
-    Math.abs(Math.tanh(-g + bias) - tanhBias),
-  );
-  curve = new Float32Array(1024);
-  for (let i = 0; i < curve.length; i += 1) {
-    const x = (i / (curve.length - 1)) * 2 - 1;
-    curve[i] = Math.max(-1, Math.min(1, (Math.tanh(g * x + bias) - tanhBias) / peak));
-  }
-  if (warmCurveCache.size > 96) warmCurveCache.clear();
-  warmCurveCache.set(key, curve);
-  return curve;
-}
-
 export const FX_COLORS = {
   reverb: '#3d8fd4',
   delay: '#e07a3d',
@@ -256,11 +224,10 @@ export function createInstrumentBus(tone, lite) {
    * dry path, so reverb/room amounts are not part of the makeup model. */
   const wetNow = {
     pad: { chorus: 0 },
-    bass: { drive: 0 },
+    bass: {},
     organ: { chorus: 0 },
     kalimba: { delay: 0 },
     synth: { chorus: 0 },
-    '808': {},
   };
   const makeup = {};
   const punch = (instrument) => {
@@ -420,7 +387,7 @@ export function createInstrumentBus(tone, lite) {
   };
   const rawContext = tone.getContext().rawContext;
   /** Pocket highpasses at the head of the harmonic branches — each
-   * instrument clears its own lows out from under the kick/bass/808.
+   * instrument clears its own lows out from under the kick/bass.
    * One 2-pole biquad per branch, wired on every rig including lite. */
   const POCKET_HZ = { pad: 140, organ: 150, synth: 170, kalimba: 210 };
   const pocketHp = (hz) => keep(new tone.BiquadFilter({ type: 'highpass', frequency: hz, Q: Math.SQRT1_2 }));
@@ -443,80 +410,19 @@ export function createInstrumentBus(tone, lite) {
   chain('pad', padIn, pocketHp(POCKET_HZ.pad), ...[padChorus].filter(Boolean), padLiteLift, makeUp('pad'));
 
   const bassIn = keep(new tone.Gain(1));
-  /** Subsonic guard before any drive — always on, both rigs. */
+  /** Subsonic guard — always on, both rigs. The voice's own per-preset LP
+   * does the Cut work now; no external filter or waveshaper on this bus. */
   const bassHp = keepNative(rawContext.createBiquadFilter());
   bassHp.type = 'highpass';
   bassHp.frequency.value = 55;
   bassHp.Q.value = 0.707;
-  /** Parallel warm-exciter rig, full mode only: a waveshaper is nonlinear, so
-   * its input stays at full level — driveIn is a binary starve gate, and the
-   * dry/wet legs carry the loudness-stable mix at the filter input. The 55 Hz
-   * highpass sits AFTER the shaper: it strips the asymmetric curve's DC and
-   * sub-fold harmonics while leaving the input's own fundamental intact to
-   * be distorted — the growl comes from an overdriven fundamental, not from
-   * harmonics of nothing. */
-  const driveIn = liteFx ? null : keep(new tone.Gain(0));
-  const bassDrive = liteFx ? null : keep(new tone.WaveShaper(makeWarmCurve(0), 1024));
-  if (bassDrive) bassDrive.oversample = '2x';
-  const driveHp = liteFx ? null : keepNative(rawContext.createBiquadFilter());
-  if (driveHp) {
-    driveHp.type = 'highpass';
-    driveHp.frequency.value = 55;
-    driveHp.Q.value = 0.707;
-  }
-  const driveWet = liteFx ? null : keep(new tone.Gain(0));
-  const driveDry = liteFx ? null : keep(new tone.Gain(1));
-  /** Single-biquad LP; .frequency.rampTo drives the Cut slider. */
-  const bassFilter = keep(new tone.BiquadFilter({ type: 'lowpass', frequency: 631, Q: 0.85 }));
-  bassIn.connect(bassHp);
-  bassHp.connect((driveDry ?? bassFilter).input);
-  if (driveDry) driveDry.connect(bassFilter);
-  if (bassDrive) {
-    bassHp.connect(driveIn.input);
-    driveIn.connect(bassDrive.input);
-    bassDrive.connect(driveHp);
-    driveHp.connect(driveWet.input);
-    driveWet.connect(bassFilter);
-  }
-  /** Kick-duck seat for the low-end buses — see duckLowEnd below. */
+  /** Kick-duck seat for the low-end bus — see duckLowEnd below. */
   const bassDuck = keep(new tone.Gain(1));
   const bassMakeUp = makeUp('bass');
-  bassFilter.connect(bassDuck);
+  bassIn.connect(bassHp);
+  bassHp.connect(bassDuck.input);
   bassDuck.connect(bassMakeUp);
   finish('bass', bassMakeUp);
-
-  /** True bypass for the drive shaper: at Dist 0 the wet leg already mixes
-   * to zero, but the 2×-oversampled WaveShaper still bills every quantum on
-   * silence. A waveshaper is memoryless, so once driveIn/driveWet have
-   * ramped out (~60 ms) the disconnected node costs nothing — reconnect on
-   * the next nonzero amount before the input ramp opens, so the toggle
-   * never clicks. */
-  let driveParked = false;
-  let driveTimer = 0;
-  const drivePark = (want) => {
-    if (!bassDrive) return;
-    if (want) {
-      if (driveTimer) {
-        clearTimeout(driveTimer);
-        driveTimer = 0;
-      }
-      if (driveParked) {
-        driveParked = false;
-        bassDrive.connect(driveHp);
-      }
-      return;
-    }
-    if (driveParked || driveTimer) return;
-    driveTimer = setTimeout(() => {
-      driveTimer = 0;
-      try {
-        bassDrive.disconnect();
-        driveParked = true;
-      } catch {
-        // Bus already disposed — the node is gone either way.
-      }
-    }, 80);
-  };
 
   const organIn = keep(new tone.Gain(1));
   /** Null in lite: chorus is off by default — the organ keeps only its room send. */
@@ -544,12 +450,6 @@ export function createInstrumentBus(tone, lite) {
   const synthChorus = liteFx ? null : keep(new tone.Chorus({ frequency: 1.8, delayTime: 3.5, depth: 0.7, wet: 0 }));
   const synthLfo = lazyLfo(synthChorus);
   chain('synth', synthIn, pocketHp(POCKET_HZ.synth), ...[synthChorus].filter(Boolean), makeUp('synth'));
-
-  /** The 808 runs dry: no waveshaper, no sends — its only "effect" is the
-   * voice's own LP, so the chain is a plain input→makeup→audible path. */
-  const eightIn = keep(new tone.Gain(1));
-  const eightDuck = keep(new tone.Gain(1));
-  chain('808', eightIn, eightDuck, makeUp('808'));
 
   /** Send taps sit after the audible gate: muting a voice also starves its
    * tail, and the send inherits level/makeup/darken like the dry path. */
@@ -583,9 +483,9 @@ export function createInstrumentBus(tone, lite) {
   const voiceParamSinks = {};
 
   const apply = {
-    '808': {
-      cutoff: (amount) => voiceParamSinks['808']?.cutoff?.(amount),
-      preset: (amount) => voiceParamSinks['808']?.preset?.(amount),
+    bass: {
+      cutoff: (amount) => voiceParamSinks.bass?.cutoff?.(amount),
+      preset: (amount) => voiceParamSinks.bass?.preset?.(amount),
     },
     pad: {
       reverb: (amount) => {
@@ -603,24 +503,6 @@ export function createInstrumentBus(tone, lite) {
         padChorus.wet.rampTo(wet, 0.06);
         punch('pad');
       },
-    },
-    bass: {
-      drive: (amount) => {
-        if (!bassDrive) return;
-        const d = clampFx(amount);
-        bassDrive.curve = makeWarmCurve(d);
-        driveIn.gain.rampTo(d > 0.001 ? 1 : 0, 0.015);
-        // Wet is now full-scale, so a real blend is needed: dry dips to
-        // 0.5 and wet saturates near 0.21 — the pair roughly holds RMS
-        // while the slider crosses from warmth into growl.
-        driveDry.gain.rampTo(1 - 0.5 * d, 0.05);
-        driveWet.gain.rampTo((0.4 * d) / (1 + 0.9 * d), 0.05);
-        drivePark(d > 0.001);
-        // No makeupFromWets contribution: dry/wet gains already hold loudness.
-        wetNow.bass.drive = 0;
-        punch('bass');
-      },
-      cutoff: (amount) => bassFilter.frequency.rampTo(blend([3800, 780, 160], amount), 0.05),
     },
     organ: {
       chorus: (amount) => {
@@ -640,6 +522,7 @@ export function createInstrumentBus(tone, lite) {
       },
     },
     kalimba: {
+      preset: (amount) => voiceParamSinks.kalimba?.preset?.(amount),
       delay: (amount) => {
         if (!kalimbaDelay) return;
         const wet = blend([0, 0.28, 0.5], amount);
@@ -679,7 +562,7 @@ export function createInstrumentBus(tone, lite) {
     },
   };
 
-  const inputs = { pad: padIn, bass: bassIn, organ: organIn, kalimba: kalimbaIn, synth: synthIn, '808': eightIn };
+  const inputs = { pad: padIn, bass: bassIn, organ: organIn, kalimba: kalimbaIn, synth: synthIn };
   const readiness = [roomReverb, hallReverb].filter(Boolean).map((reverb) => reverb.ready ?? Promise.resolve());
 
   /** Last requested amount per effect — a soft-lite park writes 0 to the
@@ -696,8 +579,9 @@ export function createInstrumentBus(tone, lite) {
       (lastFx[instrument] ??= {})[id] = amount;
       // In soft lite the bass cutoff stays live — every other node keeps its
       // stored value but stays parked until the rig returns to Full. The
-      // 808's cut/preset ride the voice itself — no nodes to park, always live.
-      if (!dynLite || instrument === '808' || (instrument === 'bass' && id === 'cutoff')) {
+      // bass/kalimba voice params (cut/preset) ride the voice itself — no
+      // nodes to park, always live.
+      if (!dynLite || (instrument === 'bass' || instrument === 'kalimba')) {
         apply[instrument]?.[id]?.(amount);
       }
       return amount;
@@ -712,16 +596,18 @@ export function createInstrumentBus(tone, lite) {
       padLiteLift.gain.rampTo(next ? PAD_LITE_LIFT : 1, 0.05);
       for (const [instrument, parts] of Object.entries(apply)) {
         for (const [id, fn] of Object.entries(parts)) {
-          if (instrument === '808') continue;
-          if (instrument === 'bass' && id === 'cutoff') continue;
+          // `preset` is voice-select state, not a wet level — parking it
+          // would silently swap the timbre back on every lite bounce.
+          if (id === 'preset') continue;
           fn(next ? 0 : lastFx[instrument]?.[id] ?? 0);
         }
       }
       return dynLite;
     },
-    /** Route an instrument's effect levels into voice parameters (808's Cut
-     * and preset live on the oscillator, not on a bus node). The stored
-     * values apply immediately so a late-binding synth picks up the state. */
+    /** Route an instrument's effect levels into voice parameters (bass
+     * Cut/preset and the kalimba timbre live on the voice, not on a bus
+     * node). The stored values apply immediately so a late-binding synth
+     * picks up the state. */
     bindVoiceParams(instrument, handlers) {
       voiceParamSinks[instrument] = handlers;
       for (const [id, fn] of Object.entries(handlers)) {
@@ -737,12 +623,12 @@ export function createInstrumentBus(tone, lite) {
     setAudible(instrument, audible) {
       voiceGains[instrument]?.gain.rampTo(audible ? 1 : 0, 0.03);
     },
-    /** ~3 dB, ~50 ms dip on the two low-end buses, scheduled at the kick's
-     * own transport time so the dip lands on the transient. Called from
+    /** ~3 dB, ~50 ms dip on the low-end bus, scheduled at the kick's own
+     * transport time so the dip lands on the transient. Called from
      * DrumMachine.onKick (live host and offline export alike). */
     duckLowEnd(time) {
       const when = Math.max(0, Number.isFinite(time) ? time : tone.now());
-      for (const node of [eightDuck, bassDuck]) {
+      for (const node of [bassDuck]) {
         const param = node.gain;
         if (typeof param.cancelAndHoldAtTime === 'function') param.cancelAndHoldAtTime(when);
         else {
@@ -785,12 +671,10 @@ export function createInstrumentBus(tone, lite) {
         organChorusWet: organChorus?.wet.value ?? null,
         synthChorusWet: synthChorus?.wet.value ?? null,
         delayIn: delayIn?.gain.value ?? null,
-        driveIn: driveIn?.gain.value ?? null,
       };
     },
     dispose() {
       for (const rig of parks) rig.clearTimers();
-      if (driveTimer) clearTimeout(driveTimer);
       for (const node of nodes) node.dispose?.();
       mix.dispose();
     },

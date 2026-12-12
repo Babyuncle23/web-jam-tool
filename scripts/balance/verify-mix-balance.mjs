@@ -7,9 +7,9 @@
  *   2. boombap post peak ≤ −0.4 dBFS and band_<160 Hz ≤ −21 dB (guardHz 110).
  *   3. Mix scenarios postPeak ≤ −0.5 dBFS; knee% (samples >0.79 pre-shaper)
  *      ≤ 0.05 Full / ≤ 0.10 Hard-Lite.
- *   4. Kick→duck: 808/bass dip ≈ 2.5–3.0 dB, ~50 ms release, incl. offline
+ *   4. Kick→duck: bass dip ≈ 2.5–3.0 dB, ~50 ms release, incl. offline
  *      export (renderLoopAudio).
- *   5. Parity: pad and 808:pluck Full↔Hard |ΔRMS| ≤ 1.5 dB; every instrument
+ *   5. Parity: pad and bass:pluck Full↔Hard |ΔRMS| ≤ 1.5 dB; every instrument
  *      Hard↔Cue |ΔRMS| ≤ 1.5 dB; mix scenarios Full↔Hard |ΔRMS| ≤ 1.5 dB.
  *
  * Usage: node scripts/balance/verify-mix-balance.mjs [base-url]
@@ -147,17 +147,17 @@ try {
       return stats(buf);
     };
 
-    /** 808 preset note through the bus. */
-    const eight = async (preset, liteFlags, seconds = 1.4) => {
+    /** Bass preset note through the bus (idx/6 preset codec). */
+    const bassPresetNote = async (preset, liteFlags, seconds = 1.4) => {
       const buf = await Tone.Offline(async () => {
         const dest = new Tone.Gain(1).toDestination();
         const bus = createInstrumentBus(Tone, liteFlags);
         await bus.ready;
         bus.mix.connect(dest);
         const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major', lite: liteFlags });
-        bus.setEffect('808', 'preset', { sub: 0, spinz: 0.25, drill: 0.5, phonk: 0.75, pluck: 1 }[preset]);
+        bus.setEffect('bass', 'preset', { classic: 0, club: 1 / 6, sub: 2 / 6, spinz: 3 / 6, drill: 4 / 6, phonk: 5 / 6, pluck: 1 }[preset]);
         const transport = Tone.getTransport();
-        transport.schedule((time) => synth.attack({ id: 't', instrument: '808', x: 0.12, y: 0.5, mode: 'single', time }), 0.08);
+        transport.schedule((time) => synth.attack({ id: 't', instrument: 'bass', x: 0.12, y: 0.5, mode: 'single', time }), 0.08);
         transport.schedule((time) => synth.release('t', time), 0.95);
         transport.start(0);
       }, seconds);
@@ -184,7 +184,7 @@ try {
 
     const out = {};
 
-    // ---- solos: synth chords across tiers, pad + 808 pluck parity ----
+    // ---- solos: synth chords across tiers, pad + bass pluck parity ----
     const lite = { reducedFx: true, nativeSynth: true };
     out.synthChordFull = await solo('synth', 'chords', undefined);
     out.synthChordHard = await solo('synth', 'chords', lite);
@@ -192,13 +192,13 @@ try {
     out.padChordHard = await solo('pad', 'chords', lite);
     out.organChordFull = await solo('organ', 'chords', undefined);
     out.organChordHard = await solo('organ', 'chords', lite);
-    out.pluckFull = await eight('pluck', undefined);
-    out.pluckHard = await eight('pluck', lite);
+    out.pluckFull = await bassPresetNote('pluck', undefined);
+    out.pluckHard = await bassPresetNote('pluck', lite);
 
     // Hard + Cue solos for all instruments (parity matrix) — reuse `solo`.
     out.hard = {};
     out.cue = {};
-    for (const inst of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808']) {
+    for (const inst of ['pad', 'bass', 'organ', 'kalimba', 'synth']) {
       out.hard[inst] = await solo(inst, 'chords', lite);
       out.cue[inst] = await cueSolo(inst, 'chords');
     }
@@ -219,7 +219,7 @@ try {
       out.boombap = { pre: stats(L), post: stats(R) };
     }
 
-    // ---- mixes: M1 = kit1 break + pad/synth chords + bass + 808 spinz ----
+    // ---- mixes: M1 = kit1 break + pad/synth chords + bass (spinz) ----
     const mix = async (liteFlags, seconds = 3.2) => {
       const buf = await Tone.Offline(async () => {
         const { master } = mkMasterLR(liteFlags);
@@ -240,14 +240,13 @@ try {
         for (const s of [4, 12]) put('snare', s);
         drums.setLength(16);
         const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major', lite: liteFlags });
-        bus.setEffect('808', 'preset', 0.25);
+        bus.setEffect('bass', 'preset', 3 / 6);
         const transport = Tone.getTransport();
         transport.bpm.value = 96;
         transport.schedule((t) => synth.attack({ id: 'p', instrument: 'pad', x: 0.4, y: 0.5, mode: 'chords', time: t }), 0.05);
         transport.schedule((t) => synth.attack({ id: 's', instrument: 'synth', x: 0.6, y: 0.5, mode: 'chords', time: t }), 0.05);
         transport.schedule((t) => synth.attack({ id: 'b', instrument: 'bass', x: 0.2, y: 0.5, mode: 'single', time: t }), 0.05);
-        transport.schedule((t) => synth.attack({ id: 'e', instrument: '808', x: 0.12, y: 0.5, mode: 'single', time: t }), 0.05);
-        for (const id of ['p', 's', 'b', 'e']) transport.schedule((t) => synth.release(id, t), seconds - 0.4);
+        for (const id of ['p', 's', 'b']) transport.schedule((t) => synth.release(id, t), seconds - 0.4);
         drums.start();
         transport.start(0);
       }, seconds, 2, 48000);
@@ -259,7 +258,7 @@ try {
     out.mixFull = await mix(undefined);
     out.mixHard = await mix(lite);
 
-    // ---- duck depth: sustained 808 + kicks, with vs without duck ----
+    // ---- duck depth: sustained bass + kicks, with vs without duck ----
     const duckDepth = async (wired) => {
       const buf = await Tone.Offline(async () => {
         const dest = new Tone.Gain(1).toDestination();
@@ -275,7 +274,7 @@ try {
         const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major' });
         const transport = Tone.getTransport();
         transport.bpm.value = 96;
-        transport.schedule((t) => synth.attack({ id: 'e', instrument: '808', x: 0.12, y: 0.5, mode: 'single', time: t }), 0.05);
+        transport.schedule((t) => synth.attack({ id: 'e', instrument: 'bass', x: 0.12, y: 0.5, mode: 'single', time: t }), 0.05);
         transport.schedule((t) => synth.release('e', t), 2.9);
         drums.start();
         transport.start(0);
@@ -318,7 +317,7 @@ try {
   chk('pad Full↔Hard |ΔRMS| ≤ 1.5', Math.abs(r.padChordFull.rms - r.padChordHard.rms), Math.abs(r.padChordFull.rms - r.padChordHard.rms) <= 1.5);
   chk('pluck Full↔Hard |ΔRMS| ≤ 1.5', Math.abs(r.pluckFull.rms - r.pluckHard.rms), Math.abs(r.pluckFull.rms - r.pluckHard.rms) <= 1.5);
   chk('mix Full↔Hard |ΔRMS| ≤ 1.5', Math.abs(r.mixFull.post.rms - r.mixHard.post.rms), Math.abs(r.mixFull.post.rms - r.mixHard.post.rms) <= 1.5);
-  for (const inst of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808']) {
+  for (const inst of ['pad', 'bass', 'organ', 'kalimba', 'synth']) {
     const d = Math.abs((r.hard[inst]?.rms ?? -99) - (r.cue[inst]?.rms ?? -99));
     chk(`${inst} Hard↔Cue |ΔRMS| ≤ 1.5`, d, d <= 1.5);
   }

@@ -42,7 +42,7 @@ export const SESSION_VERSION = 1;
 
 /** Field order inside a packed event tuple. */
 const TUPLE_INSTRUMENTS = [...INSTRUMENT_IDS, SAMPLER_INSTRUMENT];
-export const MIX_VOICE_IDS = ['pad', 'bass', 'organ', 'kalimba', 'synth', '808', 'drums'];
+export const MIX_VOICE_IDS = ['pad', 'bass', 'organ', 'kalimba', 'synth', 'drums'];
 const MASTER_FX_DEFAULT = {
   division: '16n',
   cutoff: 0,
@@ -259,11 +259,10 @@ function sanitizeAutoBassIds(input) {
   return out;
 }
 
-/** Per-bass-layer auto id pools: { bass: [...], '808': [...] }. */
+/** Auto-bass id pool: { bass: [...] } — one bass layer. */
 function sanitizeAutoIds(input) {
   return {
     bass: sanitizeAutoBassIds(input?.bass),
-    '808': sanitizeAutoBassIds(input?.['808']),
   };
 }
 
@@ -409,8 +408,8 @@ export function encodeSession(input) {
     players[id] = packPlayer(player.events);
   }
   if (Object.keys(players).length) doc.players = players;
-  if (clean.autoIds.bass.length || clean.autoIds['808'].length) {
-    doc.autoIds = { bass: clean.autoIds.bass, '808': clean.autoIds['808'] };
+  if (clean.autoIds.bass.length) {
+    doc.autoIds = { bass: clean.autoIds.bass };
   }
   return doc;
 }
