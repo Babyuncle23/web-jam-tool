@@ -585,6 +585,20 @@ function floorTime(tone, time, node) {
 }
 
 /**
+ * Chrome intermittently drops AudioScheduledSourceNode.start() render-side:
+ * the voice then reports healthy — envelope timeline open, gate gain 1 —
+ * while emitting total silence (~1-in-8 kalimba attacks measured; bare
+ * repro: ~1/30 pulled start(0) calls never emit; a wedged source is revived
+ * by a fresh node). The only reliable repair is a fresh voice: a muted
+ * analyser taps each slot's output, and ~65 ms after an attack a silent
+ * slot is rebuilt and the note re-triggered — a second wedged start is
+ * ~1.5%, capped at three repairs per attack (~0.02% residual).
+ */
+const VOICE_PROBE_RMS = 0.003;
+const VOICE_PROBE_DELAY = 65;
+const VOICE_MAX_REPAIRS = 3;
+
+/**
  * One voice per held finger note. A new pitch retriggers that finger, and a
  * slot is free the moment it is released — not when its tail ends — so a
  * slide can never outrun the pool the way a Tone.PolySynth does (its voices
@@ -593,13 +607,31 @@ function floorTime(tone, time, node) {
  * of going silent. Voices are allocated once, never on instrument change.
  */
 function createPooledVoice(tone, SynthClass, options, destination, polyphony, { strum = 0 } = {}) {
+  const raw = tone.getContext().rawContext;
+  // Analysers only fill when their input is rendered — a zero-gain pull to
+  // the destination keeps every probe live without touching the mix.
+  const sink = raw.createGain();
+  sink.gain.value = 0;
+  sink.connect(raw.destination);
   const free = [];
-  const pool = Array.from({ length: polyphony }, (_, index) => {
+  const buildSlot = (index) => {
     const synth = new SynthClass(options).connect(destination);
-    const slot = { synth, on: false, releasedAt: -Infinity, index, freq: 0 };
+    let probe = null;
+    try {
+      probe = raw.createAnalyser();
+      probe.fftSize = 128;
+      probe.smoothingTimeConstant = 0;
+      synth.output.connect(probe);
+      probe.connect(sink);
+    } catch { probe = null; /* output not tap-able — skip verification */ }
+    return { synth, probe, on: false, releasedAt: -Infinity, index, freq: 0, vel: 0, gen: 0, repairs: 0 };
+  };
+  const pool = Array.from({ length: polyphony }, (_, index) => {
+    const slot = buildSlot(index);
     free.push(slot);
     return slot;
   });
+
   const held = new Map();
   /** Live ceiling on checked-out slots — lite shrinks polyphony without a rebuild. */
   let cap = pool.length;
@@ -607,6 +639,38 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony, { 
   /** A release lands no earlier than the attack it ends — the envelope drops
    * a release scheduled before its attack and the note would ring forever. */
   const releaseAt = (slot, when) => Math.max(when, (slot.at ?? 0) + 0.0005);
+
+  const probeBuffer = new Float32Array(128);
+  let repairCount = 0;
+  /** A wedged slot is rebuilt and the held note re-fired a moment late —
+   * a retry rolls fresh source nodes, so the same dice, not the same bug. */
+  function repairSlot(slot) {
+    try { slot.synth.disconnect(); slot.synth.dispose(); } catch { /* best effort */ }
+    const synth = new SynthClass(options).connect(destination);
+    try { synth.output.connect(slot.probe); } catch { /* best effort */ }
+    slot.synth = synth;
+    slot.repairs += 1;
+    repairCount += 1;
+    slot.at = tone.immediate();
+    try { synth.triggerAttack(slot.freq, slot.at, slot.vel); } catch { /* a thrown re-trigger still gets verified */ }
+    slot.on = true;
+    verifySlot(slot);
+  }
+
+  function verifySlot(slot) {
+    const gen = slot.gen;
+    // Loop voices are scheduled ahead of the render clock — the probe must
+    // wait for the attack to land before silence means anything.
+    const ahead = Math.max(0, (slot.at ?? 0) - raw.currentTime) * 1000;
+    setTimeout(() => {
+      if (slot.gen !== gen || !slot.on || !slot.probe) return;
+      slot.probe.getFloatTimeDomainData(probeBuffer);
+      let s = 0;
+      for (const v of probeBuffer) s += v * v;
+      if (Math.sqrt(s / probeBuffer.length) >= VOICE_PROBE_RMS) return;
+      if (slot.repairs < VOICE_MAX_REPAIRS) repairSlot(slot);
+    }, ahead + VOICE_PROBE_DELAY);
+  }
 
   /**
    * No keepAlive: Tone stops and disposes the inner source when the release
@@ -666,6 +730,8 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony, { 
 
   return {
     kind: 'sustain',
+    /** Wedged-source rebuilds so far — probes read this. */
+    get repairs() { return repairCount; },
     trigger(frequencies, time, velocity, { id = 'default' } = {}) {
       const when = floorTime(tone, time, pool[0].synth);
       let slots = held.get(id);
@@ -690,8 +756,12 @@ function createPooledVoice(tone, SynthClass, options, destination, polyphony, { 
         const at = Math.max(when + index * stagger, (slot.at ?? 0) + 0.0001);
         slot.at = at;
         slot.freq = frequency;
+        slot.vel = velocity;
+        slot.repairs = 0;
+        slot.gen += 1;
         slot.synth.triggerAttack(frequency, at, velocity);
         slot.on = true;
+        verifySlot(slot);
         slots.push(slot);
       });
     },
