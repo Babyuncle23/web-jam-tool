@@ -2032,11 +2032,11 @@ export async function createControllerView({ code, name } = {}) {
   const samplerUi = createSampleGrid(el.sampler, {
     editMode: () => state.samplerEdit,
     params: (id) => state.sampleParams[id],
-    onHit: (id) => {
-      if (state.audioReady && !state.cue.on) socket.sendControl({ sampleHit: id });
+    onHit: (id, meta) => {
+      if (state.audioReady && !state.cue.on) socket.sendControl({ sampleHit: id, lagMs: meta?.lagMs });
     },
-    onRelease: (id) => {
-      if (state.audioReady && !state.cue.on) socket.sendControl({ sampleRelease: id });
+    onRelease: (id, meta) => {
+      if (state.audioReady && !state.cue.on) socket.sendControl({ sampleRelease: id, lagMs: meta?.lagMs });
     },
     onSolo: (held) => {
       if (state.audioReady && !state.cue.on) socket.sendControl({ sampleSolo: held });

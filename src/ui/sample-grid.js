@@ -13,6 +13,7 @@ import {
 } from '../audio/sampler.js';
 import { pressable, setControlEnabled } from './quiet-touch.js';
 import { chipIcon } from './icons.js';
+import { inputLagMs } from './touch-pad.js';
 
 /**
  * The pad that replaces the touchpad in sampler mode — host and guest build
@@ -393,7 +394,7 @@ export function createSampleGrid(
       // finger on that pad lifts. One-shots just ring out.
       const id = entry.pad?.dataset.sample;
       const still = [...held.values()].some((item) => item.kind === 'hit' && item.pad === entry.pad);
-      if (!still && id && sampleMode(id) === 'gate') onRelease?.(id);
+      if (!still && id && sampleMode(id) === 'gate') onRelease?.(id, { lagMs: inputLagMs(event) });
     }
     litState(entry.pad);
   };
@@ -530,7 +531,7 @@ export function createSampleGrid(
         // Window listeners still end the press.
       }
       litState(pad);
-      onHit?.(sampleId);
+      onHit?.(sampleId, { lagMs: inputLagMs(event) });
     });
 
     // Keyboard activation lands here (detail 0); pointer presses are already

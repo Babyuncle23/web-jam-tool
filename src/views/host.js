@@ -2237,10 +2237,10 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   function applyPadTuning(mode) {
     const tier = lite?.coarseTouch ? 'hard' : dynLite ? 'soft' : 'full';
     const throttle = mode === 'fx'
-      ? { full: 12, soft: 16, hard: 20 }[tier]
+      ? { full: 12, soft: 14, hard: 14 }[tier]
       : mode === 'sampler'
-        ? { full: 33, soft: 40, hard: 48 }[tier]
-        : { full: 16, soft: 24, hard: 36 }[tier];
+        ? { full: 33, soft: 28, hard: 24 }[tier]
+        : { full: 16, soft: 20, hard: 20 }[tier];
     hostPad.setThrottleMs(throttle);
     hostPad.setZoneBypassCount(
       mode === 'fx'
@@ -2456,11 +2456,11 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   const samplerUi = createSampleGrid(el.sampler, {
     editMode: () => state.samplerEdit,
     params: (id) => state.sampleParams[id],
-    onHit: (id) => fireSample('host', id),
-    onRelease: (id) => {
+    onHit: (id, meta) => fireSample('host', id, { lagMs: meta?.lagMs }),
+    onRelease: (id, meta) => {
       audio?.sampler.releasePad(id, undefined, { owner: 'host' });
       // The gate's 'up' lands at the real release spot — not the grid.
-      if (recorderFor('host')?.captureRelease(id)) refreshLoops(true);
+      if (recorderFor('host')?.captureRelease(id, meta?.lagMs)) refreshLoops(true);
     },
     onSolo: (held) => setSampleSolo('host', held),
     onTune: (id, next, phase) => applySampleTune('host', id, next, phase),

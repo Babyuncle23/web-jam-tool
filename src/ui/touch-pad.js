@@ -13,6 +13,17 @@ const THROTTLE_MS = 22;
 /** Below this the move is inaudible and invisible, so it never leaves the device. */
 const MIN_DELTA = 0.002;
 
+/** Milliseconds between the OS's pointer stamp and the handler running — the
+ * input lag a capture stamp must price in. Read off the event's own
+ * timeStamp so a queued handler counts its whole wait; epoch-style stamps
+ * (legacy engines) read negative → 0, and an 80 ms cap keeps a pathological
+ * backlog from back-dating a tap past the take it belongs to. */
+export function inputLagMs(event) {
+  const stamp = event?.timeStamp;
+  if (!Number.isFinite(stamp)) return 0;
+  return Math.min(80, Math.max(0, performance.now() - stamp));
+}
+
 export class TouchPad {
   #element;
   #handlers;
@@ -94,7 +105,7 @@ export class TouchPad {
     for (const pointerId of [...this.#pointers.keys()]) {
       const point = this.#pointers.get(pointerId);
       this.#forget(pointerId);
-      this.#handlers.onEnd?.({ id: String(pointerId), ...point, type: 'up' });
+      this.#handlers.onEnd?.({ id: String(pointerId), ...point, type: 'up', lagMs: 0 });
     }
   }
 
@@ -161,13 +172,13 @@ export class TouchPad {
     this.#lastPoint.set(event.pointerId, point);
     this.#lastDirection.set(event.pointerId, 'down');
     if (this.#zoneCount) this.#lastZone.set(event.pointerId, this.#zoneOf(point));
-    this.#handlers.onStart?.({ id: String(event.pointerId), ...point, type: 'down' });
+    this.#handlers.onStart?.({ id: String(event.pointerId), ...point, type: 'down', lagMs: inputLagMs(event) });
   }
 
   #onMove(event) {
     if (!this.#pointers.has(event.pointerId)) return;
     event.preventDefault();
-    const point = this.toNormalised(event);
+    const point = { ...this.toNormalised(event), lagMs: inputLagMs(event) };
     this.#pointers.set(event.pointerId, point);
     if (!this.#hasMoved(event.pointerId, point)) return;
 
@@ -228,7 +239,7 @@ export class TouchPad {
     } catch {
       // ignore
     }
-    this.#handlers.onEnd?.({ id: String(event.pointerId), ...point, type: 'up' });
+    this.#handlers.onEnd?.({ id: String(event.pointerId), ...point, type: 'up', lagMs: inputLagMs(event) });
   }
 
   #forget(pointerId) {
@@ -252,7 +263,7 @@ export class TouchPad {
       } catch {
         // The pointer was already gone.
       }
-      this.#handlers.onEnd?.({ id: String(pointerId), ...point, type: 'up' });
+      this.#handlers.onEnd?.({ id: String(pointerId), ...point, type: 'up', lagMs: 0 });
     }
   }
 
@@ -272,7 +283,7 @@ export class TouchPad {
     for (const pointerId of [...this.#pointers.keys()]) {
       const point = this.#pointers.get(pointerId);
       this.#forget(pointerId);
-      this.#handlers.onEnd?.({ id: String(pointerId), ...point, type: 'up' });
+      this.#handlers.onEnd?.({ id: String(pointerId), ...point, type: 'up', lagMs: 0 });
     }
   }
 }

@@ -297,9 +297,12 @@ export class JamSocket {
    * narrow corridor around its own lag-compensated stamp. */
   stepProvider = null;
 
-  #stampPayload() {
+  /** `inputLagMs` is the sender's pointer→handler delay (TouchPad stamps it
+   * on the touch/control itself); the provider adds the wire estimate — the
+   * host's recorder back-dates by the total. */
+  #stampPayload(inputLagMs = 0) {
     const out = {};
-    const lag = this.lagProvider?.();
+    const lag = (this.lagProvider?.() ?? 0) + (Number(inputLagMs) || 0);
     if (Number.isFinite(lag) && lag > 0) out.lagMs = Math.round(lag);
     const step = this.stepProvider?.();
     if (Number.isFinite(step) && step >= 0) out.clientStep = step;
@@ -308,7 +311,7 @@ export class JamSocket {
 
   sendTouch(touch) {
     if (!this.#socket) return;
-    const payload = { ...touch, clientTime: Date.now(), ...this.#stampPayload() };
+    const payload = { ...touch, clientTime: Date.now(), ...this.#stampPayload(touch?.lagMs) };
     if (touch.type === 'move') this.#socket.volatile.emit(EVENTS.touch, payload);
     else this.#socket.emit(EVENTS.touch, payload);
   }
@@ -318,7 +321,7 @@ export class JamSocket {
     // A reliable value supersedes whatever is queued for the same slot —
     // otherwise a stale volatile could flush after it and undo a release.
     this.#controlPending.delete(controlSlotKey(control));
-    this.#socket.emit(EVENTS.control, { ...control, ...this.#stampPayload() });
+    this.#socket.emit(EVENTS.control, { ...control, ...this.#stampPayload(control?.lagMs) });
   }
 
   /**
@@ -356,10 +359,9 @@ export class JamSocket {
     const sentAt = Date.now();
     const batch = [...this.#controlPending.entries()];
     this.#controlPending.clear();
-    const stamp = this.#stampPayload();
     for (const [slot, control] of batch) {
       this.#controlSlotSentAt.set(slot, sentAt);
-      this.#socket?.volatile.emit(EVENTS.control, { ...control, ...stamp });
+      this.#socket?.volatile.emit(EVENTS.control, { ...control, ...this.#stampPayload(control?.lagMs) });
     }
   }
 
