@@ -173,7 +173,14 @@ const dsp = await page.evaluate(async () => {
     cue.setPreset('808', pi);
     cue.attack({ id: 'a', frequencies: [65.41], instrument: '808', when: 0.08, y: 0.55 });
     const cueBuf = await cue.ctx.startRendering();
-    out.presets[id] = { full: stats(full.get()), lite: stats(lite.get()), cue: stats(cueBuf) };
+    // The full/lite renders pass through `setLevel('808', defaultLevels)`
+    // while the cue path substitutes its own output master. To compare
+    // like for like, the cue figure is moved into the same level frame:
+    // −master +level. The peak gate below keeps the raw post-master peak.
+    const cueStats = stats(cueBuf);
+    const frameDb = 20 * Math.log10(defaultLevels()['808'] / cue.masterGain);
+    const cueVoice = { rmsDb: cueStats.rmsDb + frameDb, peakDb: cueStats.peakDb };
+    out.presets[id] = { full: stats(full.get()), lite: stats(lite.get()), cue: cueVoice };
   }
 
   // legatoGlide on the raw native voice: quick re-attack glides, gap retrig.

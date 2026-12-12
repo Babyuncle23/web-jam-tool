@@ -371,6 +371,12 @@ export function createCueSynth({ AudioContextClass, nav, doc, ctxArgs } = {}) {
     get ctx() {
       return ctx;
     },
+    /** Output trim applied by the cue master (0.9 = −0.9 dB). Tests that
+     * compare the cue voice against pre-master bus renders divide this
+     * back out; the shipped lift is intentional for live loudness. */
+    get masterGain() {
+      return master?.gain.value ?? MASTER_GAIN;
+    },
     get attackCount() {
       return attacks;
     },

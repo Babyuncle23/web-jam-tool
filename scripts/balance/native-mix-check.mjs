@@ -60,15 +60,18 @@ try {
 
     /** The hard-lite master chain exactly as engine.js builds it:
      * master(0.78) → preGain(1.15) → masterFx(lite) → WaveShaper → dest. */
-    const liteChain = async () => {
+    /** Each column builds the bus its own engine flags would produce —
+     * TONE_LITE (nativeSynth:false) is the Tone-voices-on-lean-rig tier,
+     * which is exactly where the bus's dry-pad compensation applies. */
+    const liteChain = async (lite) => {
       const dest = new Tone.Gain(1).toDestination();
       const limiter = new Tone.WaveShaper(softClipCurve, 2048).connect(dest);
       limiter.oversample = 'none';
-      const masterFx = createMasterFx(Tone, 96, LITE);
+      const masterFx = createMasterFx(Tone, 96, lite);
       masterFx.output.connect(limiter);
       const preGain = new Tone.Gain(LITE_PRE_GAIN).connect(masterFx.input);
       const master = new Tone.Gain(DEFAULT_MASTER_GAIN).connect(preGain);
-      const bus = createInstrumentBus(Tone, LITE);
+      const bus = createInstrumentBus(Tone, lite);
       await bus.ready;
       bus.mix.connect(master);
       return bus;
@@ -76,7 +79,7 @@ try {
 
     const renderInstrument = async (instrument, lite, mode = 'single') =>
       stats(await Tone.Offline(async () => {
-        const bus = await liteChain();
+        const bus = await liteChain(lite);
         const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major', lite });
         const transport = Tone.getTransport();
         transport.schedule((time) => synth.attack({ id: 't', instrument, x: 0.5, y: mode === 'chords' ? 0.1 : 0.5, mode, time }), 0.05);
@@ -86,7 +89,7 @@ try {
 
     const renderMix = async (lite) =>
       stats(await Tone.Offline(async () => {
-        const bus = await liteChain();
+        const bus = await liteChain(lite);
         const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major', lite });
         const transport = Tone.getTransport();
         for (const [i, instrument] of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808'].entries()) {

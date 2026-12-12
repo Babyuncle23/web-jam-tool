@@ -69,11 +69,13 @@ export const EIGHT_PRESETS = {
   pluck: {
     partials: [1, 0.52, 0.34, 0.20, 0.12, 0.07, 0.04, 0.02, 0.01, 0.005, 0, 0],
     detune: 2600, tau: 0.01, env: [0.002, 0.17, 0.12, 0.08],
-    lp: [220, 3.1, 1.8], port: 0.012, gain: 1.25, legato: false,
+    lp: [220, 3.1, 1.8], port: 0.012, gain: 1.08, legato: false,
     /** The Tone rig's pluck rings far below its env sustain (its
      * filter-env + decay land ~9 dB under the native eTgt landing).
-     * susN re-targets ONLY the native sustain so the tiers match. */
-    susN: 0.045,
+     * susN re-targets ONLY the native sustain so the tiers match —
+     * 1.08 × 0.052 keeps the same sustained level 1.25 × 0.045 gave
+     * while pulling the attack peak under the −5.4 dBFS cap. */
+    susN: 0.052,
   },
 };
 /** Cut slider → voice LP base multiplier (0.5 = ×1). */

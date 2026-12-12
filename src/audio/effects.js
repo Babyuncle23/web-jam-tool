@@ -429,12 +429,18 @@ export function createInstrumentBus(tone, lite) {
   const DUCK_DIP = 0.7;
   const DUCK_ATTACK_S = 0.003;
   const DUCK_RELEASE_S = 0.05;
+  /** Tone's dry pad sits ~3.4 dB under the native voice (native PROFILES
+   * carry the +3 dB parity lift). On the lean rig — or when dynLite parks
+   * the chorus — the dry Tone pad needs the same lift to hold parity.
+   * Never on native rigs: PROFILES already lift those voices. */
+  const PAD_LITE_LIFT = Math.pow(10, 3.2 / 20);
 
   const padIn = keep(new tone.Gain(1));
   /** Null in lite: instruments run dry — only the bass cutoff survives. */
   const padChorus = liteFx ? null : keep(new tone.Chorus({ frequency: 0.35, delayTime: 3.2, depth: 0.45, wet: 0 }));
   const padLfo = lazyLfo(padChorus);
-  chain('pad', padIn, pocketHp(POCKET_HZ.pad), ...[padChorus].filter(Boolean), makeUp('pad'));
+  const padLiteLift = keep(new tone.Gain(liteFx && !lite?.nativeSynth ? PAD_LITE_LIFT : 1));
+  chain('pad', padIn, pocketHp(POCKET_HZ.pad), ...[padChorus].filter(Boolean), padLiteLift, makeUp('pad'));
 
   const bassIn = keep(new tone.Gain(1));
   /** Subsonic guard before any drive — always on, both rigs. */
@@ -703,6 +709,7 @@ export function createInstrumentBus(tone, lite) {
       const next = Boolean(on);
       if (next === dynLite || liteFx) return dynLite;
       dynLite = next;
+      padLiteLift.gain.rampTo(next ? PAD_LITE_LIFT : 1, 0.05);
       for (const [instrument, parts] of Object.entries(apply)) {
         for (const [id, fn] of Object.entries(parts)) {
           if (instrument === '808') continue;

@@ -275,6 +275,14 @@ function kit1Kick(sr) {
   return buf;
 }
 
+/** Fallback tom for Kit 1 — mirrors the re-baked WAV: ~155 Hz settled
+ * mid-tom (was a 123 Hz B2 that read as a second kick), 110 Hz HPF. */
+function kit1Tom(sr) {
+  const buf = bakeMembrane(sr, { note: 155, dur: 0.45, pitchDecay: 0.045, octaves: 1.6, attack: 0.001, decay: 0.32, volume: -6 });
+  biquad('highpass', 110, 0.707, 0, sr)(buf);
+  return buf;
+}
+
 function kit1Bake(sr) {
   const noise = { white: lcg(11), pink: pinkNoise(13) };
   const snare = bakeNoise(sr, { dur: 0.3, attack: 0.001, decay: 0.16, volume: -5, noise: noise.white });
@@ -287,7 +295,7 @@ function kit1Bake(sr) {
     hat: bakeMetal(sr, { note: NOTE.G5, dur: 0.15, attack: 0.001, decay: 0.06, release: 0.01, harmonicity: 5.1, modIndex: 40, resonance: 4000, octaves: 1.2, volume: -17 }),
     clap,
     openhat: bakeMetal(sr, { note: NOTE.A5, dur: 0.5, attack: 0.001, decay: 0.35, release: 0.1, harmonicity: 5.1, modIndex: 20, resonance: 3000, octaves: 0.6, volume: -18 }),
-    tom: bakeMembrane(sr, { note: NOTE.B2, dur: 0.45, pitchDecay: 0.045, octaves: 2, attack: 0.001, decay: 0.32, volume: -6 }),
+    tom: kit1Tom(sr),
     cowbell: bakeMetal(sr, { note: NOTE.G5, dur: 0.22, attack: 0.001, decay: 0.12, release: 0.02, harmonicity: 12, modIndex: 40, resonance: 800, octaves: 0.4, volume: -20 }),
     rimshot: bakeMetal(sr, { note: NOTE.G6, dur: 0.09, attack: 0.001, decay: 0.035, release: 0.005, harmonicity: 6.4, modIndex: 28, resonance: 1800, octaves: 0.5, volume: -16 }),
   };
@@ -379,24 +387,25 @@ function bakeClap909(sr, { seed = 33, spread = 0 } = {}) {
 }
 
 function bakeTom909(sr, { seed = 45 } = {}) {
-  const dur = 0.28;
+  const dur = 0.3;
   const n = Math.round(sr * dur);
   const out = new Float32Array(n);
-  const ph = sweepPhase(n, sr, 175, 130, 95, 0.06, 0.3);
+  // Mid-tom sweep: 248 → ~150 Hz (~1.65×) — settles above the kick band.
+  const ph = sweepPhase(n, sr, 248, 172, 150, 0.08, 0.22);
   const noise = lcg(seed);
   const nb = new Float32Array(Math.round(sr * 0.02));
-  for (let i = 0; i < nb.length; i += 1) nb[i] = noise() * Math.exp(-i / (sr * 0.004));
-  biquad('bandpass', 2600, 1, 0, sr)(nb);
+  for (let i = 0; i < nb.length; i += 1) nb[i] = noise() * Math.exp(-i / (sr * 0.005));
+  biquad('bandpass', 2200, 1, 0, sr)(nb); // stick transient in the 1.2–2.8 kHz band
   const eTom = envCursor(0.001, 0.18, sr);
   const duckN = Math.round(sr * 0.045);
   const duckK = Math.exp(-1 / (0.045 * sr));
   let duck = 1;
   for (let i = 0; i < n; i += 1) {
     if (i > duckN) duck *= duckK;
-    out[i] = diode(triangleAtZero(ph[i]), 2.0, 0.5) * eTom.step() * duck * 0.8;
+    out[i] = diode(triangleAtZero(ph[i]), 1.35, 0.35) * eTom.step() * duck * 0.8;
   }
-  for (let i = 0; i < nb.length; i += 1) out[i] += nb[i] * 0.3;
-  biquad('highpass', 80, 0.707, 0, sr)(out); // anti sub-mud HPF
+  for (let i = 0; i < nb.length; i += 1) out[i] += nb[i] * 0.45;
+  biquad('highpass', 110, 0.707, 0, sr)(out); // anti sub-mud HPF
   return out;
 }
 

@@ -38,19 +38,24 @@ const SOURCES = {
 
 // Old runtime constants (src/audio/drums.js @ c241562):
 // SAMPLE_RATE folded into the file, SAMPLE_DURATION caps the clap tail.
-const SAMPLE_RATE = { snare: 0.87, clap: 1.15 };
+// tom ×1.28 (+~4.3 st): the MT25 source settled ~120 Hz and read as a
+// second kick — the resample lands it ~154 Hz in the mid-tom band.
+const SAMPLE_RATE = { snare: 0.87, clap: 1.15, tom: 1.28 };
 const SAMPLE_DURATION = { clap: 0.24 };
 // Hard tails: keep the musical ring, drop near-silent noise floor (~-40 dB).
-// openhat/tom/cowbell hold their natural decay (the pre-5f08a6b runtime
-// played them unclipped); the rest already match their source lengths.
-const MAX_SECONDS = { kick: 0.5, snare: 0.5, hat: 0.25, openhat: 0.75, tom: 0.9, cowbell: 0.9, rimshot: 0.25 };
+// openhat/cowbell hold their natural decay (the pre-5f08a6b runtime
+// played them unclipped); tom is capped mid-range (0.48 s) with the rest.
+const MAX_SECONDS = { kick: 0.5, snare: 0.5, hat: 0.25, openhat: 0.75, tom: 0.48, cowbell: 0.9, rimshot: 0.25 };
 const TAIL_FADE_MS = 25;
 // Per-voice shelves the old runtime applied live (drums.js @ 54005ba):
 // snare → lowshelf −3 dB @550 → highshelf −3 dB @3k; clap → highshelf
 // +3.5 dB @2200. Baked here so no RT BiquadFilterNodes ride the bus.
+// tom also takes a 110 Hz highpass (Q=1/√2) — keeps the sub-<100 Hz rumble
+// ≥10 dB under the kick's.
 const VOICE_EQ = {
   snare: [['lowshelf', 550, 0.7, -3], ['highshelf', 3000, 0.7, -3]],
   clap: [['highshelf', 2200, 0.7, 3.5]],
+  tom: [['highpass', 110, 0.707, 0]],
 };
 
 /* ---- tiny WAV reader (PCM 8/16/24/32f) — same as bake-kit2-cymbals ---- */
@@ -185,8 +190,12 @@ function process(stereo, srcRate, id) {
 }
 
 await mkdir(OUT_DIR, { recursive: true });
+// `node bake-kit1-samples.mjs <voice>` rebuilds only that WAV — the other
+// seven stay bit-identical on disk.
+const ONLY = globalThis.process.argv[2];
 let total = 0;
 for (const [id, url] of Object.entries(SOURCES)) {
+  if (ONLY && id !== ONLY) continue;
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${id}: HTTP ${res.status}`);
   const wav = readWav(new Uint8Array(await res.arrayBuffer()));

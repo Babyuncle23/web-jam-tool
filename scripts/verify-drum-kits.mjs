@@ -111,11 +111,11 @@ check(/cue\.on\)\s*{\s*cueToast[\s\S]{0,240}?drumKit/.test(controller) || /cue\.
 console.log('\n[2a] samples WAVs are mono 16-bit 32k with the onset at t=0');
 const WAV_EXPECT = {
   'kit-1/kick.wav': 32044, 'kit-1/snare.wav': 32044, 'kit-1/hat.wav': 16044, 'kit-1/clap.wav': 13400,
-  'kit-1/openhat.wav': 48044, 'kit-1/tom.wav': 57644, 'kit-1/cowbell.wav': 57644, 'kit-1/rimshot.wav': 16044,
+  'kit-1/openhat.wav': 48044, 'kit-1/tom.wav': 30764, 'kit-1/cowbell.wav': 57644, 'kit-1/rimshot.wav': 16044,
   'kit-2/hat.wav': 9004, 'kit-2/openhat.wav': 28844, 'kit-2/ride.wav': 41644,
 };
 // Kit-1 natural tails (32 kHz mono → seconds = (bytes − 44) / 64000).
-const WAV_MIN_SECONDS = { 'kit-1/openhat.wav': 0.7, 'kit-1/tom.wav': 0.85, 'kit-1/cowbell.wav': 0.85 };
+const WAV_MIN_SECONDS = { 'kit-1/openhat.wav': 0.7, 'kit-1/tom.wav': 0.42, 'kit-1/cowbell.wav': 0.85 };
 for (const [name, expect] of Object.entries(WAV_EXPECT)) {
   const path = join(ROOT, 'samples', name);
   const buf = readFileSync(path);
@@ -550,7 +550,9 @@ try {
     hat: { peak: -8.2, rms: -33.0, t50: -24.0, bands: [-75.6, -88.7, -85.5, -62.6, -33.0] },
     clap: { peak: -7.6, rms: -31.8, t50: -23.3, bands: [-63.2, -54.7, -34.6, -36.3, -41.3] },
     openhat: { peak: -12.2, rms: -29.3, t50: -22.0, bands: [-101.0, -107.8, -79.2, -54.5, -29.3] },
-    tom: { peak: -6.0, rms: -25.4, t50: -13.0, bands: [-25.4, -47.9, -59.0, -81.9, -82.9] },
+    // tom re-based for the 164 Hz mid-tom re-bake (was a 128 Hz kick-twin):
+    // energy moved out of <160 Hz into the 160–500 band on purpose.
+    tom: { peak: -5.9, rms: -23.7, t50: -13.2, bands: [-30.6, -24.7, -52.6, -72.0, -82.4] },
     cowbell: { peak: -6.6, rms: -31.7, t50: -18.9, bands: [-85.5, -93.2, -31.9, -47.8, -56.6] },
     rimshot: { peak: -7.7, rms: -35.2, t50: -26.2, bands: [-56.1, -38.5, -39.9, -43.0, -52.3] },
   };
@@ -558,8 +560,10 @@ try {
     four: { peak: -0.4, rms: -21.0, t50: -11.4, bands: [-21.9, -36.5, -46.0, -35.2, -30.5] },
     break: { peak: -1.5, rms: -22.0, t50: -11.7, bands: [-23.2, -35.3, -42.4, -34.1, -31.4] },
     drill: { peak: -1.5, rms: -21.7, t50: -11.4, bands: [-23.2, -35.6, -45.0, -35.2, -28.4] },
-    house: { peak: -0.6, rms: -19.7, t50: -11.4, bands: [-21.3, -34.2, -40.5, -36.5, -25.9] },
-    techno: { peak: -0.6, rms: -18.8, t50: -11.4, bands: [-20.3, -32.9, -40.1, -37.0, -25.2] },
+    // house/techno band[1] re-based: their tom hits now sit in the 160–500
+    // band (same intentional retune as the tom voice row above).
+    house: { peak: -0.6, rms: -19.7, t50: -11.4, bands: [-21.3, -29.4, -40.5, -36.5, -25.9] },
+    techno: { peak: -0.6, rms: -18.8, t50: -11.4, bands: [-20.3, -26.6, -40.1, -37.0, -25.2] },
   };
   const refDiff = (now, ref) => ({
     peak: +(now.peak - ref.peak).toFixed(2),
