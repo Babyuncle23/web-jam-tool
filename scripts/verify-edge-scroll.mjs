@@ -27,11 +27,21 @@ await page.setViewport({ width: 390, height: 844, hasTouch: true, isMobile: true
 const cdp = await page.createCDPSession();
 await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
 await page.goto(`${BASE}/?role=host`, { waitUntil: 'domcontentloaded' });
-await sleep(600);
+// Same readiness guards as verify-editor-gestures.mjs: __jam is exposed only
+// after createHostView binds the splash listener, and #btn-notes stays
+// disabled until audio unlocks — an untrusted el.click() on either is a no-op
+// a real user can't make (was the flake: sheet never opened, spot===null).
+await page.waitForFunction(
+  () => Boolean(globalThis.__jam) && Boolean(document.getElementById('splash-start')),
+  { timeout: 15000 },
+);
 await page.evaluate(() => document.getElementById('splash-start')?.click());
-await sleep(1000);
+await page.waitForFunction(() => Boolean(globalThis.__jam?.audio), { timeout: 25000 });
+await sleep(300);
+await page.waitForFunction(() => !document.getElementById('btn-notes')?.disabled, { timeout: 15000 });
 await page.evaluate(() => document.getElementById('btn-notes')?.click());
-await sleep(600);
+await page.waitForFunction(() => document.getElementById('host-notes-sheet')?.hidden === false, { timeout: 10000 });
+await sleep(300);
 
 // Zoom in so the sheet overflows horizontally.
 const box = await page.evaluate(() => {

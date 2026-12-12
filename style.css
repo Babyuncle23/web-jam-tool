@@ -2446,12 +2446,12 @@ input[type='range'] {
 }
 
 /* Other instruments' notes stay painted as quiet context but are inert:
-   taps pass through to the grid (place/pan) and their grips can't resize.
+   taps pass through to the grid (place/pan) and they render no resize grip.
    The strip is drawn 4px taller than own notes (JS), so at a same-cell
    overlap a thin edge still peeks out instead of vanishing underneath. */
 .roll__note.is-foreign {
   pointer-events: none;
-  opacity: 0.55;
+  opacity: 0.38;
 }
 
 .roll__note.is-undo-preview {
@@ -2517,13 +2517,30 @@ input[type='range'] {
   border-radius: 4px;
 }
 
+/* Steps squeezed past readable width: the default padding+border floors a
+   strip at 26px, so a 1-step note at phone zoom painted ~3 steps wide and
+   overlapped its neighbours. is-narrow drops that floor to ~8px so painted
+   width tracks the step grid again. */
+.roll__note.is-narrow {
+  font-size: 0;
+  padding: 0 3px;
+  border-width: 1px;
+  border-radius: 4px;
+}
+
+/* Under ~36px the resize grip's ink dash eats the caption — keep the
+   invisible hit zone, hide the dash. */
+.roll__note.is-short .roll__resize::before {
+  display: none;
+}
+
 /* A note crossing the loop seam paints as two strips sharing one voice:
    the head ends flat at the last step with a dashed cut and a › glyph by
    its resize grip; the tail continues from step 0 — dashed, softer, marked
    ‹ at its cut, without its own caption. Both halves keep a resize grip. */
 .roll__note--head {
   border-radius: 7px 0 0 7px;
-  border-right-style: dashed;
+  border-right-width: 0;
 }
 
 .roll__note--head .roll__resize::after {
@@ -2540,7 +2557,7 @@ input[type='range'] {
 
 .roll__note--tail {
   border-radius: 0 7px 7px 0;
-  border-left-style: dashed;
+  border-left-width: 0;
   font-size: 0;
   padding: 0 4px;
   opacity: 0.82;
@@ -2618,11 +2635,27 @@ input[type='range'] {
   top: 0;
   bottom: 0;
   left: 0;
-  width: 2px;
+  width: 3px;
   background: #c4512c;
+  box-shadow: 0 0 0 1px rgb(var(--bg-elevated-rgb, 255 244 230) / 0.35);
   transform: translateX(-50%);
   pointer-events: none;
   z-index: 90;
+}
+
+/* The same step marked on the ruler's lower edge — the read position stays
+   findable while the tape is scrolled. */
+.roll__ruler-play {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 4px;
+  height: 8px;
+  border-radius: 2px 2px 0 0;
+  background: #c4512c;
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 5;
 }
 
 .roll-actions {
@@ -4756,6 +4789,18 @@ input[type='range'] {
   min-height: 48px;
   font-size: 16px;
   white-space: normal;
+}
+
+/* Buttons may wrap to a second row — shrinking below the label is what cut
+   "duplicate" into "uplicat" at 320–390px. Direct children only: the chips
+   and the Snap apply inside .snap-row keep their own sizing. */
+#host-notes-sheet .stage-bar > .btn,
+#controller-notes-sheet .stage-bar > .btn {
+  min-width: 44px;
+}
+#host-notes-sheet .stage-bar > #host-undo-all,
+#controller-notes-sheet .stage-bar > #controller-undo-all {
+  min-width: 58px;
 }
 
 .fx-sheet__card {

@@ -10,7 +10,10 @@ function stepSize(scrollEl) {
   return px >= 6 ? px : ROLL_STEP_PX;
 }
 const ROW_PX = 28;
-const ROW_MIN = 10;
+/* Touch fingers need taller rows than a mouse does: on coarse pointers the
+   row floor is 18px so a pinch-out never shrinks strips below a fat-finger
+   target; pointer:fine desktops keep the compact 10px overview. */
+const ROW_MIN = window.matchMedia?.('(pointer: coarse)').matches ? 18 : 10;
 const ROW_MAX = 64;
 
 /** Row height — variable like stepPx: pinch and the scrollbar grips set it. */
@@ -131,6 +134,12 @@ export function renderNoteRoll(scrollEl, { notes, steps, pitchesFor, colorFor, o
     label.style.width = `${barPx}px`;
     ruler.append(label);
   }
+  // The grid playhead repeats as a bright tick on the ruler's lower edge —
+  // where the eyes look for "now" it stays readable over the dim bar labels.
+  const rulerTick = document.createElement('div');
+  rulerTick.className = 'roll__ruler-play';
+  rulerTick.hidden = true;
+  ruler.append(rulerTick);
 
   const keys = document.createElement('div');
   keys.className = 'roll__keys';
@@ -315,6 +324,14 @@ function makeStrip(scrollEl, note, midi, row, duration, seg, { steps, stepPx, ro
   strip.style.height = `${Math.max(6, rowPx - (ownStrip ? 6 : 2))}px`;
   strip.style.background = colorFor(note);
   strip.textContent = lane ? lane.label : midiToName(midi);
+  /* box-sizing:border-box floors every strip at padding+border = 26px — at
+     phone-zoomed-out stepPx a 1-step strip painted ~3 steps wide and ate its
+     neighbours' taps. is-narrow collapses that floor (~8px) so the painted
+     width tracks the logical one; is-short additionally hides the grip dash
+     so the caption stays readable. */
+  const narrow = width < 30;
+  if (narrow) strip.classList.add('is-narrow');
+  if (width < 36) strip.classList.add('is-short');
   if (rowPx < 20) strip.classList.add('is-tiny');
   strip.setAttribute(
     'aria-label',
@@ -326,12 +343,17 @@ function makeStrip(scrollEl, note, midi, row, duration, seg, { steps, stepPx, ro
   );
   // One-shot hits are fixed at one step; gate pads stretch like notes. Both
   // halves of a wrapped note carry the grip — the head's right edge is the
-  // seam, and pulling it grows or sheds the tail live.
-  if (!lane || sampleMode(lane.id) === 'gate') {
+  // seam, and pulling it grows or sheds the tail live. Foreign strips stay
+  // grip-free: an inert handle on somebody else's layer is a visual lie.
+  if (ownStrip && (!lane || sampleMode(lane.id) === 'gate')) {
     const grip = document.createElement('span');
     grip.className = 'roll__resize';
     grip.setAttribute('aria-hidden', 'true');
-    grip.style.width = `${Math.min(22, Math.max(8, Math.round(width * 0.3)))}px`;
+    // Hit-zone tracks the painted width (the border-box floor widens short
+    // strips): ≥8px to grab, capped at 22px and ~42% so the body stays free
+    // for the move drag.
+    const painted = Math.max(width, narrow ? 8 : 26);
+    grip.style.width = `${Math.min(22, Math.max(8, Math.round(painted * 0.42)))}px`;
     strip.append(grip);
     bindResize(grip, strip, note, duration, steps, onResize);
   }
@@ -417,7 +439,16 @@ function patchRollNotes(grid, scrollEl, notes, { steps, pitchesFor, colorFor, on
 }
 
 /** Put one pitch row in the middle of the roll. Used when Notes opens. */
-export function scrollRollToMidi(scrollEl, midi) {
+/**
+ * Scroll the roll so `midi` sits centred in the usable band under the sticky
+ * ruler. `keepMidis` (rows holding the viewer's own notes) widens the reveal:
+ * when the whole own-note range fits the screen it is kept fully clear of the
+ * ruler instead of letting the top strip slide half-hidden under it; when the
+ * range is wider than the screen, a note that would straddle the ruler's
+ * lower edge gets a small lift — or stays fully out of frame — never sliced
+ * in half.
+ */
+export function scrollRollToMidi(scrollEl, midi, keepMidis) {
   const midis = scrollEl.__midis || [];
   const wanted = Math.round(Number(midi));
   const view = scrollEl.clientHeight;
@@ -433,7 +464,34 @@ export function scrollRollToMidi(scrollEl, midi) {
   const usable = Math.max(rowPx, view - RULER_PX);
   const rowTop = RULER_PX + index * rowPx;
   const max = Math.max(0, scrollEl.scrollHeight - view);
-  const target = rowTop - RULER_PX - (usable - rowPx) / 2;
+  let target = rowTop - RULER_PX - (usable - rowPx) / 2;
+  const keep = [...new Set((keepMidis || []).map((m) => midis.indexOf(Math.round(Number(m)))).filter((i) => i >= 0))].sort(
+    (a, b) => a - b,
+  );
+  if (keep.length) {
+    const topRowTop = RULER_PX + keep[0] * rowPx;
+    const botRowBottom = RULER_PX + (keep[keep.length - 1] + 1) * rowPx;
+    const span = botRowBottom - topRowTop;
+    if (span <= usable - 8) {
+      // The whole own-note range fits: pull the top clear of the ruler while
+      // keeping the bottom inside the frame.
+      target = Math.min(target, topRowTop - RULER_PX - 4);
+      target = Math.max(target, botRowBottom - view + 4);
+    } else {
+      // Wider than the screen: at most one row can straddle the ruler's lower
+      // edge — lift it fully into view when the shift is small, else park the
+      // note completely above the frame instead of cutting it in half.
+      for (const idx of keep) {
+        const top = RULER_PX + idx * rowPx;
+        if (top < target + RULER_PX && top + rowPx > target + RULER_PX) {
+          const lift = top - RULER_PX - 4;
+          const shift = target - lift;
+          target = shift <= rowPx * 2 ? lift : top + rowPx;
+          break;
+        }
+      }
+    }
+  }
   scrollEl.scrollTop = Math.min(max, Math.max(0, target));
   return true;
 }
@@ -472,13 +530,14 @@ export function setRollUndoPreview(scrollEl, voiceIds) {
 
 export function setRollPlayhead(scrollEl, step) {
   const head = scrollEl.querySelector('.roll__playhead');
-  if (!head) return;
-  if (!(step >= 0)) {
-    head.hidden = true;
-    return;
-  }
-  head.hidden = false;
-  head.style.transform = `translateX(${step * stepSize(scrollEl)}px) translateX(-50%)`;
+  const tick = scrollEl.querySelector('.roll__ruler-play');
+  const show = step >= 0;
+  if (head) head.hidden = !show;
+  if (tick) tick.hidden = !show;
+  if (!show || !head) return;
+  const x = `translateX(${step * stepSize(scrollEl)}px) translateX(-50%)`;
+  head.style.transform = x;
+  if (tick) tick.style.transform = x;
 }
 
 export function noteDuration(note, steps) {
@@ -559,6 +618,10 @@ function bindPan(scrollEl) {
         row0: rowSize(scrollEl),
         anchorX: scrollEl.scrollLeft + (a.x + b.x) / 2 - rect.left - KEY_PX,
         anchorY: scrollEl.scrollTop + (a.y + b.y) / 2 - rect.top - RULER_PX,
+        zoomedX: false,
+        zoomedY: false,
+        streakX: 0,
+        streakY: 0,
         raf: 0,
       };
       scrollEl.__pinching = true;
@@ -592,14 +655,19 @@ function bindPan(scrollEl) {
     const spreadY = Math.abs(a.y - b.y);
     /* A gesture that only moves one axis must leave the other alone — a
        sideways pinch has a dead ~0px vertical axis, and without the floor
-       check its ratio would collapse the rows. An axis zooms only when its
-       spread is real (>16px somewhere) and moved >12px from its start. */
-    const zoomedX = Math.max(spreadX, pinch.rawDx0) > 16 && Math.abs(spreadX - pinch.rawDx0) > 12;
-    const zoomedY = Math.max(spreadY, pinch.rawDy0) > 16 && Math.abs(spreadY - pinch.rawDy0) > 12;
-    const appliedX = zoomedX
+       check its ratio would collapse the rows. An axis latches into zoom
+       only after its spread held ~18px from the start across two frames —
+       two fingers that move together (a pan) wobble the spread one frame
+       and reset it the next as the non-atomic moves land, so a single-frame
+       deviation leaks pans into a spurious zoom. */
+    pinch.streakX = Math.abs(spreadX - pinch.rawDx0) > 18 ? pinch.streakX + 1 : 0;
+    pinch.streakY = Math.abs(spreadY - pinch.rawDy0) > 18 ? pinch.streakY + 1 : 0;
+    pinch.zoomedX = pinch.zoomedX || (Math.max(spreadX, pinch.rawDx0) > 16 && pinch.streakX >= 2);
+    pinch.zoomedY = pinch.zoomedY || (Math.max(spreadY, pinch.rawDy0) > 16 && pinch.streakY >= 2);
+    const appliedX = pinch.zoomedX
       ? (scrollEl.__onZoom?.(pinch.step0 * Math.max(0.2, Math.min(6, spreadX / pinch.dx0))) ?? pinch.step0)
       : pinch.step0;
-    const appliedY = zoomedY
+    const appliedY = pinch.zoomedY
       ? (scrollEl.__onZoomY?.(pinch.row0 * Math.max(0.2, Math.min(6, spreadY / pinch.dy0))) ?? pinch.row0)
       : pinch.row0;
     const midX = (a.x + b.x) / 2;
@@ -619,6 +687,7 @@ function bindPan(scrollEl) {
       y: event.clientY,
       lastX: event.clientX,
       lastY: event.clientY,
+      downAt: performance.now(),
       panned: false,
       mouse: event.pointerType === 'mouse',
       local,
@@ -706,6 +775,7 @@ function bindPan(scrollEl) {
     const moved = Math.hypot(event.clientX - drag.x, event.clientY - drag.y);
     const local = drag.local;
     const panned = drag.panned;
+    const heldMs = performance.now() - drag.downAt;
     drag.scroller?.stop();
     drag = null;
     const grid = scrollEl.querySelector('.roll__grid');
@@ -728,6 +798,9 @@ function bindPan(scrollEl) {
       setSelected(scrollEl, []);
       return;
     }
+    // A resting finger is not a tap — past ~400ms the press is a think/hold,
+    // not a write.
+    if (heldMs >= 400) return;
     const place = scrollEl.__place;
     const midis = scrollEl.__midis || [];
     const steps = scrollEl.__steps || 16;
@@ -830,7 +903,11 @@ function bindResize(grip, strip, note, duration, steps, onResize) {
       const stepPx = stepSize(rollEl);
       const len = segLen(item, next, steps);
       item.hidden = len <= 0;
-      if (len > 0) item.style.width = `${Math.max(stepPx - 2, len * stepPx - 2)}px`;
+      if (len <= 0) return;
+      const w = Math.max(stepPx - 2, len * stepPx - 2);
+      item.style.width = `${w}px`;
+      item.classList.toggle('is-narrow', w < 30);
+      item.classList.toggle('is-short', w < 36);
     };
     const applyWidth = (point) => {
       const dx = point.clientX - startX + (rollEl ? rollEl.scrollLeft - startLeft : 0);
@@ -871,7 +948,21 @@ function bindResize(grip, strip, note, duration, steps, onResize) {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
-      if (swallowed() || !dragged) return;
+      if (swallowed() || ev.type === 'pointercancel') return;
+      // A tap on the grip is a tap on the strip — the right edge is part of
+      // the note's body, not a dead zone. Only a real drag resizes.
+      if (!dragged) {
+        if (rollEl?.__selectMode) {
+          if (!rollEl.__selected) rollEl.__selected = new Set();
+          const voice = strip.dataset.voice;
+          if (rollEl.__selected.has(voice)) rollEl.__selected.delete(voice);
+          else rollEl.__selected.add(voice);
+          paintSelection(rollEl);
+        } else {
+          rollEl?.__onDelete?.(strip.dataset.voice);
+        }
+        return;
+      }
       const delta = nextDuration - duration;
       const group = members();
       if (group.length > 1 && delta) {
@@ -1152,8 +1243,10 @@ function boxBetween(a, b) {
 function noteBox(strip) {
   const left = parseFloat(strip.style.left) || 0;
   const top = parseFloat(strip.style.top) || 0;
-  const width = parseFloat(strip.style.width) || stepSize(strip.closest('.roll'));
-  const height = parseFloat(strip.style.height) || rowSize(strip.closest('.roll')) - 6;
+  // offsetWidth/Height reflect the painted border-box — the marquee selects
+  // what the user sees, including the border-box floor on sub-step strips.
+  const width = strip.offsetWidth || parseFloat(strip.style.width) || stepSize(strip.closest('.roll'));
+  const height = strip.offsetHeight || parseFloat(strip.style.height) || rowSize(strip.closest('.roll')) - 6;
   return { left, top, right: left + width, bottom: top + height };
 }
 

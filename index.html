@@ -403,11 +403,13 @@
               <button class="chip" type="button" data-snap="4" aria-label="Snap grid 1/4">1/4</button>
               <button id="host-snap-apply" class="btn btn--ghost" type="button" disabled>Snap</button>
             </div>
-            <button id="host-note-duplicate" class="btn btn--ghost" type="button" aria-label="Duplicate the selected notes" disabled>duplicate</button>
+            <button id="host-note-duplicate" class="btn btn--ghost" type="button" aria-label="Duplicate the selected notes" disabled>dup</button>
+            <button id="host-note-octave-down" class="btn btn--ghost" type="button" aria-label="Move the selected notes an octave down" hidden>−8va</button>
+            <button id="host-note-octave-up" class="btn btn--ghost" type="button" aria-label="Move the selected notes an octave up" hidden>+8va</button>
             <button id="host-undo" class="btn btn--ghost" type="button" disabled>Undo</button>
             <button id="host-undo-all" class="btn btn--ghost" type="button" disabled>Undo all</button>
             <button id="host-redo" class="btn btn--ghost" type="button" disabled>Redo</button>
-            <button id="host-note-clear" class="btn btn--ghost" type="button" aria-label="Clear the current instrument in every loop">clear inst</button>
+            <button id="host-note-clear" class="btn btn--ghost" type="button" aria-label="Clear the current instrument in every loop">Clear</button>
             <button id="host-notes-close" class="btn btn--primary" type="button">Done</button>
           </div>
         </div>
@@ -607,6 +609,8 @@
         <div id="controller-cue-toast" class="cue-toast" role="status" hidden></div>
       </div>
 
+      <div id="controller-toast" class="toast" role="status" aria-live="polite" hidden></div>
+
       <div id="controller-tempo-hint" class="tempo-hint" role="status" hidden>
         <span class="tempo-hint__text"></span>
         <div class="tempo-hint__set" role="button" tabindex="0">Set</div>
@@ -750,11 +754,13 @@
               <button class="chip" type="button" data-snap="4" aria-label="Snap grid 1/4">1/4</button>
               <button id="controller-snap-apply" class="btn btn--ghost" type="button" disabled>Snap</button>
             </div>
-            <button id="controller-note-duplicate" class="btn btn--ghost" type="button" aria-label="Duplicate the selected notes" disabled>duplicate</button>
+            <button id="controller-note-duplicate" class="btn btn--ghost" type="button" aria-label="Duplicate the selected notes" disabled>dup</button>
+            <button id="controller-note-octave-down" class="btn btn--ghost" type="button" aria-label="Move the selected notes an octave down" hidden>−8va</button>
+            <button id="controller-note-octave-up" class="btn btn--ghost" type="button" aria-label="Move the selected notes an octave up" hidden>+8va</button>
             <button id="controller-undo" class="btn btn--ghost" type="button" disabled>Undo</button>
             <button id="controller-undo-all" class="btn btn--ghost" type="button" disabled>Undo all</button>
             <button id="controller-redo" class="btn btn--ghost" type="button" disabled>Redo</button>
-            <button id="controller-note-clear" class="btn btn--ghost" type="button" aria-label="Clear the current instrument in every loop">clear inst</button>
+            <button id="controller-note-clear" class="btn btn--ghost" type="button" aria-label="Clear the current instrument in every loop">Clear</button>
             <button id="controller-notes-close" class="btn btn--primary" type="button">Done</button>
           </div>
         </div>

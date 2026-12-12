@@ -56,17 +56,27 @@ async function placeNote(page, tapeSelector, step = 4) {
   return tap.midi;
 }
 
-/** Tap the first note strip of an open roll (deletes it). */
+/** Tap the first note strip of an open roll (deletes it). Narrow strips paint
+   ~8px wide now, and a sheet repaint can move one between the rect read and
+   the click — retry a few times with a fresh rect, aiming left of the grip,
+   until the tapped strip's voiceId is really gone. */
 async function tapFirstStrip(page, tapeSelector) {
-  const point = await page.evaluate(`(() => {
-    const strip = document.querySelector(${JSON.stringify(tapeSelector)} + ' .roll__note');
-    if (!strip) return null;
-    strip.scrollIntoView({ block: 'center', inline: 'center' });
-    const rect = strip.getBoundingClientRect();
-    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-  })()`);
-  if (!point) return false;
-  await page.mouse.click(point.x, point.y);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const point = await page.evaluate(`(() => {
+      const strip = document.querySelector(${JSON.stringify(tapeSelector)} + ' .roll__note');
+      if (!strip) return null;
+      strip.scrollIntoView({ block: 'center', inline: 'center' });
+      const rect = strip.getBoundingClientRect();
+      return { x: rect.x + Math.min(4, rect.width / 2), y: rect.y + rect.height / 2, voice: strip.dataset.voice };
+    })()`);
+    if (!point) return false;
+    await page.mouse.click(point.x, point.y);
+    await new Promise((r) => setTimeout(r, 350));
+    const gone = await page.evaluate(
+      `(() => ![...document.querySelectorAll(${JSON.stringify(tapeSelector)} + ' .roll__note')].some((s) => s.dataset.voice === ${JSON.stringify(point.voice)}))()`,
+    );
+    if (gone) return true;
+  }
   return true;
 }
 
@@ -330,7 +340,9 @@ try {
   })()`);
   console.log('  tap on foreign strip places own note:', JSON.stringify(afterTap.placed));
 
-  // Synthetic grip drag on the foreign strip is doubly inert (CSS + JS guard).
+  // Foreign strips render no grip at all now — an inert handle on somebody
+  // else's layer was a visual lie. If one ever comes back, its synthetic
+  // drag must still be inert (CSS pointer-events:none + JS guard).
   const foreignGrip = await host.evaluate(({ voiceId }) => {
     const strip = [...document.querySelectorAll('#host-note-tape .roll__note')].find((s) => s.dataset.voice === voiceId);
     const grip = strip?.querySelector('.roll__resize');
@@ -342,7 +354,7 @@ try {
     window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 21, button: 0, clientX: r.left + 4 + 120, clientY: r.top + 4, bubbles: true }));
     return { grip: true, before, after: Number(strip.dataset.duration) };
   }, foreignSetup);
-  if (!foreignGrip.grip || foreignGrip.before !== foreignGrip.after)
+  if (foreignGrip.grip && foreignGrip.before !== foreignGrip.after)
     throw new Error(`foreign grip resized its note: ${JSON.stringify(foreignGrip)}`);
 
   // Switching the viewed instrument flips is-foreign immediately: the bass

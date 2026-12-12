@@ -213,6 +213,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     noteRedo: document.getElementById('host-redo'),
     noteClear: document.getElementById('host-note-clear'),
     noteDuplicate: document.getElementById('host-note-duplicate'),
+    noteOctaveDown: document.getElementById('host-note-octave-down'),
+    noteOctaveUp: document.getElementById('host-note-octave-up'),
     rollZoomOut: document.getElementById('host-roll-zoom-out'),
     rollZoomIn: document.getElementById('host-roll-zoom-in'),
     rollZoomXOut: document.getElementById('host-roll-zoom-x-out'),
@@ -1686,6 +1688,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   let liteToastTimer = 0;
   function showLiteToast(text, action = null) {
     if (!el.toast) return;
+    el.toast.style.bottom = '';
+    delete el.toast.dataset.kind;
     el.toast.textContent = text;
     if (action?.label && typeof action.onTap === 'function') {
       const btn = document.createElement('button');
@@ -1704,6 +1708,46 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     liteToastTimer = setTimeout(() => {
       el.toast.hidden = true;
     }, action ? 9000 : 3500);
+  }
+
+  /** A delete toast is stale the moment the user edits again — hide it at the
+   * entry of every editor action so a leftover Undo can't undo the wrong edit. */
+  function hideDeleteToast() {
+    if (el.toast?.dataset.kind !== 'delete') return;
+    el.toast.hidden = true;
+    el.toast.style.bottom = '';
+    delete el.toast.dataset.kind;
+    clearTimeout(liteToastTimer);
+  }
+
+  /** The delete undo affordance — same bottom toast lane, lifted above the
+   * notes sheet's stage-bar so it never covers the editor's own buttons. */
+  function showDeleteToast(count) {
+    if (!el.toast) return;
+    el.toast.textContent = count > 1 ? `Deleted ${count} notes` : 'Note deleted';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast__action';
+    btn.textContent = 'Undo';
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      hideDeleteToast();
+      if (undoOwn('host')) {
+        log('note delete undone', 'loop');
+        syncHostHistory();
+      }
+    });
+    el.toast.append(' ', btn);
+    el.toast.dataset.kind = 'delete';
+    const bar = el.notesSheet && !el.notesSheet.hidden ? el.notesSheet.querySelector('.stage-bar') : null;
+    el.toast.style.bottom = bar
+      ? `${Math.max(24, Math.round(window.innerHeight - bar.getBoundingClientRect().top + 8))}px`
+      : '';
+    el.toast.hidden = false;
+    clearTimeout(liteToastTimer);
+    liteToastTimer = setTimeout(() => {
+      el.toast.hidden = true;
+    }, 4500);
   }
 
   /** Back-to-full affordance shown on every auto-degrade toast. */
@@ -3520,6 +3564,96 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     }
     syncHostHistory();
   });
+
+  /* Note-roll keyboard editing — scoped to the open notes sheet. Delete and
+     the arrows act on the current selection; Escape peels the selection off
+     first, then closes the sheet. Modifier chords stay with the undo/redo
+     handler above. */
+  document.addEventListener('keydown', (event) => {
+    if (el.notesSheet.hidden) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+    const target = event.target;
+    const tag = target?.tagName;
+    if (
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      target?.isContentEditable ||
+      (tag === 'INPUT' && TEXT_INPUT_TYPES.has(target.type ?? 'text'))
+    ) {
+      return;
+    }
+    const code = event.code;
+    const selected = [...(el.noteTape.__selected || [])];
+    if (code === 'Escape') {
+      event.preventDefault();
+      if (selected.length) selectRollNotes(el.noteTape, []);
+      else {
+        hideDeleteToast();
+        el.notesSheet.hidden = true;
+        syncPadPaused();
+      }
+      return;
+    }
+    if (!selected.length) return;
+    const stripFor = (voiceId) =>
+      el.noteTape.querySelector(`.roll__note[data-voice="${CSS.escape(voiceId)}"]`);
+    if (code === 'Delete' || code === 'Backspace') {
+      event.preventDefault();
+      hideDeleteToast();
+      const removed = deleteRollNotes(selected);
+      if (!removed) return;
+      selectRollNotes(el.noteTape, []);
+      log(`${removed} note${removed > 1 ? 's' : ''} removed from the loop`, 'loop');
+      showDeleteToast(removed);
+      return;
+    }
+    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) return;
+    event.preventDefault();
+    hideDeleteToast();
+    const lanes = el.noteTape.__lanes;
+    const midis = el.noteTape.__midis || [];
+    const steps = el.noteTape.__steps || state.noteSteps || 32;
+    const inScale = el.noteTape.__inScale;
+    const changes = [];
+    if (code === 'ArrowUp' || code === 'ArrowDown') {
+      if (event.shiftKey) {
+        shiftSelectedOctave(code === 'ArrowUp' ? 1 : -1);
+        return;
+      }
+      // Rows run high→low, so Up steps the index down. Pitch view walks to
+      // the next in-scale row; the lanes view just steps a lane.
+      const dir = code === 'ArrowUp' ? -1 : 1;
+      for (const voiceId of selected) {
+        const strip = stripFor(voiceId);
+        const index = strip ? midis.indexOf(Number(strip.dataset.midi)) : -1;
+        if (index < 0) return;
+        if (lanes) {
+          const next = midis[index + dir];
+          if (next == null) return;
+          changes.push({ voiceId, step: Number(strip.dataset.step), midi: next, lane: lanes[next]?.id });
+        } else {
+          let next = index + dir;
+          while (next >= 0 && next < midis.length && inScale && !inScale(midis[next])) next += dir;
+          if (next < 0 || next >= midis.length) return;
+          changes.push({ voiceId, step: Number(strip.dataset.step), midi: midis[next] });
+        }
+      }
+    } else {
+      // Left/Right nudges by the sheet's own snap step — a partial hang over
+      // the edge is rejected whole, like a drag.
+      const delta = (code === 'ArrowRight' ? 1 : -1) * (state.snapSteps || 1);
+      for (const voiceId of selected) {
+        const strip = stripFor(voiceId);
+        if (!strip) return;
+        const step = Number(strip.dataset.step) + delta;
+        const duration = Number(strip.dataset.duration) || 1;
+        if (step + duration <= 0 || step >= steps) return;
+        const midi = Number(strip.dataset.midi);
+        changes.push({ voiceId, step, midi, lane: lanes?.[midi]?.id });
+      }
+    }
+    if (changes.length) moveSharedGroup('host', changes);
+  });
   bindHistoryPreview(el.loopUndo, () => (globalPast.at(-1)?.kind === 'notes' ? globalPast.at(-1) : null));
   bindHistoryPreview(el.loopRedo, () => (globalFuture.at(-1)?.kind === 'notes' ? globalFuture.at(-1) : null));
   bindHistoryPreview(el.noteUndo, () => (ownPast.get('host')?.at(-1)?.kind === 'notes' ? ownPast.get('host').at(-1) : null));
@@ -3532,14 +3666,98 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     return instrumentHomeMidi(state.root, octave);
   }
 
+  /** Rows painted for the viewed instrument — the reveal keeps them out of
+   * the sticky ruler's dead band, not just the focus row. */
+  function ownKeepMidis() {
+    const view = rollInstrument();
+    const out = [];
+    const rec = recorderFor('host');
+    if (!rec) return out;
+    if (view === SAMPLER_INSTRUMENT) {
+      for (const note of rec.notes()) {
+        if (note.instrument !== SAMPLER_INSTRUMENT) continue;
+        const index = SAMPLE_BANK.findIndex((lane) => lane.id === note.sample);
+        if (index >= 0) out.push(index);
+      }
+      return out;
+    }
+    for (const note of rec.notes()) {
+      if (note.instrument !== view) continue;
+      for (const midi of pitchesFor(note) || []) out.push(midi);
+    }
+    return out;
+  }
+
   function revealRoll() {
     const focus = rollFocusMidi();
     const run = (attempt) => {
-      const landed = scrollRollToMidi(el.noteTape, focus);
+      const landed = scrollRollToMidi(el.noteTape, focus, ownKeepMidis());
       markScrollEdges(el.noteTape, 'both');
       if (!landed && attempt < 3) requestAnimationFrame(() => run(attempt + 1));
     };
     requestAnimationFrame(() => run(0));
+  }
+
+  /** Delete several strips as one undoable edit — a single pre-delete
+   * snapshot of every touched recorder, so one Undo restores the lot. */
+  function deleteRollNotes(voiceIds) {
+    if (!audio || !voiceIds?.length) return 0;
+    const owners = new Set();
+    const hit = [];
+    for (const voiceId of voiceIds) {
+      const ownerId = ownerOfVoice(voiceId);
+      if (ownerId == null) continue;
+      owners.add(ownerId);
+      hit.push([voiceId, ownerId]);
+    }
+    if (!hit.length) return 0;
+    rememberEdit('host', [...owners]);
+    adoptAutoIds(hit.map(([id]) => id));
+    for (const [voiceId, ownerId] of hit) audio.loops.get(ownerId)?.removeNote(voiceId);
+    markLoopDirty(...owners);
+    refreshLoops();
+    return hit.length;
+  }
+
+  /** Octave nudge buttons are contextual — a selection in pitch view only —
+   * and disabled when any member would clamp at the 0/127 edge (a partial
+   * shift would flatten the chord). */
+  function syncOctaveButtons() {
+    const selection = el.noteTape.__selected || new Set();
+    const show = selectMode && selection.size > 0 && !el.noteTape.__lanes;
+    for (const btn of [el.noteOctaveDown, el.noteOctaveUp]) if (btn) btn.hidden = !show;
+    if (!show) return;
+    let downOk = true;
+    let upOk = true;
+    const rec = recorderFor('host');
+    for (const voiceId of selection) {
+      const note = rec?.notes().find((item) => item.voiceId === voiceId);
+      if (!note || note.instrument === SAMPLER_INSTRUMENT) continue;
+      const sounding = pitchesFor(note)[0];
+      if (!Number.isFinite(sounding)) continue;
+      if (sounding - 12 < 0) downOk = false;
+      if (sounding + 12 > 127) upOk = false;
+    }
+    setControlEnabled(el.noteOctaveDown, downOk);
+    setControlEnabled(el.noteOctaveUp, upOk);
+  }
+
+  /** ±8va goes through the shared move path so `choiceFor` re-derives the
+   * degree-relative pitch — scales are octave-periodic, so the landing is
+   * always in-scale and `midi` stays null (transposition keeps working). */
+  function shiftSelectedOctave(direction) {
+    const rec = recorderFor('host');
+    if (!rec) return;
+    const changes = [];
+    for (const voiceId of el.noteTape.__selected || []) {
+      const note = rec.notes().find((item) => item.voiceId === voiceId);
+      if (!note || note.instrument === SAMPLER_INSTRUMENT) continue;
+      const sounding = pitchesFor(note)[0];
+      const midi = sounding + direction * 12;
+      if (!Number.isFinite(sounding) || midi < 0 || midi > 127) return;
+      changes.push({ voiceId, step: note.step, midi });
+    }
+    if (changes.length) moveSharedGroup('host', changes);
   }
 
   function pitchesFor(note) {
@@ -3808,9 +4026,11 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     return hostNoteStepPx();
   }
 
-  /** Row height is plain px — pinch and the scrollbar grips drive it. */
+  /** Row height is plain px — pinch and the scrollbar grips drive it.
+   * Coarse pointers get a higher floor: a 10px row is a hairline. */
   function applyNoteRowPx(px) {
-    noteRowPx = Math.max(10, Math.min(64, Number(px) || 28));
+    const coarse = Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+    noteRowPx = Math.max(coarse ? 18 : 10, Math.min(64, Number(px) || 28));
     paintHostRoll();
     return noteRowPx;
   }
@@ -3840,25 +4060,30 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       lanes,
       colorFor: (note) => INSTRUMENT_COLORS[storedInstrument(note.instrument)] || '#e0a12e',
       onDelete: (voiceId) => {
-        const ownerId = ownerOfVoice(voiceId);
-        if (ownerId == null) return;
-        rememberEdit('host', [ownerId]);
-        adoptAutoIds([voiceId]);
-        audio?.loops.get(ownerId)?.removeNote(voiceId);
-        markLoopDirty(ownerId);
-        refreshLoops();
+        hideDeleteToast();
+        const removed = deleteRollNotes([voiceId]);
+        if (!removed) return;
         log('note removed from the loop', 'loop');
+        showDeleteToast(removed);
       },
       instrument: view,
       owner: 'host',
       selectMode,
-      onMoveGroup: (changes) => moveSharedGroup('host', changes),
+      onMoveGroup: (changes) => {
+        hideDeleteToast();
+        moveSharedGroup('host', changes);
+      },
       onResize: (voiceId, change) => {
+        hideDeleteToast();
         resizeShared('host', [{ voiceId, duration: change.duration }]);
       },
-      onResizeGroup: (changes) => resizeShared('host', changes),
+      onResizeGroup: (changes) => {
+        hideDeleteToast();
+        resizeShared('host', changes);
+      },
       onSelection: (selected) => {
         setControlEnabled(el.noteDuplicate, selectMode && Boolean(selected?.size));
+        syncOctaveButtons();
       },
       focusMidi: rollFocusMidi(),
       inScale: (midi) => midiInScale(midi, state.root, state.scale),
@@ -3879,6 +4104,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
         previewRoll(down, midi, pointerId);
       },
       onPlace: ({ step, midi, lane }) => {
+        hideDeleteToast();
         if (lane) {
           rememberEdit('host', ['host']);
           writePlacedNotes(recorderFor('host'), { step, instrument: SAMPLER_INSTRUMENT, x: 0.5, y: 0.55, sample: lane });
@@ -4323,6 +4549,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     button?.setAttribute('aria-pressed', selectMode ? 'true' : 'false');
     setRollSelectMode(el.noteTape, selectMode);
     setControlEnabled(el.noteDuplicate, false);
+    syncOctaveButtons();
   }
   document.getElementById('host-select-move')?.addEventListener('click', () => {
     setSelectMode(!selectMode);
@@ -4341,24 +4568,50 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     syncPadPaused();
   });
   el.notesClose.addEventListener('click', () => {
+    hideDeleteToast();
     el.notesSheet.hidden = true;
     syncPadPaused();
   });
   el.noteDuplicate?.addEventListener('click', () => {
+    hideDeleteToast();
     const created = duplicateShared('host', [...rollSelection(el.noteTape)]);
     // The copies are the new selection — the originals drop out.
     if (created?.length) selectRollNotes(el.noteTape, created);
   });
-  el.noteUndo.addEventListener('click', () => undoOwn('host'));
-  el.noteUndoAll.addEventListener('click', () => undoAll('host'));
-  el.noteRedo.addEventListener('click', () => redoOwn('host'));
-  el.instPrev.addEventListener('click', () => cycleRollInstrument(-1));
-  el.instNext.addEventListener('click', () => cycleRollInstrument(1));
+  el.noteOctaveDown?.addEventListener('click', () => {
+    hideDeleteToast();
+    shiftSelectedOctave(-1);
+  });
+  el.noteOctaveUp?.addEventListener('click', () => {
+    hideDeleteToast();
+    shiftSelectedOctave(1);
+  });
+  el.noteUndo.addEventListener('click', () => {
+    hideDeleteToast();
+    undoOwn('host');
+  });
+  el.noteUndoAll.addEventListener('click', () => {
+    hideDeleteToast();
+    undoAll('host');
+  });
+  el.noteRedo.addEventListener('click', () => {
+    hideDeleteToast();
+    redoOwn('host');
+  });
+  el.instPrev.addEventListener('click', () => {
+    hideDeleteToast();
+    cycleRollInstrument(-1);
+  });
+  el.instNext.addEventListener('click', () => {
+    hideDeleteToast();
+    cycleRollInstrument(1);
+  });
   el.instPrev.replaceChildren(chipIcon('prev'));
   el.instNext.replaceChildren(chipIcon('next'));
   paintRollInstrument();
   el.noteClear.addEventListener('click', () => {
     if (!audio) return;
+    hideDeleteToast();
     // 'clear inst' touches only your own loop — in a jam the whole-party
     // wipe stays on the held clear-all.
     const instrument = rollInstrument() === SAMPLER_INSTRUMENT ? SAMPLER_INSTRUMENT : normalizeInstrument(state.instrument);
@@ -5850,6 +6103,11 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     }
     if (Array.isArray(data.clusterRemove) && data.clusterRemove.length && audio) {
       applyClusterRemove(data.peerId, data.clusterRemove);
+    }
+    // Keyboard multi-delete from the note roll — same batched own-recorder
+    // path as a cluster wipe, so it lands as one undo step.
+    if (Array.isArray(data.eraseNotes) && data.eraseNotes.length && audio) {
+      applyClusterRemove(data.peerId, data.eraseNotes);
     }
     if (Array.isArray(data.moveGroup) && data.moveGroup.length && audio) {
       moveSharedGroup(data.peerId, data.moveGroup);

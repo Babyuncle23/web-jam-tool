@@ -39,8 +39,9 @@ export const HELP_SECTIONS = [
     items: [
       { icon: 'tap', keys: 'tap', text: 'An empty cell writes a note. Tapping a note deletes it.' },
       { icon: 'drag', keys: 'drag', text: 'A strip moves it; its right edge resizes it.' },
-      { icon: 'edit', keys: 'select', text: '“select and move”: drag a box over notes to pick them, then drag any one to move them all.' },
-      { icon: 'pinch', keys: 'pinch', text: 'Two fingers zoom. One finger on empty space scrolls the tape.' },
+      { icon: 'edit', keys: 'select', text: '“select and move”: drag a box over notes to pick them, then drag any one to move them all — ±8va jumps the selection an octave.' },
+      { icon: 'pinch', keys: 'pinch', text: 'Two fingers zoom, or scroll the tape together. One finger on empty space scrolls.' },
+      { icon: 'edit', keys: 'keys', text: 'With a selection: Delete erases (toast Undo brings it back), arrows nudge by scale row or snap step, Shift+arrows jump an octave, Esc clears then closes.' },
       { icon: 'zoom', keys: 'wheel', text: 'Ctrl+scroll zooms at the cursor; Shift+scroll slides sideways.' },
     ],
   },

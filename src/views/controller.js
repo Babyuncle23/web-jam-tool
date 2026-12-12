@@ -59,6 +59,9 @@ export async function createControllerView({ code, name } = {}) {
     noteRedo: document.getElementById('controller-redo'),
     noteClear: document.getElementById('controller-note-clear'),
     noteDuplicate: document.getElementById('controller-note-duplicate'),
+    noteOctaveDown: document.getElementById('controller-note-octave-down'),
+    noteOctaveUp: document.getElementById('controller-note-octave-up'),
+    toast: document.getElementById('controller-toast'),
     rollZoomOut: document.getElementById('controller-roll-zoom-out'),
     rollZoomIn: document.getElementById('controller-roll-zoom-in'),
     rollZoomXOut: document.getElementById('controller-roll-zoom-x-out'),
@@ -346,14 +349,95 @@ export async function createControllerView({ code, name } = {}) {
     return instrumentHomeMidi(state.root, octave);
   }
 
+  /** Rows painted for the viewed instrument among your own marks — the
+   * reveal keeps them out of the sticky ruler's dead band. */
+  function ownKeepMidis() {
+    const view = rollInstrument();
+    const out = [];
+    for (const mark of state.marks) {
+      if (mark.owner !== state.peerId) continue;
+      if (view === SAMPLER_INSTRUMENT) {
+        if (mark.instrument !== SAMPLER_INSTRUMENT) continue;
+        const index = SAMPLE_BANK.findIndex((lane) => lane.id === mark.sample);
+        if (index >= 0) out.push(index);
+      } else if (mark.instrument === view) {
+        for (const midi of pitchesFor(mark) || []) out.push(midi);
+      }
+    }
+    return out;
+  }
+
   function revealRoll() {
     const focus = rollFocusMidi();
     const run = (attempt) => {
-      const landed = scrollRollToMidi(el.noteTape, focus);
+      const landed = scrollRollToMidi(el.noteTape, focus, ownKeepMidis());
       markScrollEdges(el.noteTape, 'both');
       if (!landed && attempt < 3) requestAnimationFrame(() => run(attempt + 1));
     };
     requestAnimationFrame(() => run(0));
+  }
+
+  /** Strip moves (drags, arrow nudges, ±8va) all travel as one moveGroup —
+   * each change re-derives the degree-relative pitch via choiceFor so an
+   * in-scale landing keeps `midi` null and stays transposable. */
+  function sendRollMove(changes) {
+    socket.sendControl({
+      moveGroup: changes.map((change) => {
+        const note = state.marks.find((item) => item.voiceId === change.voiceId);
+        // Sample strips move along the beat — a vertical drag re-lanes the
+        // hit onto another pad.
+        if (note?.instrument === SAMPLER_INSTRUMENT) {
+          return { voiceId: change.voiceId, step: change.step, lane: change.lane };
+        }
+        const sounding = note ? pitchesFor(note)[0] : change.midi;
+        const prefer = change.midi > sounding ? 'up' : change.midi < sounding ? 'down' : undefined;
+        const choice = note ? choiceFor(change.midi, note, prefer) : { x: 0.5, degree: 0 };
+        return {
+          voiceId: change.voiceId,
+          step: change.step,
+          x: choice.x,
+          degree: choice.degree,
+          midi: change.midi,
+        };
+      }),
+    });
+  }
+
+  /** Octave nudge buttons are contextual — a selection in pitch view only —
+   * and disabled when any member would clamp at the 0/127 edge (a partial
+   * shift would flatten the chord). */
+  function syncGuestOctaveButtons() {
+    const selection = el.noteTape.__selected || new Set();
+    const show = guestSelectMode && selection.size > 0 && !el.noteTape.__lanes;
+    for (const btn of [el.noteOctaveDown, el.noteOctaveUp]) if (btn) btn.hidden = !show;
+    if (!show) return;
+    let downOk = true;
+    let upOk = true;
+    for (const voiceId of selection) {
+      const note = state.marks.find((item) => item.voiceId === voiceId);
+      if (!note || note.instrument === SAMPLER_INSTRUMENT) continue;
+      const sounding = pitchesFor(note)[0];
+      if (!Number.isFinite(sounding)) continue;
+      if (sounding - 12 < 0) downOk = false;
+      if (sounding + 12 > 127) upOk = false;
+    }
+    setControlEnabled(el.noteOctaveDown, downOk);
+    setControlEnabled(el.noteOctaveUp, upOk);
+  }
+
+  /** ±12 through the same move path — scales are octave-periodic, so the
+   * landing is always in-scale and keeps following octave changes. */
+  function shiftGuestOctave(direction) {
+    const changes = [];
+    for (const voiceId of el.noteTape.__selected || []) {
+      const note = state.marks.find((item) => item.voiceId === voiceId);
+      if (!note || note.instrument === SAMPLER_INSTRUMENT) continue;
+      const sounding = pitchesFor(note)[0];
+      const midi = sounding + direction * 12;
+      if (!Number.isFinite(sounding) || midi < 0 || midi > 127) return;
+      changes.push({ voiceId, step: note.step, midi });
+    }
+    if (changes.length) sendRollMove(changes);
   }
 
   function pitchesFor(note) {
@@ -426,9 +510,11 @@ export async function createControllerView({ code, name } = {}) {
     return guestNoteStepPx();
   }
 
-  /** Row height is plain px — pinch and the scrollbar grips drive it. */
+  /** Row height is plain px — pinch and the scrollbar grips drive it.
+   * Coarse pointers get a higher floor: a 10px row is a hairline. */
   function applyGuestNoteRowPx(px) {
-    noteRowPx = Math.max(10, Math.min(64, Number(px) || 28));
+    const coarse = Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+    noteRowPx = Math.max(coarse ? 18 : 10, Math.min(64, Number(px) || 28));
     paintGuestNotes();
     return noteRowPx;
   }
@@ -465,34 +551,19 @@ export async function createControllerView({ code, name } = {}) {
       lanes,
       colorFor: (note) => INSTRUMENT_COLORS[storedInstrument(note.instrument)] || '#e0a12e',
       onDelete: (voiceId) => {
+        hideDeleteToast();
         socket.sendControl({ eraseNote: voiceId });
+        showDeleteToast(1);
       },
       instrument: view,
       owner: state.peerId,
       selectMode: guestSelectMode,
       onMoveGroup: (changes) => {
-        socket.sendControl({
-          moveGroup: changes.map((change) => {
-            const note = state.marks.find((item) => item.voiceId === change.voiceId);
-            // Sample strips move along the beat — a vertical drag re-lanes
-            // the hit onto another pad.
-            if (note?.instrument === SAMPLER_INSTRUMENT) {
-              return { voiceId: change.voiceId, step: change.step, lane: change.lane };
-            }
-            const sounding = note ? pitchesFor(note)[0] : change.midi;
-            const prefer = change.midi > sounding ? 'up' : change.midi < sounding ? 'down' : undefined;
-            const choice = note ? choiceFor(change.midi, note, prefer) : { x: 0.5, degree: 0 };
-            return {
-              voiceId: change.voiceId,
-              step: change.step,
-              x: choice.x,
-              degree: choice.degree,
-              midi: change.midi,
-            };
-          }),
-        });
+        hideDeleteToast();
+        sendRollMove(changes);
       },
       onResize: (voiceId, change) => {
+        hideDeleteToast();
         const note = state.marks.find((item) => item.voiceId === voiceId);
         if (!note) return;
         socket.sendControl({
@@ -506,12 +577,14 @@ export async function createControllerView({ code, name } = {}) {
         });
       },
       onResizeGroup: (changes) => {
+        hideDeleteToast();
         socket.sendControl({
           resizeGroup: changes.map((change) => ({ voiceId: change.voiceId, duration: change.duration })),
         });
       },
       onSelection: (selected) => {
         setControlEnabled(el.noteDuplicate, guestSelectMode && Boolean(selected?.size));
+        syncGuestOctaveButtons();
       },
       focusMidi: rollFocusMidi(),
       inScale: (midi) => midiInScale(midi, state.root, state.scale),
@@ -546,6 +619,7 @@ export async function createControllerView({ code, name } = {}) {
         socket.sendControl({ preview: { down, midi, pointerId, instrument: state.instrument } });
       },
       onPlace: ({ step, midi, lane }) => {
+        hideDeleteToast();
         if (lane) {
           socket.sendControl({
             addNote: { step, x: 0.5, y: 0.55, instrument: SAMPLER_INSTRUMENT, mode: 'single', sample: lane },
@@ -2351,6 +2425,45 @@ export async function createControllerView({ code, name } = {}) {
     }, 1800);
   }
 
+  let deleteToastTimer = 0;
+  /** A delete toast goes stale the moment the guest edits again — hide it at
+   * every edit entry so a leftover Undo can't undo the wrong change. */
+  function hideDeleteToast() {
+    if (el.toast?.dataset.kind !== 'delete') return;
+    el.toast.hidden = true;
+    el.toast.style.bottom = '';
+    delete el.toast.dataset.kind;
+    clearTimeout(deleteToastTimer);
+  }
+
+  /** The delete undo affordance — lifted above the notes sheet's stage-bar.
+   * Undo travels as a control; the host replays it through the same history
+   * the in-sheet undo button uses. */
+  function showDeleteToast(count) {
+    if (!el.toast) return;
+    el.toast.textContent = count > 1 ? `Deleted ${count} notes` : 'Note deleted';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast__action';
+    btn.textContent = 'Undo';
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      hideDeleteToast();
+      socket.sendControl({ history: 'undo' });
+    });
+    el.toast.append(' ', btn);
+    el.toast.dataset.kind = 'delete';
+    const bar = el.notesSheet && !el.notesSheet.hidden ? el.notesSheet.querySelector('.stage-bar') : null;
+    el.toast.style.bottom = bar
+      ? `${Math.max(24, Math.round(window.innerHeight - bar.getBoundingClientRect().top + 8))}px`
+      : '';
+    el.toast.hidden = false;
+    clearTimeout(deleteToastTimer);
+    deleteToastTimer = setTimeout(() => {
+      el.toast.hidden = true;
+    }, 4500);
+  }
+
   function cueResolve(point) {
     const instrument = normalizeInstrument(fingerInstruments.get(point.id) ?? state.instrument);
     return {
@@ -2600,6 +2713,7 @@ export async function createControllerView({ code, name } = {}) {
     button?.setAttribute('aria-pressed', guestSelectMode ? 'true' : 'false');
     setRollSelectMode(el.noteTape, guestSelectMode);
     setControlEnabled(el.noteDuplicate, false);
+    syncGuestOctaveButtons();
   }
   document.getElementById('controller-select-move')?.addEventListener('click', () => {
     setGuestSelectMode(!guestSelectMode);
@@ -3010,15 +3124,34 @@ export async function createControllerView({ code, name } = {}) {
     syncPadPaused();
   });
   el.noteDuplicate?.addEventListener('click', () => {
+    hideDeleteToast();
     socket.sendControl({ duplicateNotes: [...rollSelection(el.noteTape)] });
   });
+  el.noteOctaveDown?.addEventListener('click', () => {
+    hideDeleteToast();
+    shiftGuestOctave(-1);
+  });
+  el.noteOctaveUp?.addEventListener('click', () => {
+    hideDeleteToast();
+    shiftGuestOctave(1);
+  });
   el.notesClose.addEventListener('click', () => {
+    hideDeleteToast();
     el.notesSheet.hidden = true;
     syncPadPaused();
   });
-  el.noteUndo.addEventListener('click', () => socket.sendControl({ history: 'undo' }));
-  el.noteUndoAll.addEventListener('click', () => socket.sendControl({ history: 'undo-all' }));
-  el.noteRedo.addEventListener('click', () => socket.sendControl({ history: 'redo' }));
+  el.noteUndo.addEventListener('click', () => {
+    hideDeleteToast();
+    socket.sendControl({ history: 'undo' });
+  });
+  el.noteUndoAll.addEventListener('click', () => {
+    hideDeleteToast();
+    socket.sendControl({ history: 'undo-all' });
+  });
+  el.noteRedo.addEventListener('click', () => {
+    hideDeleteToast();
+    socket.sendControl({ history: 'redo' });
+  });
   // Shared drum history — Cue keeps the guest's hands off Live's timeline.
   for (const b of [el.drumUndo, el.drumSheetUndo]) {
     b?.addEventListener('click', () => {
@@ -3079,6 +3212,92 @@ export async function createControllerView({ code, name } = {}) {
     }
     socket.sendControl({ history: isUndo ? 'undo-all' : 'redo-all' });
   });
+
+  /* Note-roll keyboard editing — scoped to the open notes sheet. Delete and
+     the arrows act on the current selection; Escape peels the selection off
+     first, then closes the sheet. Modifier chords stay with undo/redo above. */
+  document.addEventListener('keydown', (event) => {
+    if (el.notesSheet.hidden) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+    const target = event.target;
+    const tag = target?.tagName;
+    if (
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      target?.isContentEditable ||
+      (tag === 'INPUT' && GUEST_TEXT_INPUTS.has(target.type ?? 'text'))
+    ) {
+      return;
+    }
+    const code = event.code;
+    const selected = [...(el.noteTape.__selected || [])];
+    if (code === 'Escape') {
+      event.preventDefault();
+      if (selected.length) selectRollNotes(el.noteTape, []);
+      else {
+        hideDeleteToast();
+        el.notesSheet.hidden = true;
+        syncPadPaused();
+      }
+      return;
+    }
+    if (!selected.length) return;
+    const stripFor = (voiceId) =>
+      el.noteTape.querySelector(`.roll__note[data-voice="${CSS.escape(voiceId)}"]`);
+    if (code === 'Delete' || code === 'Backspace') {
+      event.preventDefault();
+      hideDeleteToast();
+      // One batched control → one undo entry on the host's history.
+      socket.sendControl({ eraseNotes: selected });
+      selectRollNotes(el.noteTape, []);
+      showDeleteToast(selected.length);
+      return;
+    }
+    if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) return;
+    event.preventDefault();
+    hideDeleteToast();
+    const lanes = el.noteTape.__lanes;
+    const midis = el.noteTape.__midis || [];
+    const steps = el.noteTape.__steps || state.noteSteps || 32;
+    const inScale = el.noteTape.__inScale;
+    const changes = [];
+    if (code === 'ArrowUp' || code === 'ArrowDown') {
+      if (event.shiftKey) {
+        shiftGuestOctave(code === 'ArrowUp' ? 1 : -1);
+        return;
+      }
+      // Rows run high→low, so Up steps the index down. Pitch view walks to
+      // the next in-scale row; the lanes view just steps a lane.
+      const dir = code === 'ArrowUp' ? -1 : 1;
+      for (const voiceId of selected) {
+        const strip = stripFor(voiceId);
+        const index = strip ? midis.indexOf(Number(strip.dataset.midi)) : -1;
+        if (index < 0) return;
+        if (lanes) {
+          const next = midis[index + dir];
+          if (next == null) return;
+          changes.push({ voiceId, step: Number(strip.dataset.step), midi: next, lane: lanes[next]?.id });
+        } else {
+          let next = index + dir;
+          while (next >= 0 && next < midis.length && inScale && !inScale(midis[next])) next += dir;
+          if (next < 0 || next >= midis.length) return;
+          changes.push({ voiceId, step: Number(strip.dataset.step), midi: midis[next] });
+        }
+      }
+    } else {
+      const delta = (code === 'ArrowRight' ? 1 : -1) * (state.snapSteps || 1);
+      for (const voiceId of selected) {
+        const strip = stripFor(voiceId);
+        if (!strip) return;
+        const step = Number(strip.dataset.step) + delta;
+        const duration = Number(strip.dataset.duration) || 1;
+        if (step + duration <= 0 || step >= steps) return;
+        const midi = Number(strip.dataset.midi);
+        changes.push({ voiceId, step, midi, lane: lanes?.[midi]?.id });
+      }
+    }
+    if (changes.length) sendRollMove(changes);
+  });
   // S/M steer the room's drum mix — all audio renders on the host, so the
   // flag travels as a control; the local paint is optimistic.
   for (const flag of document.querySelectorAll('#sec-guest-drums [data-mix]')) {
@@ -3098,8 +3317,14 @@ export async function createControllerView({ code, name } = {}) {
       socket.sendControl({ drumMixFlag: { mix: flag.dataset.mix, on } });
     });
   }
-  el.instPrev.addEventListener('click', () => cycleGuestInstrument(-1));
-  el.instNext.addEventListener('click', () => cycleGuestInstrument(1));
+  el.instPrev.addEventListener('click', () => {
+    hideDeleteToast();
+    cycleGuestInstrument(-1);
+  });
+  el.instNext.addEventListener('click', () => {
+    hideDeleteToast();
+    cycleGuestInstrument(1);
+  });
   el.instPrev.replaceChildren(chipIcon('prev'));
   el.instNext.replaceChildren(chipIcon('next'));
   const padNotesChip = el.padMode?.querySelector('[data-padmode="notes"]');
@@ -3112,6 +3337,7 @@ export async function createControllerView({ code, name } = {}) {
   paintRollInstrument();
   el.noteClear.addEventListener('click', () => {
     if (!state.audioReady) return;
+    hideDeleteToast();
     socket.sendControl({ loop: 'clear', fromEditor: true, instrument: rollInstrument() });
   });
   // Row-height zoom — the wheel/pinch path to the same rowPx state.
