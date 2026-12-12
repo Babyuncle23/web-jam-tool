@@ -38,7 +38,11 @@ import {
   resolveGesture,
   storedInstrument,
   SAMPLER_INSTRUMENT,
+  isMonoInstrument,
+  EIGHT_PRESET_IDS,
+  EIGHT_PRESET_LABELS,
 } from '../audio/synth.js';
+import { eightPresetIndex } from '../audio/native-synth.js';
 import {
   SAMPLE_BANK,
   PadSampler,
@@ -298,8 +302,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     effects: defaultFxState(),
     levels: defaultLevels(),
     octaves: defaultOctaves(),
-    mute: { pad: false, bass: false, organ: false, kalimba: false, synth: false, drums: false },
-    solo: { pad: false, bass: false, organ: false, kalimba: false, synth: false, drums: false },
+    mute: { pad: false, bass: false, organ: false, kalimba: false, synth: false, '808': false, drums: false },
+    solo: { pad: false, bass: false, organ: false, kalimba: false, synth: false, '808': false, drums: false },
     masterFx: { mode: 'roll', division: '16n', cutoff: 0, hipass: 0, grit: 0, wah: 0, wahSweep: 0, hold: false, dub: 0, dubDiv: '8n', volume: DEFAULT_MASTER_GAIN },
     padMode: 'notes',
     // Every voice id Auto ever wrote — undo can bring a rolled line back, so
@@ -521,7 +525,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   /** Bottom rail of note names: follows key, scale, octave and mode. */
   function syncScaleGrid() {
     const instrument = normalizeInstrument(state.instrument);
-    const chords = state.padMode === 'notes' && state.mode === 'chords' && instrument !== 'bass';
+    const chords = state.padMode === 'notes' && state.mode === 'chords' && !isMonoInstrument(instrument);
     renderer.setScaleGrid({
       columns: padScaleColumns(state.root, state.scale, state.octaves[instrument] ?? defaultOctaves()[instrument]),
       dimmed: chords,
@@ -530,7 +534,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   }
 
   function syncModeChrome() {
-    const bass = state.instrument === 'bass';
+    const bass = isMonoInstrument(state.instrument);
     const fxMode = state.padMode === 'fx';
     const samplerMode = state.padMode === 'sampler';
     const chords = !fxMode && !samplerMode && state.mode === 'chords' && !bass;
@@ -1485,7 +1489,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     for (const [instrument, level] of Object.entries(state.levels)) audio.bus.setLevel(instrument, level);
   }
 
-  const MIX_VOICES = ['pad', 'bass', 'organ', 'kalimba', 'synth', 'drums'];
+  const MIX_VOICES = ['pad', 'bass', 'organ', 'kalimba', 'synth', '808', 'drums'];
 
   function applyMix() {
     if (!audio) return;
@@ -2476,6 +2480,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       card.classList.toggle('is-on', on);
       card.querySelector('[data-instrument]')?.classList.toggle('is-on', on);
     });
+    syncEightPick();
   }
 
   el.hostScreen.querySelector('#mode-row')?.addEventListener('click', (event) => {
@@ -4039,11 +4044,55 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     queueLoopPush();
   }
 
+  /** The 808's timbre chips — card + More sheet share the row. Active chip
+   * tracks state.effects['808'].preset (idx/4 encoding, codec clamps 0..1). */
+  function buildEightPresets() {
+    const wrap = document.createElement('div');
+    wrap.className = 'eight-presets';
+    const active = eightPresetIndex(state.effects['808']?.preset ?? 0.25);
+    EIGHT_PRESET_IDS.forEach((id, idx) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip eight-presets__chip';
+      chip.dataset.preset808 = String(idx);
+      chip.textContent = EIGHT_PRESET_LABELS[id];
+      chip.classList.toggle('is-on', idx === active);
+      chip.addEventListener('click', () => applyEightPreset(idx));
+      wrap.append(chip);
+    });
+    return wrap;
+  }
+
+  /** Preset chips ride the normal effect slot — the value (idx/4) reaches
+   * the voice through the bus's voice-param sink, and goes out to guests
+   * immediately instead of waiting on the ~85 ms patch merge. */
+  function applyEightPreset(idx) {
+    const value = idx / 4;
+    state.effects['808'] = { ...(state.effects['808'] ?? {}), preset: value };
+    audio?.bus.setEffect('808', 'preset', value);
+    queuePatch({ effects: { '808': { preset: value } } });
+    flushPatch();
+    if (!el.fxSheet.hidden && state.fxFor === '808') renderFxSliders();
+    if (state.instrument === '808') renderInstCtl();
+    syncEightPick();
+    log(`808 · ${EIGHT_PRESET_LABELS[EIGHT_PRESET_IDS[idx]] ?? 'preset'}`, 'effect');
+  }
+
+  /** The 808 pick chip carries the active preset as its detail line. */
+  function syncEightPick() {
+    const idx = eightPresetIndex(state.effects['808']?.preset ?? 0.25);
+    const pick = el.instCards?.querySelector('.inst-card[data-card="808"] .inst-card__pick');
+    if (!pick) return;
+    if (!pick.querySelector('.chip-label')) paintIconButton(pick, '808', '808');
+    setIconLabel(pick, '808', EIGHT_PRESET_LABELS[EIGHT_PRESET_IDS[idx]] ?? '808');
+  }
+
   /** Slider rows for one instrument — shared by the More sheet (full) and
    *  the card's inline .inst-ctl (compact: no group heading, short labels,
    *  CSS squeezes the geometry). */
   function buildFxRows(instrument, { compact = false } = {}) {
     const rows = [];
+    if (instrument === '808') rows.push(buildEightPresets());
     const level = clampFx(state.levels[instrument] ?? 1);
     const volumeRow = document.createElement('label');
     volumeRow.className = 'fx-slider';
@@ -4097,6 +4146,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     }
     if (specs.length) {
       for (const spec of specs) {
+        if (spec.hidden) continue;
         const amount = clampFx(state.effects[instrument]?.[spec.id] ?? 0);
         const row = document.createElement('label');
         row.className = 'fx-slider';
@@ -5447,6 +5497,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     audio?.bus.setEffect(instrument, effect.id, level);
     if (state.fxFor === instrument && !el.fxSheet.hidden) renderFxSliders();
     if (state.instrument === instrument) renderInstCtl();
+    if (instrument === '808' && effect.id === 'preset') syncEightPick();
     queuePatch({ effects: { [instrument]: { [effect.id]: level } } });
     log(`${data.name ?? 'guest'} · ${instrument} ${effect.id} ${fxAmountLabel(level)}`, 'effect');
   }

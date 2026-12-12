@@ -28,6 +28,12 @@ export const INSTRUMENT_FX = {
     { id: 'room', label: 'Room' },
     { id: 'chorus', label: 'Chor' },
   ],
+  '808': [
+    { id: 'cutoff', label: 'Cut' },
+    // Preset is a chip row, not a slider — hidden keeps it out of the FX
+    // sheets while the codec/wire path treats it like any other level.
+    { id: 'preset', label: 'Preset', hidden: true },
+  ],
 };
 
 export const DRUM_FX = [
@@ -60,7 +66,8 @@ export const LITE = {
  * and shows no FX controls for them, so both lists are empty there.
  */
 export function instrumentFxSpecs(instrument, lite) {
-  return lite ? [] : INSTRUMENT_FX[instrument] ?? [];
+  if (lite) return INSTRUMENT_FX[instrument]?.filter((spec) => spec.id === 'cutoff') ?? [];
+  return INSTRUMENT_FX[instrument] ?? [];
 }
 
 export function drumFxSpecs(lite) {
@@ -89,6 +96,7 @@ export function defaultFxState() {
     organ: { chorus: 0, room: 1 },
     kalimba: { delay: 0, reverb: 0.5 },
     synth: { room: 0.5, chorus: 0 },
+    '808': { cutoff: 0.5, preset: 0.25 }, // preset = idx/4 → 0.25 is spinz
     drums: { cutoff: 0 },
   };
 }
@@ -97,7 +105,7 @@ export function defaultFxState() {
  *  well under the rest — its stacked chords are the loudest thing in the
  *  mix, and 0.8→0.56 read as only ~3 dB, which ears barely notice. */
 export function defaultLevels() {
-  return { pad: 0.6, bass: 0.8, organ: 0.88, kalimba: 0.88, synth: 0.88 };
+  return { pad: 0.6, bass: 0.8, organ: 0.88, kalimba: 0.88, synth: 0.88, '808': 0.74 };
 }
 
 export function clampFx(value) {
@@ -252,6 +260,7 @@ export function createInstrumentBus(tone, lite) {
     organ: { chorus: 0 },
     kalimba: { delay: 0 },
     synth: { chorus: 0 },
+    '808': {},
   };
   const makeup = {};
   const punch = (instrument) => {
@@ -515,6 +524,11 @@ export function createInstrumentBus(tone, lite) {
   const synthLfo = lazyLfo(synthChorus);
   chain('synth', synthIn, ...[synthChorus].filter(Boolean), makeUp('synth'));
 
+  /** The 808 runs dry: no waveshaper, no sends — its only "effect" is the
+   * voice's own LP, so the chain is a plain input→makeup→audible path. */
+  const eightIn = keep(new tone.Gain(1));
+  chain('808', eightIn, makeUp('808'));
+
   /** Send taps sit after the audible gate: muting a voice also starves its
    * tail, and the send inherits level/makeup/darken like the dry path. */
   const send = (instrument, target) => {
@@ -542,7 +556,15 @@ export function createInstrumentBus(tone, lite) {
     }
   };
 
+  /** Instrument-fx ids that route into the voice, not the bus graph —
+   * TouchSynth registers a sink via bindVoiceParams below. */
+  const voiceParamSinks = {};
+
   const apply = {
+    '808': {
+      cutoff: (amount) => voiceParamSinks['808']?.cutoff?.(amount),
+      preset: (amount) => voiceParamSinks['808']?.preset?.(amount),
+    },
     pad: {
       reverb: (amount) => {
         if (!padSend) return;
@@ -635,7 +657,7 @@ export function createInstrumentBus(tone, lite) {
     },
   };
 
-  const inputs = { pad: padIn, bass: bassIn, organ: organIn, kalimba: kalimbaIn, synth: synthIn };
+  const inputs = { pad: padIn, bass: bassIn, organ: organIn, kalimba: kalimbaIn, synth: synthIn, '808': eightIn };
   const readiness = [roomReverb, hallReverb].filter(Boolean).map((reverb) => reverb.ready ?? Promise.resolve());
 
   /** Last requested amount per effect — a soft-lite park writes 0 to the
@@ -651,8 +673,9 @@ export function createInstrumentBus(tone, lite) {
       const amount = clampFx(value);
       (lastFx[instrument] ??= {})[id] = amount;
       // In soft lite the bass cutoff stays live — every other node keeps its
-      // stored value but stays parked until the rig returns to Full.
-      if (!dynLite || (instrument === 'bass' && id === 'cutoff')) {
+      // stored value but stays parked until the rig returns to Full. The
+      // 808's cut/preset ride the voice itself — no nodes to park, always live.
+      if (!dynLite || instrument === '808' || (instrument === 'bass' && id === 'cutoff')) {
         apply[instrument]?.[id]?.(amount);
       }
       return amount;
@@ -666,11 +689,22 @@ export function createInstrumentBus(tone, lite) {
       dynLite = next;
       for (const [instrument, parts] of Object.entries(apply)) {
         for (const [id, fn] of Object.entries(parts)) {
+          if (instrument === '808') continue;
           if (instrument === 'bass' && id === 'cutoff') continue;
           fn(next ? 0 : lastFx[instrument]?.[id] ?? 0);
         }
       }
       return dynLite;
+    },
+    /** Route an instrument's effect levels into voice parameters (808's Cut
+     * and preset live on the oscillator, not on a bus node). The stored
+     * values apply immediately so a late-binding synth picks up the state. */
+    bindVoiceParams(instrument, handlers) {
+      voiceParamSinks[instrument] = handlers;
+      for (const [id, fn] of Object.entries(handlers)) {
+        const stored = lastFx[instrument]?.[id] ?? defaultFxState()[instrument]?.[id];
+        if (stored !== undefined) fn(stored);
+      }
     },
     setLevel(instrument, value) {
       const amount = clampFx(value);

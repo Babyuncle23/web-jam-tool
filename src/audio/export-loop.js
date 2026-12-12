@@ -28,12 +28,13 @@ const DRUM_NOTES = {
 function drumNotes(kit) {
   return kit === 'kit2' ? { ...DRUM_NOTES, cowbell: 51 } : DRUM_NOTES;
 }
-const INSTRUMENT_CHANNEL = {
+export const INSTRUMENT_CHANNEL = {
   pad: 0,
   bass: 1,
   organ: 2,
   kalimba: 3,
   synth: 4,
+  '808': 5,
 };
 
 export function loopSeconds(bpm, steps) {
@@ -259,7 +260,7 @@ export async function renderLoopAudio(tone, spec) {
       }
     }
     for (const [instrument, level] of Object.entries(spec.levels || {})) bus.setLevel(instrument, level);
-    const voices = ['pad', 'bass', 'organ', 'kalimba', 'synth', 'drums'];
+    const voices = ['pad', 'bass', 'organ', 'kalimba', 'synth', '808', 'drums'];
     const anySolo = voices.some((id) => spec.solo?.[id]);
     for (const id of voices) {
       const heard = !spec.mute?.[id] && (!anySolo || spec.solo?.[id]);

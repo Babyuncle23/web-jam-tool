@@ -51,13 +51,13 @@ try {
         drums.output.connect(drumsFx.input);
         drumsFx.output.connect(dest);
         const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major', lite });
-        for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth']) {
+        for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808']) {
           bus.setLevel(instrument, 0.8);
           for (const [id, amount] of Object.entries(fx[instrument])) bus.setEffect(instrument, id, amount);
         }
         for (const [id, amount] of Object.entries(fx.drums)) drumsFx.setEffect(id, amount);
         const transport = Tone.getTransport();
-        for (const [i, instrument] of ['pad', 'bass', 'organ', 'kalimba', 'synth'].entries()) {
+        for (const [i, instrument] of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808'].entries()) {
           transport.schedule((time) => synth.attack({ id: `t${i}`, instrument, x: 0.5, y: 0.5, mode: 'chords', time }), 0.1 + i * 0.6);
           transport.schedule((time) => synth.release(`t${i}`, time), 3.4);
         }

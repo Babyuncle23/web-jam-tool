@@ -5,7 +5,14 @@
  * Audio nodes are built once in the constructor and reused for every touch.
  */
 import { sampleMode } from './sampler.js';
-import { createNativeVoices } from './native-synth.js';
+import {
+  createNativeVoices,
+  EIGHT_PRESETS,
+  EIGHT_PRESET_IDS,
+  eightCutScale,
+  eightPresetIndex,
+} from './native-synth.js';
+export { EIGHT_PRESET_IDS, EIGHT_PRESET_LABELS } from './native-synth.js';
 
 
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -30,10 +37,11 @@ export const PLAY_MODES = ['single', 'chords'];
  * thin without the lift, and organ chords stack several voices into a loud
  * block so they get trimmed.
  */
-const MODE_VELOCITY = {
+export const MODE_VELOCITY = {
   pad: { chords: 0.57, single: 1.18 },
   kalimba: { single: 1.3, chords: 0.68 },
   organ: { chords: 0.7 },
+  '808': { single: 1.0 },
 };
 
 export const INSTRUMENTS = [
@@ -42,6 +50,7 @@ export const INSTRUMENTS = [
   { id: 'organ', label: 'Organ' },
   { id: 'kalimba', label: 'Kalimba' },
   { id: 'synth', label: 'Synth' },
+  { id: '808', label: '808' },
 ];
 
 export const INSTRUMENT_COLORS = {
@@ -50,8 +59,13 @@ export const INSTRUMENT_COLORS = {
   organ: '#3d6f9a',
   kalimba: '#e0a12e',
   synth: '#6b4423',
+  '808': '#d63384',
   sampler: '#7c53b8',
 };
+
+/** Mono-stack instruments: single-mode only, one gliding voice each. */
+const MONO_INSTRUMENT_IDS = new Set(['bass', '808']);
+export const isMonoInstrument = (id) => MONO_INSTRUMENT_IDS.has(id);
 
 export const INSTRUMENT_IDS = INSTRUMENTS.map((item) => item.id);
 
@@ -68,6 +82,7 @@ export function defaultOctaves() {
     organ: DEFAULT_OCTAVE,
     kalimba: DEFAULT_OCTAVE + 1,
     synth: DEFAULT_OCTAVE + 1,
+    '808': DEFAULT_OCTAVE - 1,
   };
 }
 
@@ -375,7 +390,7 @@ export function resolveGesture({
       ? EXTENSION_DEGREES[extension].map((offset) => scaleDegreeToMidi(rootMidi, scale, degreeValue + offset))
       : [harmonicRoot];
 
-  const bass = safeInstrument === 'bass';
+  const bass = isMonoInstrument(safeInstrument);
   const placements = bass ? [{ midi: harmonicRoot }] : harmonicMidis.map((midi) => ({ midi }));
 
   const soundingMidis = placements.map((note) => note.midi);
@@ -402,7 +417,7 @@ export function resolveGesture({
 
 /** Scale degrees of a chord, root first. Bass and single notes stay one degree. */
 export function chordToneDegrees(gesture) {
-  if (!gesture || gesture.instrument === 'bass' || gesture.mode !== 'chords') {
+  if (!gesture || isMonoInstrument(gesture.instrument) || gesture.mode !== 'chords') {
     return [gesture?.degree ?? 0];
   }
   const offsets = EXTENSION_DEGREES[gesture.extension] ?? EXTENSION_DEGREES.triad;
@@ -631,6 +646,149 @@ function createMonoVoice(tone, SynthClass, options, destination) {
 }
 
 /**
+ * 808 voice on the Full backend — Tone.MonoSynth mirrors the native voice:
+ * per-preset wave/LP/envelope, pitch drop on fresh attacks only, and true
+ * legato glide (no envelope retrigger) while the preset's `legato` flag is
+ * set. The legato release is deferred ~20 ms so a same-breath re-attack
+ * cancels the decay instead of killing the tail.
+ */
+function createEightVoice(tone, destination) {
+  const gate = new tone.Gain(1);
+  gate.connect(destination);
+  let presetId = 'spinz';
+  let preset = EIGHT_PRESETS[presetId];
+  let cutScale = 1;
+  /** Preset gain rides the output volume — same trim semantic as the
+   * native voice's env-peak multiplier. −3.5 dB is the calibrated spinz
+   * level (bus peak ≈ −7.4 dBFS, RMS ≈ a bass note). */
+  const volDb = () => -3.5 + 20 * Math.log10(preset.gain);
+  const synth = new tone.MonoSynth({
+    oscillator: { type: 'custom', partials: preset.partials },
+    envelope: { attack: preset.env[0], decay: preset.env[1], sustain: preset.env[2], release: preset.env[3] },
+    filter: { type: 'lowpass', rolloff: -12, Q: preset.lp[2] },
+    filterEnvelope: {
+      attack: 0.001,
+      decay: Math.max(0.04, preset.tau * 4),
+      sustain: 0,
+      release: preset.env[3],
+      baseFrequency: preset.lp[0],
+      octaves: Math.log2(preset.lp[1]),
+    },
+    portamento: preset.port,
+    volume: volDb(),
+  });
+  synth.connect(gate);
+  let on = false;
+  let stopping = false;
+  let lastAttack = 0;
+  let lastReleaseAt = -Infinity;
+  const applyLp = () => {
+    synth.filterEnvelope.baseFrequency = preset.lp[0] * cutScale;
+    synth.filter.Q.value = preset.lp[2];
+  };
+  const pitchDrop = (at) => {
+    const d = synth.oscillator.detune;
+    if (!d?.setTargetAtTime) return;
+    d.cancelScheduledValues(at);
+    d.setValueAtTime(preset.detune, at);
+    d.setTargetAtTime(0, at, preset.tau);
+  };
+  const holdDrop = (at) => {
+    const d = synth.oscillator.detune;
+    if (!d?.setValueAtTime) return;
+    d.cancelScheduledValues(at);
+    d.setValueAtTime(0, at);
+  };
+  const glideTo = (frequency, at) => {
+    const f = synth.oscillator.frequency;
+    f.setTargetAtTime(frequency, at, Math.max(0.001, preset.port / 3));
+  };
+  return {
+    kind: 'mono',
+    get preset() {
+      return presetId;
+    },
+    get legato() {
+      return preset.legato;
+    },
+    trigger(frequencies, time, velocity) {
+      const when = floorTime(tone, time, synth);
+      const frequency = frequencies.find((value) => value > 0);
+      if (!(frequency > 0)) return;
+      lastAttack = Math.max(when, lastAttack + 0.0001);
+      const at = lastAttack;
+      if (preset.legato && on && !stopping) {
+        glideTo(frequency, at);
+        holdDrop(at);
+      } else {
+        const resume = preset.legato && stopping && at - lastReleaseAt < 0.02;
+        try {
+          synth.triggerAttack(frequency, at, velocity);
+        } catch {
+          synth.oscillator.frequency.value = frequency;
+        }
+        if (resume) holdDrop(at);
+        else pitchDrop(at);
+      }
+      on = true;
+      stopping = false;
+    },
+    release(_frequencies, time) {
+      if (!on) return;
+      const at = Math.max(floorTime(tone, time, synth), lastAttack + 0.0005);
+      synth.triggerRelease(preset.legato ? at + 0.02 : at);
+      on = false;
+      stopping = true;
+      lastReleaseAt = at;
+    },
+    silence() {
+      if (!on) return;
+      try {
+        synth.triggerRelease(Math.max(tone.immediate(), lastAttack + 0.0005));
+      } catch {
+        // The oscillator had already stopped.
+      }
+      on = false;
+      stopping = false;
+    },
+    setPreset(value) {
+      const idx = eightPresetIndex(value);
+      const id = EIGHT_PRESET_IDS[idx];
+      if (!id) return;
+      presetId = id;
+      preset = EIGHT_PRESETS[id];
+      const at = tone.now() + 0.002;
+      if (on && !stopping) {
+        gate.gain.setTargetAtTime(0.15, at, 0.004);
+        gate.gain.setTargetAtTime(1, at + 0.012, 0.004);
+      }
+      try {
+        synth.oscillator.partials = preset.partials;
+      } catch {
+        synth.oscillator.type = 'sine';
+      }
+      synth.portamento = preset.port;
+      synth.envelope.attack = preset.env[0];
+      synth.envelope.decay = preset.env[1];
+      synth.envelope.sustain = preset.env[2];
+      synth.envelope.release = preset.env[3];
+      synth.filterEnvelope.octaves = Math.log2(preset.lp[1]);
+      synth.volume.value = volDb();
+      applyLp();
+    },
+    setCutoff(value) {
+      cutScale = eightCutScale(value);
+      applyLp();
+    },
+    warmUp() {},
+    dispose() {
+      synth.dispose();
+      gate.dispose();
+    },
+  };
+}
+
+/**
  * One voice per held finger note. A new pitch retriggers that finger, and a
  * slot is free the moment it is released — not when its tail ends — so a
  * slide can never outrun the pool the way a Tone.PolySynth does (its voices
@@ -853,11 +1011,8 @@ export class TouchSynth {
   #ownerGen = new Map();
   /** @type {Map<string, { instrument: string, frequencies: number[], midis: number[], rootMidi: number, degree: number, direction: string, y: number, chordGroup?: string, owner: string, kind: string, gen: number, attackedAt: number, deadlineSteps: number|null }>} */
   #active = new Map();
-  /** Bass notes that are still held. A shorter note can cover a longer one; the longer one stays here. */
-  #bassNotes = new Map();
-  /** Id of the bass note currently driving the mono oscillator. */
-  #bassLead = null;
-  #bassSerial = 0;
+  /** Held notes per mono instrument. A shorter note can cover a longer one; the longer one stays here. */
+  #mono = new Map();
   /** Chord fingers already cut by a newer chord. A slide inside that same chord must not restart it. */
   #chopped = new Map();
 
@@ -934,7 +1089,14 @@ export class TouchSynth {
         inputs.synth,
         poly.synth,
       ),
+      '808': createEightVoice(this.#tone, inputs['808']),
     };
+    // Cut/preset ride the bus's effect path but drive voice parameters —
+    // no extra nodes: the sink reaches the live oscillator directly.
+    this.#bus?.bindVoiceParams?.('808', {
+      cutoff: (v) => this.#voices['808']?.setCutoff?.(v),
+      preset: (v) => this.#voices['808']?.setPreset?.(v),
+    });
     this.#root = root;
     this.#octave = octave;
     this.#octaves = defaultOctaves();
@@ -1083,35 +1245,46 @@ export class TouchSynth {
   }
 
   #isChord(gesture) {
-    return gesture?.mode === 'chords' && gesture.instrument !== 'bass' && gesture.frequencies?.length > 1;
+    return gesture?.mode === 'chords' && !isMonoInstrument(gesture.instrument) && gesture.frequencies?.length > 1;
   }
 
-  #bassList() {
+  #monoState(instrument) {
+    let s = this.#mono.get(instrument);
+    if (!s) {
+      s = { notes: new Map(), lead: null, serial: 0 };
+      this.#mono.set(instrument, s);
+    }
+    return s;
+  }
+
+  #monoList(instrument) {
     const notes = [];
-    for (const [id, note] of this.#bassNotes) notes.push({ id, ...note });
+    for (const [id, note] of this.#monoState(instrument).notes) notes.push({ id, ...note });
     return notes;
   }
 
-  /** Take the mono bass oscillator. Other held bass notes stay in the map. */
-  #bassTake(id, frequencies, velocity, until, when) {
-    this.#bassSerial += 1;
+  /** Take the instrument's mono oscillator. Other held notes stay in the map. */
+  #monoTake(instrument, id, frequencies, velocity, until, when) {
+    const s = this.#monoState(instrument);
+    s.serial += 1;
     const end = Number.isFinite(Number(until)) ? Number(until) : Infinity;
-    this.#bassNotes.set(id, { frequencies, velocity, until: end, seq: this.#bassSerial });
-    this.#bassLead = id;
-    this.#voices.bass.trigger(frequencies, when, velocity);
+    s.notes.set(id, { frequencies, velocity, until: end, seq: s.serial });
+    s.lead = id;
+    this.#voices[instrument].trigger(frequencies, when, velocity);
   }
 
-  /** After the lead bass note stops, sound the held note that ends latest, or go quiet. */
-  #bassFallback(when) {
-    const nextId = bassResumeId(this.#bassList(), when);
+  /** After the lead note stops, sound the held note that ends latest, or go quiet. */
+  #monoFallback(instrument, when) {
+    const s = this.#monoState(instrument);
+    const nextId = bassResumeId(this.#monoList(instrument), when);
     if (!nextId) {
-      this.#bassLead = null;
-      this.#voices.bass.release([], when);
+      s.lead = null;
+      this.#voices[instrument].release([], when);
       return;
     }
-    const note = this.#bassNotes.get(nextId);
-    this.#bassLead = nextId;
-    this.#voices.bass.trigger(note.frequencies, when, note.velocity);
+    const note = s.notes.get(nextId);
+    s.lead = nextId;
+    this.#voices[instrument].trigger(note.frequencies, when, note.velocity);
   }
 
   /** Cut one chord voice without its long release tail. */
@@ -1183,11 +1356,11 @@ export class TouchSynth {
       });
       return gesture;
     }
-    if (gesture.instrument === 'bass') {
+    if (isMonoInstrument(gesture.instrument)) {
       const mine = this.#active.get(id);
-      if (mine && mine.instrument !== 'bass') this.release(id, when);
+      if (mine && !isMonoInstrument(mine.instrument)) this.release(id, when);
       const velocity = this.#velocity(gesture, touch.y);
-      this.#bassTake(id, gesture.frequencies, velocity, touch.until, when);
+      this.#monoTake(gesture.instrument, id, gesture.frequencies, velocity, touch.until, when);
       this.#active.set(id, {
         instrument: gesture.instrument,
         frequencies: gesture.frequencies,
@@ -1243,14 +1416,18 @@ export class TouchSynth {
     if (!current) return this.attack(touch);
     const sameNotes = current.instrument === gesture.instrument && samePitchSet(current.frequencies, gesture.frequencies);
     if (sameNotes) return gesture;
-    if (gesture.instrument === 'bass' && current.instrument === 'bass' && this.#bassNotes.has(id)) {
+    if (
+      isMonoInstrument(gesture.instrument) &&
+      current.instrument === gesture.instrument &&
+      this.#monoState(gesture.instrument).notes.has(id)
+    ) {
       const when = touch.time ?? this.#tone.immediate();
       const velocity = this.#velocity(gesture, touch.y);
-      const held = this.#bassNotes.get(id);
+      const held = this.#monoState(gesture.instrument).notes.get(id);
       held.frequencies = gesture.frequencies;
       held.velocity = velocity;
       this.#active.set(id, {
-        instrument: 'bass',
+        instrument: gesture.instrument,
         frequencies: gesture.frequencies,
         midis: gesture.soundingMidis,
         rootMidi: gesture.harmonicRoot,
@@ -1263,7 +1440,8 @@ export class TouchSynth {
         attackedAt: current.attackedAt,
         deadlineSteps: current.deadlineSteps,
       });
-      if (this.#bassLead === id) this.#voices.bass.trigger(gesture.frequencies, when, velocity);
+      const mono = this.#monoState(gesture.instrument);
+      if (mono.lead === id) this.#voices[gesture.instrument].trigger(gesture.frequencies, when, velocity);
       return gesture;
     }
     return this.attack(touch);
@@ -1274,7 +1452,7 @@ export class TouchSynth {
     const active = this.#active.get(id);
     this.#chopped.delete(id);
     if (!active) return false;
-    if (active.instrument === 'bass') return this.release(id, time);
+    if (isMonoInstrument(active.instrument)) return this.release(id, time);
     const when = time ?? this.#tone.immediate();
     const voice = this.#voices[active.instrument];
     if (voice?.choke) voice.choke(active.frequencies, when, id);
@@ -1288,14 +1466,15 @@ export class TouchSynth {
     this.#chopped.delete(id);
     const active = this.#active.get(id);
     if (!active) {
-      this.#bassNotes.delete(id);
+      for (const s of this.#mono.values()) s.notes.delete(id);
       return false;
     }
     const when = time ?? this.#tone.immediate();
-    if (active.instrument === 'bass') {
+    if (isMonoInstrument(active.instrument)) {
+      const mono = this.#monoState(active.instrument);
       this.#active.delete(id);
-      this.#bassNotes.delete(id);
-      if (this.#bassLead === id) this.#bassFallback(when);
+      mono.notes.delete(id);
+      if (mono.lead === id) this.#monoFallback(active.instrument, when);
       return true;
     }
     this.#voices[active.instrument]?.release(active.frequencies, when, id);
@@ -1307,7 +1486,7 @@ export class TouchSynth {
   /** Drop every voice whose id starts with `prefix` (a guest disconnecting, for example). */
   releaseMatching(prefix, time) {
     const when = time ?? this.#tone.immediate();
-    let bassLeadCleared = false;
+    const leadCleared = new Set();
     const touched = new Set();
     for (const id of [...this.#active.keys()]) {
       if (!String(id).startsWith(prefix)) continue;
@@ -1315,11 +1494,12 @@ export class TouchSynth {
       if (active?.owner !== undefined) this.bumpGen(active.owner);
       this.#active.delete(id);
       this.#chopped.delete(id);
-      if (active?.instrument === 'bass') {
-        this.#bassNotes.delete(id);
-        if (this.#bassLead === id) {
-          this.#bassLead = null;
-          bassLeadCleared = true;
+      if (isMonoInstrument(active?.instrument)) {
+        const mono = this.#monoState(active.instrument);
+        mono.notes.delete(id);
+        if (mono.lead === id) {
+          mono.lead = null;
+          leadCleared.add(active.instrument);
         }
         continue;
       }
@@ -1327,7 +1507,7 @@ export class TouchSynth {
       if (active?.instrument) touched.add(active.instrument);
     }
     for (const inst of touched) this.#noteVoiceActivity(inst);
-    if (bassLeadCleared) this.#bassFallback(when);
+    for (const inst of leadCleared) this.#monoFallback(inst, when);
   }
 
   releaseAll() {
@@ -1342,8 +1522,7 @@ export class TouchSynth {
   silence() {
     for (const active of this.#active.values()) this.bumpGen(active.owner);
     this.#active.clear();
-    this.#bassNotes.clear();
-    this.#bassLead = null;
+    this.#mono.clear();
     this.#chopped.clear();
     for (const voice of Object.values(this.#voices)) voice.silence?.();
     for (const inst of Object.keys(this.#voices)) this.#noteVoiceActivity(inst);
@@ -1425,6 +1604,11 @@ export class TouchSynth {
     }
     this.#voices.pad?.setRelease?.(lite ? 1.4 : 2.2);
     return lite;
+  }
+
+  /** Drill preset rides the live osc — same-step on+up must keep it gliding. */
+  eightGlides() {
+    return this.#voices['808']?.legato === true;
   }
 
   dispose() {
@@ -2236,9 +2420,9 @@ export class PerformanceRecorder {
   }
 
   #chordDegrees(event, gesture) {
-    if (event.mode !== 'chords' || normalizeInstrument(event.instrument) === 'bass') return null;
+    if (event.mode !== 'chords' || isMonoInstrument(normalizeInstrument(event.instrument))) return null;
     const heard = gesture ?? (typeof this.#synth.describe === 'function' ? this.#synth.describe(event) : null);
-    if (!heard || heard.mode !== 'chords' || heard.instrument === 'bass') return null;
+    if (!heard || heard.mode !== 'chords' || isMonoInstrument(heard.instrument)) return null;
     const degrees = chordToneDegrees(heard);
     return degrees.length > 1 ? degrees : null;
   }
@@ -2561,8 +2745,20 @@ export class PerformanceRecorder {
     // 'up' events always perform before 'on' events on the same step: an
     // on-before-up ordering on the shared mono bass would release the NEW
     // attack 0.5 ms after it fired. Bucket order inside each class is kept.
+    // Exception: a legato 808 (drill) flips it — its 'on' glides the still-
+    // held mono voice, then the old note's 'up' only frees the stack slot.
+    const gliding = this.#synth.eightGlides?.() === true;
+    for (const event of events) {
+      if (event.type !== 'up' && gliding && normalizeInstrument(event.instrument) === '808') {
+        this.#perform(event, time);
+      }
+    }
     for (const event of events) if (event.type === 'up') this.#perform(event, time);
-    for (const event of events) if (event.type !== 'up') this.#perform(event, time);
+    for (const event of events) {
+      if (event.type !== 'up' && !(gliding && normalizeInstrument(event.instrument) === '808')) {
+        this.#perform(event, time);
+      }
+    }
   }
 
   /** Schedule the loop again after the audio clock was parked. */
@@ -2575,9 +2771,9 @@ export class PerformanceRecorder {
     this.#syncTick();
   }
 
-  /** Audio-clock time when this bass strip ends, matching the roll length. */
-  #bassUntil(event, time) {
-    if (normalizeInstrument(event.instrument) !== 'bass') return undefined;
+  /** Audio-clock time when this mono strip ends, matching the roll length. */
+  #monoUntil(event, time) {
+    if (!isMonoInstrument(normalizeInstrument(event.instrument))) return undefined;
     return time + this.#eventUntilSteps(event) * this.stepSeconds;
   }
 
@@ -2678,7 +2874,7 @@ export class PerformanceRecorder {
       degree: event.degree,
       midi: event.midi,
       time,
-      until: this.#bassUntil(event, time),
+      until: this.#monoUntil(event, time),
       untilSteps: this.#eventUntilSteps(event),
       chordGroup: event.group || undefined,
     });

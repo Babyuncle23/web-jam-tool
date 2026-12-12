@@ -136,7 +136,7 @@ await page.evaluate(() => {
 });
 
 const results = [];
-for (const instrument of ['pad', 'organ', 'kalimba', 'synth']) {
+for (const instrument of ['pad', 'organ', 'kalimba', 'synth', '808']) {
   await page.evaluate((id) => {
     document.querySelector(`#instrument-row [data-instrument="${id}"]`)?.click();
   }, instrument);

@@ -7,53 +7,45 @@
  * AudioContext at all. On iOS `navigator.audioSession.type = 'playback'`
  * opts the session out of silent-switch muting before the context exists.
  *
- * A small static voice pool keeps the guest phone cool: twelve permanent
- * Osc → Lowpass → Gain chains sit at gain 0, attacks only write envelopes.
- * Lane-preview clicks share the pool — every voice carries
- * `source: 'live'|'loop'` and the steal order (free → oldest loop →
- * oldest live) means a preview blip never cuts the player's own held
- * chords.
+ * Voice parity: Cue, Hard-Lite and Full share the same factories —
+ * native-synth.js createNativeVoices runs here on raw per-instrument input
+ * gains (the bus the host would use), so every instrument sounds the same
+ * on all three tiers. A zero-latency soft clip guards the sum of stacked
+ * chords, then a single master gain lands Cue loudness on the Hard-Lite
+ * mix level. 808 mono notes ride the same mono-stack rules TouchSynth
+ * uses (lead = latest finger, covered notes wait underneath).
  */
 
-const VOICE_COUNT = 12;
-const MASTER_GAIN = 0.38;
-const VOICE_GAIN = 0.18;
+import { createNativeVoices } from './native-synth.js';
+import { defaultLevels, clampFx } from './effects.js';
+
+const MASTER_GAIN = 0.64;
 const CLICK_GAIN = 0.07;
-/** Attack ramps long enough to avoid clicks but short enough to feel live. */
-const STEAL_CHOKE_S = 0.008;
-
-/**
- * The five instruments the host offers, flattened to one-osc-per-voice
- * approximations. `wave` names a prebuilt PeriodicWave (organ is the 1+2+3
- * partial set); `type` is the OscillatorType fallback when createPeriodicWave
- * is unavailable. Kalimba is percussive — its release is a decay, not a gate.
- */
-const PROFILES = {
-  pad: { wave: 'triangle', type: 'triangle', lp: 950, attack: 0.035, release: 0.35 },
-  bass: { wave: 'triangle', type: 'triangle', lp: 350, attack: 0.012, release: 0.11 },
-  organ: { wave: 'organ', type: 'triangle', lp: 6000, attack: 0.006, release: 0.08 },
-  kalimba: { wave: 'sine', type: 'sine', lp: 7000, attack: 0.004, release: 0.3, percussive: true },
-  synth: { wave: 'sawtooth', type: 'sawtooth', lp: 1800, attack: 0.008, release: 0.14 },
-};
 
 /** Step length of a queued sampler hit when no audio stands in for it. */
 const CLICK_TAIL_S = 0.12;
+const MONO_IDS = ['bass', '808'];
+const monoIds = new Set(MONO_IDS);
 
 /**
  * @param {{ AudioContextClass?: object, nav?: object, doc?: object }} [opts]
  *   Injection seams for the Node unit test — production callers pass nothing.
  */
-export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
+export function createCueSynth({ AudioContextClass, nav, doc, ctxArgs } = {}) {
   const NAV = () => nav ?? (typeof navigator === 'undefined' ? null : navigator);
   const DOC = () => doc ?? (typeof document === 'undefined' ? null : document);
 
   let ctx = null;
   let master = null;
-  let waves = null;
-  /** Diagnostic counter for tests — every consumed voice increments it. */
+  let voiceSet = null;
+  /** Diagnostic counter for tests — every consumed attack increments it. */
   let attacks = 0;
-  const voices = [];
   const listeners = [];
+  /** id → { instrument, freqs, source, startedAt, until } — every held note. */
+  const held = new Map();
+  /** instrument → Map(id → {freqs, until, seq}) for mono instruments. */
+  const monoHeld = new Map(MONO_IDS.map((id) => [id, new Map()]));
+  let monoSeq = 0;
 
   function build() {
     if (ctx) return ctx;
@@ -65,61 +57,39 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
     } catch {
       /* Engines that expose the key but reject the setter — carry on. */
     }
-    ctx = new AC({ latencyHint: 'interactive' });
+    // ctxArgs lets tests/probes inject an OfflineAudioContext dict.
+    ctx = new AC(ctxArgs ?? { latencyHint: 'interactive' });
+    // voice inputs → sum → zero-latency soft clip → master → destination.
+    const sum = ctx.createGain();
+    const clip = ctx.createWaveShaper();
+    const curve = new Float32Array(256);
+    for (let i = 0; i < curve.length; i += 1) {
+      const x = (i / (curve.length - 1)) * 2 - 1;
+      curve[i] = Math.tanh(x * 1.4) / Math.tanh(1.4);
+    }
+    clip.curve = curve;
+    clip.oversample = 'none';
     master = ctx.createGain();
     master.gain.value = MASTER_GAIN;
+    sum.connect(clip);
+    clip.connect(master);
     master.connect(ctx.destination);
-    if (ctx.createPeriodicWave) {
-      // Every oscillator gets a PeriodicWave — once a voice played 'organ'
-      // its `type` field stops mattering, so all waveforms go the uniform way.
-      const wave = (real, imag) => ctx.createPeriodicWave(Float32Array.from(real), Float32Array.from(imag));
-      const sawReal = [0];
-      const sawImag = [0];
-      for (let n = 1; n <= 12; n += 1) {
-        sawReal.push(0);
-        sawImag.push((n % 2 ? 1 : -1) / n);
-      }
-      const triReal = [];
-      const triImag = [];
-      for (let k = 0; k < 6; k += 1) {
-        const n = 2 * k + 1;
-        while (triReal.length <= n) {
-          triReal.push(0);
-          triImag.push(0);
-        }
-        triImag[n] = (k % 2 ? -1 : 1) / (n * n);
-      }
-      waves = {
-        sine: wave([0, 0], [0, 1]),
-        triangle: wave(triReal, triImag),
-        sawtooth: wave(sawReal, sawImag),
-        organ: wave([0, 0, 0, 0], [0, 1, 0.6, 0.35]),
-      };
+    const levels = defaultLevels();
+    const inputs = {};
+    for (const id of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808']) {
+      const input = ctx.createGain();
+      input.gain.value = levels[id] ?? 0.8;
+      input.connect(sum);
+      inputs[id] = input;
     }
-    for (let i = 0; i < VOICE_COUNT; i += 1) {
-      const osc = ctx.createOscillator();
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.Q.value = 0.5;
-      const gain = ctx.createGain();
-      gain.gain.value = 0;
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(master);
-      osc.start();
-      voices.push({
-        osc,
-        filter,
-        gain,
-        active: false,
-        id: '',
-        instrument: 'pad',
-        source: 'loop',
-        startedAt: 0,
-        releaseAt: Infinity,
-        freeAt: 0,
-      });
-    }
+    const facade = {
+      getContext: () => ({
+        rawContext: ctx,
+        isOffline: typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext,
+      }),
+      immediate: () => ctx.currentTime,
+    };
+    voiceSet = createNativeVoices(facade, inputs, { pad: 6, organ: 6, kalimba: 5, synth: 5 });
     const onVisibility = () => {
       if (DOC()?.visibilityState === 'hidden') {
         // A frozen tab may never deliver the finger-up — held live voices
@@ -177,67 +147,43 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
     return true;
   }
 
-  const free = (voice, now) => !voice.active || voice.freeAt <= now;
+  const velocityOf = (y) => 0.35 + 0.55 * clampFx(y ?? 0.55);
 
-  /**
-   * Steal order per spec: a free voice first, else the OLDEST loop voice,
-   * and only when no loop voice exists the oldest live one — the player's
-   * fingers outrank preview clicks in every fight for the pool.
-   */
-  function takeVoice(now) {
-    for (const voice of voices) {
-      if (free(voice, now)) return voice;
-    }
-    let best = null;
-    for (const voice of voices) {
-      if (voice.source === 'loop' && (!best || voice.startedAt < best.startedAt)) best = voice;
-    }
-    if (!best) {
-      for (const voice of voices) {
-        if (voice.source === 'live' && (!best || voice.startedAt < best.startedAt)) best = voice;
-      }
-    }
-    return best ?? null;
+  /** Latest finger on a mono instrument wins; covered notes stay underneath
+   * and resume when the lead lifts — same rule as TouchSynth's stack. */
+  function monoAttack(id, instrument, freqs, t, velocity, until) {
+    const stack = monoHeld.get(instrument);
+    monoSeq += 1;
+    stack.set(id, { freqs, until: until ?? Infinity, seq: monoSeq });
+    voiceSet.voices[instrument].trigger(freqs, t, velocity);
   }
 
-  /**
-   * Write an attack onto a voice — the same code serves live touches (when =
-   * now, no dur) and scheduled notes (future when + dur), so the pool
-   * bookkeeping and envelopes are identical. No cancelAndHoldAtTime: Firefox
-   * lacks it; cancel → setValueAtTime → ramps says the same thing.
-   */
-  function startVoice(voice, { id, freq, profile, instrument, at, dur, source, gainMul }) {
-    const osc = voice.osc;
-    osc.frequency.cancelScheduledValues(at);
-    osc.frequency.setValueAtTime(freq, at);
-    if (waves && profile.wave && waves[profile.wave]) osc.setPeriodicWave(waves[profile.wave]);
-    else if (profile.type) osc.type = profile.type;
-    voice.filter.frequency.cancelScheduledValues(at);
-    voice.filter.frequency.setValueAtTime(profile.lp, at);
-    const g = voice.gain.gain;
-    const peak = Math.max(0.0001, VOICE_GAIN * gainMul);
-    g.cancelScheduledValues(at);
-    g.setValueAtTime(0.0001, at);
-    g.linearRampToValueAtTime(peak, at + profile.attack);
-    if (profile.percussive) {
-      g.setTargetAtTime(0.0001, at + profile.attack, profile.release / 3);
-      voice.releaseAt = at;
-      voice.freeAt = at + profile.attack + profile.release * 2;
-    } else if (dur != null) {
-      const end = Math.max(at + 0.03, at + dur);
-      g.setValueAtTime(peak, end);
-      g.linearRampToValueAtTime(0.0001, end + profile.release);
-      voice.releaseAt = end;
-      voice.freeAt = end + profile.release + 0.02;
-    } else {
-      voice.releaseAt = Infinity;
-      voice.freeAt = Infinity;
+  function monoRelease(id, instrument, t) {
+    const stack = monoHeld.get(instrument);
+    const entry = stack.get(id);
+    if (!entry) return false;
+    stack.delete(id);
+    const voice = voiceSet.voices[instrument];
+    let lead = null;
+    let leadSeq = -1;
+    for (const [otherId, note] of stack) {
+      if ((note.until ?? Infinity) <= t) {
+        stack.delete(otherId);
+        continue;
+      }
+      if (note.seq > leadSeq) {
+        leadSeq = note.seq;
+        lead = note;
+      }
     }
-    voice.id = id ?? '';
-    voice.instrument = instrument;
-    voice.source = source;
-    voice.startedAt = at;
-    voice.active = true;
+    if (!lead) {
+      voice.release([], t);
+      return true;
+    }
+    // Only a released LEAD re-sounds what's underneath; a covered note
+    // lifting leaves the live glide alone.
+    if (!stack.size || entry.seq > lead.seq) voice.trigger(lead.freqs, t, lead.velocity ?? 0.65);
+    return true;
   }
 
   /**
@@ -245,43 +191,63 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
    * `gainMul` attenuates it under live fingers.
    * Returns the number of voices the attack consumed (0 while suspended).
    */
-  function attack({ id, frequencies, instrument = 'pad', source = 'live', when, dur, gainMul = 1 }) {
-    if (!ctx || ctx.state !== 'running') return 0;
-    const profile = PROFILES[instrument] ?? PROFILES.pad;
+  const offlineCtx = () =>
+    typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext;
+
+  function attack({ id, frequencies, instrument = 'pad', source = 'live', when, dur, gainMul = 1, y }) {
+    if (!ctx || (ctx.state !== 'running' && !offlineCtx())) return 0;
+    const freqs = (frequencies || []).filter((freq) => freq > 0);
+    if (!freqs.length) return 0;
     const t = Math.max(Number(when) || 0, ctx.currentTime);
-    let used = 0;
-    for (const freq of frequencies || []) {
-      if (!(freq > 0)) continue;
-      const voice = takeVoice(t, source);
-      if (!voice) break;
-      startVoice(voice, { id, freq, profile, instrument, at: t, dur, source, gainMul });
-      used += 1;
+    const voice = voiceSet?.voices[instrument];
+    if (!voice) return 0;
+    const velocity = velocityOf(y) * gainMul;
+    if (monoIds.has(instrument)) {
+      monoAttack(id, instrument, freqs, t, velocity, dur != null ? t + Math.max(0.03, dur) : Infinity);
+      if (dur != null) voice.release(freqs, t + Math.max(0.03, dur));
+    } else {
+      voice.trigger(freqs, t, velocity, { id: id ?? 'cue' });
+      if (dur != null) voice.release(freqs, t + Math.max(0.03, dur), id ?? 'cue');
     }
-    attacks += used;
-    return used;
+    held.set(id ?? 'cue', { instrument, freqs, source, startedAt: t, until: dur != null ? t + dur : Infinity });
+    attacks += freqs.length;
+    return freqs.length;
+  }
+
+  /** Finger slide on a mono instrument glides the live voice (drill keeps
+   * the envelope up); poly instruments keep release+attack. */
+  function move({ id, frequencies, instrument = 'pad', y }) {
+    if (!ctx || (ctx.state !== 'running' && !offlineCtx())) return false;
+    const freqs = (frequencies || []).filter((freq) => freq > 0);
+    if (!freqs.length) return false;
+    const t = ctx.currentTime;
+    if (monoIds.has(instrument)) {
+      const stack = monoHeld.get(instrument);
+      const entry = stack?.get(id);
+      if (!entry) return attack({ id, frequencies, instrument, y }) > 0;
+      entry.freqs = freqs;
+      const isLead = [...stack.keys()].at(-1) === id;
+      if (isLead) voiceSet.voices[instrument].trigger(freqs, t, velocityOf(y));
+      return true;
+    }
+    release(id);
+    return attack({ id, frequencies, instrument, y }) > 0;
   }
 
   /**
-   * Finger-up: release every still-held voice with this id. Scheduled loop
-   * notes (finite releaseAt) end on their own clock — a release call must
-   * never reach into their envelope.
+   * Finger-up: release the voice(s) this id holds. Scheduled loop notes
+   * (finite `until`) end on their own clock — a release call must never
+   * reach into their envelope.
    */
   function release(id, { when } = {}) {
     if (!ctx) return 0;
     const t = Math.max(Number(when) || 0, ctx.currentTime);
-    let ended = 0;
-    for (const voice of voices) {
-      if (!voice.active || voice.id !== id || voice.releaseAt !== Infinity) continue;
-      const profile = PROFILES[voice.instrument] ?? PROFILES.pad;
-      const g = voice.gain.gain;
-      g.cancelScheduledValues(t);
-      g.setValueAtTime(Math.max(0.0001, g.value), t);
-      g.setTargetAtTime(0.0001, t, Math.max(0.01, profile.release / 3));
-      voice.releaseAt = t;
-      voice.freeAt = t + profile.release + 0.05;
-      ended += 1;
-    }
-    return ended;
+    const note = held.get(id);
+    if (!note || note.until !== Infinity) return 0;
+    held.delete(id);
+    if (monoIds.has(note.instrument)) return monoRelease(id, note.instrument, t) ? 1 : 0;
+    voiceSet?.voices[note.instrument]?.release(note.freqs, t, id);
+    return 1;
   }
 
   /** Fast-release every still-sounding voice — `source` narrows it. */
@@ -289,16 +255,24 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
     if (!ctx) return 0;
     const t = ctx.currentTime;
     let ended = 0;
-    for (const voice of voices) {
-      if (free(voice, t)) continue;
-      if (source && voice.source !== source) continue;
-      const g = voice.gain.gain;
-      g.cancelScheduledValues(t);
-      g.setValueAtTime(Math.max(0.0001, g.value), t);
-      g.setTargetAtTime(0.0001, t, STEAL_CHOKE_S * 2);
-      voice.releaseAt = t;
-      voice.freeAt = t + 0.1;
+    for (const [id, note] of [...held.entries()]) {
+      if (source && note.source !== source) continue;
+      if (note.until !== Infinity && note.until <= t) {
+        held.delete(id);
+        continue;
+      }
+      held.delete(id);
+      if (monoIds.has(note.instrument)) {
+        monoHeld.get(note.instrument)?.delete(id);
+      } else {
+        voiceSet?.voices[note.instrument]?.release(note.freqs, t, id);
+      }
       ended += 1;
+    }
+    for (const [inst, stack] of monoHeld) {
+      if (stack.size === 0) continue;
+      stack.clear();
+      voiceSet?.voices[inst]?.silence?.();
     }
     return ended;
   }
@@ -308,49 +282,49 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
    * tapping a sampler lane in Cue gets a short blip instead of silence.
    */
   function click(when, { accent = false } = {}) {
-    if (!ctx || ctx.state !== 'running') return false;
+    if (!ctx || (ctx.state !== 'running' && !offlineCtx())) return false;
     const t = Math.max(Number(when) || 0, ctx.currentTime);
-    const voice = takeVoice(t);
-    if (!voice) return false;
-    const g = voice.gain.gain;
-    voice.osc.frequency.cancelScheduledValues(t);
-    voice.osc.frequency.setValueAtTime(accent ? 2400 : 1600, t);
-    if (waves?.sine) voice.osc.setPeriodicWave(waves.sine);
-    else voice.osc.type = 'sine';
-    voice.filter.frequency.cancelScheduledValues(t);
-    voice.filter.frequency.setValueAtTime(9000, t);
-    g.cancelScheduledValues(t);
-    g.setValueAtTime(0.0001, t);
-    g.linearRampToValueAtTime(accent ? CLICK_GAIN * 1.6 : CLICK_GAIN, t + 0.003);
-    g.setTargetAtTime(0.0001, t + 0.004, 0.02);
-    voice.id = '';
-    voice.instrument = 'click';
-    voice.source = 'loop';
-    voice.startedAt = t;
-    voice.releaseAt = t;
-    voice.freeAt = t + CLICK_TAIL_S;
-    voice.active = true;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = accent ? 2400 : 1600;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(accent ? CLICK_GAIN * 1.6 : CLICK_GAIN, t + 0.003);
+    g.gain.setTargetAtTime(0.0001, t + 0.004, 0.02);
+    osc.connect(g);
+    g.connect(master);
+    osc.start(t);
+    osc.stop(t + CLICK_TAIL_S);
     attacks += 1;
     return true;
   }
 
+  /** Cue-local 808 preset switch — voice param, never leaves the device. */
+  function setPreset(instrument, value) {
+    voiceSet?.voices[instrument]?.setPreset?.(value);
+  }
+
+  function setCutoff(instrument, value) {
+    voiceSet?.voices[instrument]?.setCutoff?.(value);
+  }
+
   /**
-   * Lease-shape parity with the engines: every sounding voice as a
+   * Lease-shape parity with the engines: every sounding note as a
    * normalized row. The guest's cue synth is local-only, so owner is 'cue'
    * and there is no gen — stale never fires.
    */
   function leases() {
     const t = ctx?.currentTime ?? 0;
-    return voices
-      .filter((voice) => !free(voice, t))
-      .map((voice, index) => ({
-        leaseId: `cue:${voice.id || index}`,
-        voiceId: voice.id,
+    return [...held.entries()]
+      .filter(([, note]) => note.until > t)
+      .map(([id, note]) => ({
+        leaseId: `cue:${id}`,
+        voiceId: id,
         owner: 'cue',
-        kind: voice.source,
+        kind: note.source,
         gen: 0,
         stale: false,
-        attackedAt: voice.startedAt,
+        attackedAt: note.startedAt,
         deadlineSteps: null,
       }));
   }
@@ -360,15 +334,19 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
     silence();
     for (const [target, type, fn] of listeners) target?.removeEventListener?.(type, fn);
     listeners.length = 0;
-    try {
-      ctx.close?.();
-    } catch {
-      /* already closed */
+    for (const voice of Object.values(voiceSet?.voices ?? {})) voice.dispose?.();
+    voiceSet = null;
+    if (!offlineCtx()) {
+      try {
+        ctx.close?.()?.catch?.(() => {});
+      } catch {
+        /* already closed */
+      }
     }
     ctx = null;
     master = null;
-    waves = null;
-    voices.length = 0;
+    held.clear();
+    for (const stack of monoHeld.values()) stack.clear();
   }
 
   return {
@@ -388,14 +366,23 @@ export function createCueSynth({ AudioContextClass, nav, doc } = {}) {
       return attacks;
     },
     get activeVoices() {
-      return voices.filter((voice) => !free(voice, ctx?.currentTime ?? 0)).length;
+      const t = ctx?.currentTime ?? 0;
+      let n = 0;
+      for (const [, note] of held) if (note.until > t) n += 1;
+      return n;
+    },
+    get voiceStats() {
+      return voiceSet?.stats ?? null;
     },
     ensureRunning,
     attack,
+    move,
     release,
     click,
     silence,
     leases,
+    setPreset,
+    setCutoff,
     dispose,
   };
 }

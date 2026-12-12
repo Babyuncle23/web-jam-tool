@@ -25,6 +25,10 @@ class MockParam {
   linearRampToValueAtTime(v, t) {
     this.calls.push(['lin', v, t]);
   }
+  exponentialRampToValueAtTime(v, t) {
+    this.calls.push(['exp', v, t]);
+    this.value = v;
+  }
   setTargetAtTime(v, t, tau) {
     this.calls.push(['target', v, t, tau]);
   }
@@ -48,6 +52,7 @@ class MockOsc extends MockNode {
     super();
     this.type = 'sine';
     this.frequency = new MockParam(440);
+    this.detune = new MockParam(0);
     this.waves = [];
   }
   start() {}
@@ -95,6 +100,9 @@ class MockContext {
     this.oscs.push(osc);
     return osc;
   }
+  createWaveShaper() {
+    return new MockGain();
+  }
   createBiquadFilter() {
     const filter = new MockFilter();
     this.filters.push(filter);
@@ -141,67 +149,75 @@ const s2 = createCueSynth({ AudioContextClass: MockContext, nav, doc: { addEvent
 s2.ensureRunning();
 assert.equal(nav.audioSession.type, 'playback', "audioSession.type must be 'playback'");
 
-/* ---------- pool + steal order ---------- */
+/* ---------- pools + steal ---------- */
 
 const s3 = freshSynth();
 s3.ensureRunning();
 const ctx3 = s3.ctx;
-// Voice chain: osc → filter → gain → master (12 of each were built).
+// Per-instrument native pools (pad 6): held notes keep their ids even while
+// the pool steals underneath.
 for (let i = 0; i < 12; i += 1) {
   assert.ok(s3.attack({ id: `L${i}`, frequencies: [220 + i * 10], instrument: 'pad', source: 'live' }) === 1);
 }
-assert.equal(s3.activeVoices, 12, 'pool fills to 12');
-// Next live attack must steal the OLDEST live voice when no loop voice exists.
+assert.equal(s3.activeVoices, 12, 'every held note keeps its lease');
+assert.ok(s3.voiceStats.stolen > 0, 'the 6-voice pad pool stole past 6');
 assert.equal(s3.attack({ id: 'L12', frequencies: [999], instrument: 'pad', source: 'live' }), 1);
-assert.equal(s3.activeVoices, 12, 'pool stays at 12 after a steal');
 // Live attacks while suspended are dropped silently.
 ctx3.state = 'suspended';
 assert.equal(s3.attack({ id: 'Lx', frequencies: [440], instrument: 'pad', source: 'live' }), 0);
 ctx3.state = 'running';
-// Loop voices always lose to live ones in a steal fight.
+// Scheduled loop notes + a live attack share the same counters.
 const s4 = freshSynth();
 s4.ensureRunning();
-for (let i = 0; i < 12; i += 1) {
+for (let i = 0; i < 6; i += 1) {
   s4.attack({ id: `loop:${i}`, frequencies: [200 + i * 5], instrument: 'pad', source: 'loop', when: 0, dur: 0.3, gainMul: 0.45 });
 }
 s4.attack({ id: 'live:0', frequencies: [330], instrument: 'synth', source: 'live' });
-assert.equal(s4.activeVoices, 12);
-assert.equal(s4.attackCount, 13);
+s4.attack({ id: 'live:1', frequencies: [340], instrument: 'pad', source: 'live' });
+assert.equal(s4.attackCount, 8);
+// Scheduled loop notes hand their slots back — the live pad reuses one
+// instead of stealing, so stolen stays 0 here (s3 covers the steal path).
+assert.equal(s4.voiceStats.stolen, 0);
 
 /* ---------- envelopes: never cancelAndHoldAtTime ---------- */
 
 const s5 = freshSynth();
 s5.ensureRunning();
+const gainsBefore = s5.ctx.gains.length;
 s5.attack({ id: 'a', frequencies: [440], instrument: 'pad', source: 'live' });
-// Voice 0 got the attack: osc sees cancel→set on frequency, its gain sees
-// cancel → set(0.0001) → linearRamp(peak). The forbidden API never appears.
-const seq = (param) => param.calls.map((c) => c[0]);
-const attackedOsc = s5.ctx.oscs[0];
-const attackedGain = s5.ctx.gains[1]; // gains[0] is the master
-assert.deepEqual(seq(attackedOsc.frequency).slice(0, 2), ['cancel', 'set']);
-assert.deepEqual(seq(attackedGain.gain).slice(0, 3), ['cancel', 'set', 'lin']);
-assert.equal(attackedGain.gain.calls[1][1], 0.0001);
+// The attack builds fresh env gain(s) after the static bus gains; the pad
+// envelope attacks via a linear ramp, releases via setTargetAtTime.
+const envGain = s5.ctx.gains.slice(gainsBefore).find((g) => g.gain.calls.some((c) => c[0] === 'lin'));
+assert.ok(envGain, 'attack ramps an env gain');
 s5.release('a');
-assert.deepEqual(seq(attackedGain.gain).slice(3, 6), ['cancel', 'set', 'target']);
+assert.ok(envGain.gain.calls.some((c) => c[0] === 'target'), 'release decays via setTargetAtTime');
 s5.silence();
-for (const param of [attackedOsc.frequency, attackedGain.gain]) {
+for (const param of [...s5.ctx.oscs.map((o) => o.frequency), ...s5.ctx.gains.map((g) => g.gain)]) {
   assert.ok(!param.calls.some((c) => c[0] === 'CANCEL_AND_HOLD_FORBIDDEN'), 'cancelAndHoldAtTime must never run');
 }
 assert.equal(s5.release('a'), 0, 'second release is a no-op');
 
-/* ---------- profiles ---------- */
+/* ---------- profiles + mono stack ---------- */
 
 const s6 = freshSynth();
 s6.ensureRunning();
 s6.attack({ id: 'o', frequencies: [220], instrument: 'organ', source: 'live' });
-assert.equal(s6.ctx.oscs[0].waves.length, 1, 'organ must drive a PeriodicWave');
-const partials = s6.ctx.oscs[0].waves[0].imag.slice(1);
-assert.ok(partials[0] === 1 && Math.abs(partials[1] - 0.6) < 1e-6 && Math.abs(partials[2] - 0.35) < 1e-6, 'organ partials 1+2+3');
+assert.ok(s6.ctx.oscs.some((o) => o.waves.length > 0), 'organ must drive a PeriodicWave');
+// bass is mono: two stacked notes keep both leases, lead-lift re-sounds under.
+s6.attack({ id: 'b1', frequencies: [55], instrument: 'bass', source: 'live' });
+s6.attack({ id: 'b2', frequencies: [65], instrument: 'bass', source: 'live' });
+assert.equal(s6.activeVoices, 3, 'organ + two stacked bass notes');
+s6.release('b2');
+assert.equal(s6.activeVoices, 2, 'covered bass note stays held under the lead');
+// 808 rides the same mono path; preset/cutoff are voice params.
+assert.equal(s6.attack({ id: 'e1', frequencies: [49], instrument: '808', source: 'live' }), 1);
+s6.setPreset('808', 0.75);
+s6.setCutoff('808', 0.3);
+s6.release('e1');
 s6.attack({ id: 'k', frequencies: [880], instrument: 'kalimba', source: 'live' });
-assert.ok(s6.ctx.gains[2].gain.calls.some((c) => c[0] === 'target'), 'kalimba decays via setTargetAtTime');
-s6.attack({ id: 'b', frequencies: [55], instrument: 'bass', source: 'live' });
-assert.equal(s6.ctx.filters[2].frequency.calls.at(-1)[1], 350, 'bass lowpass sits at 350');
-assert.ok(s6.attackCount >= 3);
+const kGain = s6.ctx.gains.slice(-8).find((g) => g.gain.calls.some((c) => c[0] === 'target'));
+assert.ok(kGain, 'kalimba decays via setTargetAtTime');
+assert.ok(s6.attackCount >= 5);
 
 /* ---------- scheduled loop notes + click + silence(source) ---------- */
 

@@ -4346,6 +4346,45 @@ input[type='range'] {
   }
 }
 
+/* 361–420 px portrait: six chips fit but 'Kalimba' truncates — dropping
+   the icon and one font step keeps every label readable. */
+@media (min-width: 361px) and (max-width: 420px) {
+  .inst-chips {
+    gap: 4px;
+  }
+
+  .inst-chips > .chip {
+    padding: 4px 3px;
+    font-size: 11px;
+  }
+
+  .inst-chips > .chip .ico {
+    display: none;
+  }
+}
+
+/** 808 timbre picker — a compact five-chip row inside the card ctl and the
+ *  More sheet; the active chip keeps the instrument's swatch color. */
+.eight-presets {
+  display: flex;
+  gap: 4px;
+  width: 100%;
+}
+
+.eight-presets__chip {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px 2px;
+  font-size: 12px;
+}
+
+.eight-presets__chip.is-on {
+  color: var(--ink);
+  background: var(--inst, #d63384);
+  border-color: var(--ink);
+}
+
 .inst-card {
   display: flex;
   flex-direction: column;
@@ -4376,6 +4415,7 @@ input[type='range'] {
 .inst-card[data-card='organ'] { --inst: #3d6f9a; }
 .inst-card[data-card='kalimba'] { --inst: #e0a12e; }
 .inst-card[data-card='synth'] { --inst: #6b4423; }
+.inst-card[data-card='808'] { --inst: #d63384; }
 
 /* The selected card fills with its instrument colour, but the frame stays
    the plain black border every card has — colour lives only inside. */
@@ -5315,8 +5355,15 @@ input[type='range'] {
     display: none;
   }
 
-  /* Narrow side column: the instrument strip drops its labels — five
-     icon+dot chips fit the rail in one row. */
+  /* Narrow side column: six chips can't stay in one row (they'd squeeze
+     under 44 px) — a 3×2 grid keeps every hit target ≥44×44 px. */
+  .host-app .inst-chips,
+  .screen--controller .inst-chips {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+  }
+
   .host-app .inst-chips > .chip,
   .screen--controller .inst-chips > .chip {
     padding: 4px 2px;

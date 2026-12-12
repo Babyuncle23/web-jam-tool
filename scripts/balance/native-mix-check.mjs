@@ -89,7 +89,7 @@ try {
         const bus = await liteChain();
         const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major', lite });
         const transport = Tone.getTransport();
-        for (const [i, instrument] of ['pad', 'bass', 'organ', 'kalimba', 'synth'].entries()) {
+        for (const [i, instrument] of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808'].entries()) {
           transport.schedule((time) => synth.attack({ id: `t${i}`, instrument, x: 0.3 + i * 0.1, y: 0.5, mode: 'single', time }), 0.1 + i * 0.4);
           transport.schedule((time) => synth.release(`t${i}`, time), 3.6);
         }
@@ -97,7 +97,7 @@ try {
       }, 5.0));
 
     const out = { rows: [] };
-    for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth']) {
+    for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808']) {
       for (const mode of ['single', 'chords']) {
         const t = await renderInstrument(instrument, TONE_LITE, mode);
         const n = await renderInstrument(instrument, LITE, mode);

@@ -211,6 +211,7 @@
                 <button class="chip has-swatch" type="button" data-instrument="organ">Organ</button>
                 <button class="chip has-swatch" type="button" data-instrument="kalimba">Kalimba</button>
                 <button class="chip has-swatch" type="button" data-instrument="synth">Synth</button>
+                <button class="chip has-swatch" type="button" data-instrument="808">808</button>
               </div>
               <div class="inst-cards" id="instrument-cards">
                 <div class="inst-card is-on" data-card="pad">
@@ -263,6 +264,16 @@
                   </div>
                   <div class="inst-ctl" data-ctl="synth"></div>
                   <button class="btn btn--ghost inst-card__more" type="button" data-more="synth">More</button>
+                </div>
+                <div class="inst-card" data-card="808">
+                  <button class="chip has-swatch inst-card__pick" type="button" data-instrument="808">808</button>
+
+                  <div class="mix-flags inst-card__mix">
+                    <button class="mix-flag" type="button" data-mix="solo" data-voice="808" aria-pressed="false">S</button>
+                    <button class="mix-flag" type="button" data-mix="mute" data-voice="808" aria-pressed="false">M</button>
+                  </div>
+                  <div class="inst-ctl" data-ctl="808"></div>
+                  <button class="btn btn--ghost inst-card__more" type="button" data-more="808">More</button>
                 </div>
               </div>
             </div>
@@ -637,6 +648,7 @@
               <button class="chip has-swatch" type="button" data-instrument="organ">Organ</button>
               <button class="chip has-swatch" type="button" data-instrument="kalimba">Kalimba</button>
               <button class="chip has-swatch" type="button" data-instrument="synth">Synth</button>
+              <button class="chip has-swatch" type="button" data-instrument="808">808</button>
             </div>
             <div class="inst-cards" id="controller-cards">
               <div class="inst-card is-on" data-card="pad">
@@ -668,6 +680,12 @@
 
                 <div class="inst-ctl" data-ctl="synth"></div>
                 <button class="btn btn--ghost inst-card__more" type="button" data-more="synth">More</button>
+              </div>
+              <div class="inst-card" data-card="808">
+                <button class="chip has-swatch inst-card__pick" type="button" data-instrument="808">808</button>
+
+                <div class="inst-ctl" data-ctl="808"></div>
+                <button class="btn btn--ghost inst-card__more" type="button" data-more="808">More</button>
               </div>
             </div>
           </div>

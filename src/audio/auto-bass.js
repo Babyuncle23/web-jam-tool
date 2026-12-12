@@ -271,7 +271,7 @@ export function loopChordSpans(bundles, { steps = 32, root = 'C', scale = 'major
     const groupBest = new Map();
     for (const note of bundle.notes || []) {
       const inst = storedInstrument(note.instrument);
-      if (inst === 'bass' || inst === SAMPLER_INSTRUMENT) continue;
+      if (inst === 'bass' || inst === '808' || inst === SAMPLER_INSTRUMENT) continue;
       if (heard && !heard.has(inst)) continue;
       const pc = notePc(note, root, scale);
       const midi = noteMidi(note, root, scale);
@@ -370,7 +370,7 @@ export function loopChordSpans(bundles, { steps = 32, root = 'C', scale = 'major
   const liveGroups = new Map();
   for (const row of live || []) {
     const inst = storedInstrument(row?.instrument);
-    if (inst === 'bass' || inst === SAMPLER_INSTRUMENT) continue;
+    if (inst === 'bass' || inst === '808' || inst === SAMPLER_INSTRUMENT) continue;
     if (heard && !heard.has(inst)) continue;
     // Loop playback voices are already in bundles — letting them re-claim
     // the bar would double-count whatever happens to sound at tap time.

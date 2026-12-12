@@ -34,6 +34,59 @@
 /** 12-partial phase-coherent bass stack — keep in sync with synth.js BASS_PARTIALS. */
 const BASS_PARTIALS = [1.0, 0.62, 0.42, 0.28, 0.2, 0.14, 0.1, 0.075, 0.055, 0.04, 0.03, 0.02];
 
+/**
+ * The 808's five procedural timbres — shared by the native mono voice, the
+ * Tone.MonoSynth Full voice (synth.js maps lp base/mult/Q onto the filter
+ * envelope) and the guest Cue synth. `env` = attack/decay/sustain/release,
+ * `lp` = [base Hz, sweep multiplier, Q], `detune`/`tau` = the fresh-attack
+ * pitch drop in cents, `port` = glide time, `gain` = per-preset loudness
+ * trim (calibrated: sub sits ~1.5 dB under spinz, phonk ~2.5 dB under),
+ * `legato` = drill's true glide (no envelope retrigger, no pitch drop).
+ */
+export const EIGHT_PRESET_IDS = ['sub', 'spinz', 'drill', 'phonk', 'pluck'];
+export const EIGHT_PRESET_LABELS = { sub: 'Sub', spinz: 'Spinz', drill: 'Drill', phonk: 'Phonk', pluck: 'Pluck' };
+export const EIGHT_PRESETS = {
+  sub: {
+    partials: [1, 0.24, 0.11, 0.015, 0.005, 0, 0, 0, 0, 0, 0, 0],
+    detune: 1900, tau: 0.018, env: [0.004, 0.85, 0.65, 0.26],
+    lp: [190, 1.2, 1.0], port: 0.02, gain: 0.78, legato: false,
+  },
+  spinz: {
+    partials: [1, 0.44, 0.28, 0.15, 0.09, 0.05, 0.03, 0.018, 0.01, 0.006, 0.003, 0.002],
+    detune: 2400, tau: 0.014, env: [0.003, 0.55, 0.48, 0.18],
+    lp: [320, 2.2, 1.3], port: 0.022, gain: 1.0, legato: false,
+  },
+  drill: {
+    partials: [1, 0.56, 0.45, 0.30, 0.22, 0.16, 0.11, 0.08, 0.055, 0.038, 0.024, 0.014],
+    detune: 1400, tau: 0.012, env: [0.005, 0.42, 0.78, 0.20],
+    lp: [420, 2.4, 1.5], port: 0.095, gain: 0.9, legato: true,
+  },
+  phonk: {
+    partials: [1, 0.14, 0.62, 0.10, 0.40, 0.07, 0.26, 0.05, 0.17, 0.035, 0.11, 0.025],
+    detune: 2100, tau: 0.015, env: [0.003, 0.38, 0.82, 0.15],
+    lp: [520, 2.6, 1.6], port: 0.032, gain: 0.82, legato: false,
+  },
+  pluck: {
+    partials: [1, 0.52, 0.34, 0.20, 0.12, 0.07, 0.04, 0.02, 0.01, 0.005, 0, 0],
+    detune: 2600, tau: 0.01, env: [0.002, 0.17, 0.12, 0.08],
+    lp: [220, 3.1, 1.8], port: 0.012, gain: 1.25, legato: false,
+  },
+};
+/** Cut slider → voice LP base multiplier (0.5 = ×1). */
+export const eightCutScale = (v) => 0.25 * Math.pow(16, Math.min(1, Math.max(0, Number(v) || 0)));
+/** Preset index ↔ wire value (codec clamps fx levels to 0..1 → idx/4). */
+export const eightPresetValue = (idx) => Math.min(4, Math.max(0, Math.round(Number(idx) || 0))) / 4;
+export const eightPresetIndex = (value) => Math.min(4, Math.max(0, Math.round(Number(value) * 4 || 0)));
+/** Window in which a re-attack on a legato preset still glides instead of retrigging. */
+const LEGATO_WINDOW_S = 0.02;
+/**
+ * Native voice-level trim — the raw osc+biquad chain lands ~4.6 dB hotter
+ * than the Tone.MonoSynth at equal preset.gain, so the env peak gets one
+ * constant scale. Calibrated by scripts: spinz @G1/C2 ≈ ref-bass RMS
+ * through the real bus (peak ≤ −6.5 dBFS).
+ */
+const EIGHT_VOICE_GAIN = 0.6;
+
 /** Choke/short-fade length — ~1.5 cycles of the chopped note, clamped
  * 12–35 ms: a whole C2 period (~15 ms) fits inside the fade, killing the
  * mid-cycle bump the fixed 8 ms cut produced; mids/top keep a fast fade. */
@@ -90,6 +143,7 @@ const WAVE_IMAG = {
   pad: [0, 1, 0.16, 0.05],
   organ: [0, 1, 0.6, 0.35, 0.2],
   bass: [0, ...BASS_PARTIALS],
+  ...Object.fromEntries(EIGHT_PRESET_IDS.map((id) => [`eight:${id}`, [0, ...EIGHT_PRESETS[id].partials]])),
 };
 
 /** PeriodicWave per AudioContext — a rebuilt context never borrows waves. */
@@ -697,12 +751,243 @@ export function createNativeVoices(tone, inputs, poly = {}) {
     };
   }
 
+  /**
+   * 808 voice — one oscillator per attack (PeriodicWave from the active
+   * preset), a single Biquad LP swept base×mult→base, and the signature
+   * pitch drop via osc.detune. `legato` presets glide the live osc without
+   * re-opening the envelope or re-arming the drop; the legato window lets
+   * a re-attack inside ~20 ms of a release still glide rather than
+   * retrigging — a real pause always attacks fresh.
+   */
+  function createEightVoice() {
+    const dest = inputs['808'];
+    let presetId = 'spinz';
+    let preset = EIGHT_PRESETS[presetId];
+    let cutScale = 1;
+    let on = false;
+    let stopping = false;
+    let lastAttack = 0;
+    let lastReleaseAt = -Infinity;
+    let lastGlide = false;
+    let current = null;
+    let disposed = false;
+
+    const chokeCurrent = (at) => {
+      const old = current;
+      current = null;
+      if (!old) return;
+      stopSources(old, chokeEnv(old, at));
+    };
+
+    const buildEight = (frequency, at) => {
+      const env = raw.createGain();
+      env.gain.value = 0;
+      const osc = raw.createOscillator();
+      const wave = waveFor(raw, `eight:${presetId}`);
+      if (wave) osc.setPeriodicWave(wave);
+      else osc.type = 'sine';
+      osc.frequency.value = frequency;
+      const nodes = {
+        sources: [osc],
+        env,
+        at,
+        all: [osc, env],
+        envSegs: [{ kind: 'jump', t0: at, v: 0 }],
+        freq: frequency,
+      };
+      // Fresh-attack pitch drop — never re-armed on a legato glide.
+      osc.detune.setValueAtTime(preset.detune, at);
+      osc.detune.setTargetAtTime(0, at, preset.tau);
+      const lp = raw.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.Q.value = preset.lp[2];
+      const base = preset.lp[0] * cutScale;
+      lp.frequency.setValueAtTime(base * preset.lp[1], at);
+      lp.frequency.setTargetAtTime(base, at, Math.max(4 * preset.tau, 0.04));
+      osc.connect(lp);
+      lp.connect(env);
+      nodes.lp = lp;
+      nodes.all.push(lp);
+      return nodes;
+    };
+
+    const attackEnv = (nodes, at, velocity) => {
+      const peak = Math.max(EXP_FLOOR, preset.gain * velocity * EIGHT_VOICE_GAIN);
+      eLin(nodes, peak, at + preset.env[0]);
+      eTgt(nodes, Math.max(EXP_FLOOR, peak * preset.env[2]), at + preset.env[0], preset.env[1] / 3);
+    };
+
+    const resweep = (nodes, at) => {
+      const base = preset.lp[0] * cutScale;
+      const param = nodes.lp.frequency;
+      if (typeof param.cancelAndHoldAtTime === 'function') param.cancelAndHoldAtTime(at);
+      else {
+        param.cancelScheduledValues(at);
+        param.setValueAtTime(param.value, at);
+      }
+      param.setValueAtTime(base * preset.lp[1], at);
+      param.setTargetAtTime(base, at, Math.max(4 * preset.tau, 0.04));
+    };
+
+    /** Glide the live osc without a new chain; legato keeps the envelope
+     * and the spent pitch drop, retrigger presets re-open both. */
+    const glideOrRetrigger = (frequency, at, velocity) => {
+      const osc = current.sources[0];
+      holdParam(osc.frequency, at);
+      osc.frequency.setTargetAtTime(frequency, at, Math.max(0.001, preset.port / 3));
+      holdParam(osc.detune, at);
+      osc.detune.setValueAtTime(0, at);
+      if (!preset.legato) {
+        osc.detune.setValueAtTime(preset.detune, at);
+        osc.detune.setTargetAtTime(0, at, preset.tau);
+        holdEnv(current, at);
+        attackEnv(current, at, velocity);
+        resweep(current, at);
+      }
+      lastGlide = preset.legato;
+      current.at = at;
+    };
+
+    return {
+      kind: 'mono',
+      backend: 'native',
+      get stats() {
+        return stats;
+      },
+      get preset() {
+        return presetId;
+      },
+      get legato() {
+        return preset.legato;
+      },
+      /** True when the most recent trigger reused the osc via legato glide. */
+      get glided() {
+        return lastGlide;
+      },
+      trigger(frequencies, time, velocity) {
+        if (disposed) return;
+        const when = floorT(time);
+        const frequency = frequencies.find((value) => value > 0);
+        if (!(frequency > 0)) return;
+        lastAttack = Math.max(when, lastAttack + RETRIG_NUDGE_S);
+        const at = lastAttack;
+        if (on && !stopping && current) {
+          glideOrRetrigger(frequency, at, velocity);
+        } else if (preset.legato && stopping && current && at - lastReleaseAt < LEGATO_WINDOW_S) {
+          // Release barely started — cancel the decay, glide the same osc.
+          // stop() replaces the pending stop time with a far-future one.
+          stopSources(current, at + 86400);
+          holdEnv(current, at);
+          const peak = Math.max(EXP_FLOOR, preset.gain * velocity * EIGHT_VOICE_GAIN);
+          eTgt(current, Math.max(EXP_FLOOR, peak * preset.env[2]), at, 0.03);
+          const osc = current.sources[0];
+          holdParam(osc.frequency, at);
+          osc.frequency.setTargetAtTime(frequency, at, Math.max(0.001, preset.port / 3));
+          holdParam(osc.detune, at);
+          osc.detune.setValueAtTime(0, at);
+          current.at = at;
+          stopping = false;
+          lastGlide = true;
+        } else {
+          if (current) chokeCurrent(at);
+          const nodes = buildEight(frequency, at);
+          nodes.env.connect(destOf(dest));
+          attackEnv(nodes, at, velocity);
+          for (const osc of nodes.sources) osc.start(at);
+          const keep = nodes;
+          wireCleanup(nodes, () => {
+            if (current === keep) current = null;
+          });
+          current = nodes;
+          stats.started += 1;
+          stopping = false;
+          lastGlide = false;
+        }
+        on = true;
+      },
+      release(_frequencies, time) {
+        if (!on) return;
+        const at = Math.max(floorT(time), lastAttack + RELEASE_NUDGE_S);
+        if (current) {
+          if (isPending(current.at)) pendingCancel(current, current.at);
+          else {
+            const stopAt = releaseTail(current, at, preset.env[3], true);
+            // Legato keeps the osc alive past the window so a quick
+            // re-attack can replace the stop instead of losing the tail.
+            stopSources(current, preset.legato ? stopAt + LEGATO_WINDOW_S + 0.02 : stopAt);
+          }
+          stopping = true;
+          lastReleaseAt = at;
+          stats.released += 1;
+        }
+        on = false;
+      },
+      silence() {
+        if (!on && !current) return;
+        const at = Math.max(nowS() + 0.001, lastAttack + RELEASE_NUDGE_S);
+        if (current && isPending(current.at)) pendingCancel(current, current.at);
+        else chokeCurrent(at);
+        on = false;
+        stopping = false;
+      },
+      setPreset(value) {
+        const idx = eightPresetIndex(value);
+        const id = EIGHT_PRESET_IDS[idx];
+        if (!id || id === presetId) {
+          if (id && id !== presetId) {
+            presetId = id;
+            preset = EIGHT_PRESETS[id];
+          }
+          return;
+        }
+        presetId = id;
+        preset = EIGHT_PRESETS[id];
+        // Hot-swap while a note rings: dip the envelope ~10 ms so the new
+        // wave and LP anchor don't click, then restore the held level.
+        if (current && !isPending(current.at)) {
+          const at = Math.max(nowS() + 0.001, current.at + 0.001);
+          holdEnv(current, at);
+          const held = evalChain(current.envSegs, at);
+          eLin(current, Math.max(EXP_FLOOR, held * 0.15), at + 0.01);
+          const wave = waveFor(raw, `eight:${id}`);
+          if (wave) current.sources[0].setPeriodicWave(wave);
+          current.lp.Q.value = preset.lp[2];
+          resweep(current, at + 0.01);
+          eLin(current, held, at + 0.022);
+        }
+      },
+      setCutoff(value) {
+        cutScale = eightCutScale(value);
+        if (current && !isPending(current.at)) {
+          const at = nowS() + 0.005;
+          current.lp.frequency.setTargetAtTime(preset.lp[0] * cutScale, at, 0.02);
+        }
+      },
+      setRelease(seconds) {
+        const value = Number(seconds);
+        if (!(value > 0)) return;
+        preset = { ...preset, env: [preset.env[0], preset.env[1], preset.env[2], value] };
+      },
+      setPolyphony() {
+        return { cap: 1, dropped: [] };
+      },
+      warmUp() {
+        for (const id of EIGHT_PRESET_IDS) waveFor(raw, `eight:${id}`);
+      },
+      dispose() {
+        disposed = true;
+        this.silence();
+      },
+    };
+  }
+
   const voices = {
     pad: createPolyPool('pad', poly.pad ?? 8),
     bass: createMonoVoice(),
     organ: createPolyPool('organ', poly.organ ?? 8),
     kalimba: createPolyPool('kalimba', poly.kalimba ?? 5),
     synth: createPolyPool('synth', poly.synth ?? 6),
+    '808': createEightVoice(),
   };
 
   return { voices, stats };

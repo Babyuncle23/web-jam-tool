@@ -83,13 +83,13 @@ try {
       await bus.ready;
       bus.mix.connect(dest);
       const fx = defaultFxState();
-      for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth']) {
+      for (const instrument of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808']) {
         bus.setLevel(instrument, 0.8);
         for (const [id, amount] of Object.entries(fx[instrument])) bus.setEffect(instrument, id, amount);
       }
       const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major' });
       const transport = Tone.getTransport();
-      for (const [i, instrument] of ['pad', 'bass', 'organ', 'kalimba', 'synth'].entries()) {
+      for (const [i, instrument] of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808'].entries()) {
         transport.schedule((time) => synth.attack({ id: `t${i}`, instrument, x: 0.5, y: 0.5, mode: 'single', time }), 0.1 + i * 0.2);
         transport.schedule((time) => synth.release(`t${i}`, time), 1.4);
       }

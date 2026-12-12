@@ -42,7 +42,7 @@ export const SESSION_VERSION = 1;
 
 /** Field order inside a packed event tuple. */
 const TUPLE_INSTRUMENTS = [...INSTRUMENT_IDS, SAMPLER_INSTRUMENT];
-const MIX_VOICE_IDS = ['pad', 'bass', 'organ', 'kalimba', 'synth', 'drums'];
+export const MIX_VOICE_IDS = ['pad', 'bass', 'organ', 'kalimba', 'synth', '808', 'drums'];
 const MASTER_FX_DEFAULT = {
   division: '16n',
   cutoff: 0,

@@ -109,7 +109,7 @@ async function checkInstruments(page, scope, label) {
       visibleCardId: visibleCards[0]?.dataset.card ?? null,
     };
   })()`);
-  check(`${label}: ${scope} has 5 chips`, m?.chips === 5, JSON.stringify(m));
+  check(`${label}: ${scope} has 6 chips`, m?.chips === 6, JSON.stringify(m));
   if (!m) return;
   check(`${label}: ${scope} chips one row, no overflow`, m.oneRow && m.noOverflow, JSON.stringify(m));
   check(`${label}: ${scope} chips ≥44px`, m.chipH >= 44, `h=${m.chipH}`);
@@ -248,7 +248,7 @@ console.log('\n== pair host (for guest checks) ==');
 const pairHost = await openPage({ width: 390, height: 844, url: 'host' });
 await pairHost.evaluate(`document.getElementById('splash-start')?.click()`);
 try {
-  await pairHost.waitForFunction(`document.getElementById('host-code').textContent.length === 4`, { timeout: 30000 });
+  await pairHost.waitForFunction(`document.getElementById('host-code').textContent.replace(/[^A-Z0-9]/gi, '').length === 4`, { timeout: 30000 });
   pairCode = await measure(pairHost, `document.getElementById('host-code').textContent`);
   console.log('  room', pairCode);
 } catch {
