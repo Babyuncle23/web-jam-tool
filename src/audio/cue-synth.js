@@ -17,9 +17,13 @@
  */
 
 import { createNativeVoices } from './native-synth.js';
+import { MODE_VELOCITY } from './synth.js';
 import { defaultLevels, clampFx } from './effects.js';
 
-const MASTER_GAIN = 0.64;
+const MASTER_GAIN = 0.9;
+/** Per-instrument trim on top of the shared level map — small offsets that
+ * land each Cue voice within ±1.5 dB RMS of the Hard-Lite bus render. */
+const CUE_TRIM = { organ: 0.94 };
 const CLICK_GAIN = 0.07;
 
 /** Step length of a queued sampler hit when no audio stands in for it. */
@@ -78,7 +82,7 @@ export function createCueSynth({ AudioContextClass, nav, doc, ctxArgs } = {}) {
     const inputs = {};
     for (const id of ['pad', 'bass', 'organ', 'kalimba', 'synth', '808']) {
       const input = ctx.createGain();
-      input.gain.value = levels[id] ?? 0.8;
+      input.gain.value = (levels[id] ?? 0.8) * (CUE_TRIM[id] ?? 1);
       input.connect(sum);
       inputs[id] = input;
     }
@@ -147,7 +151,12 @@ export function createCueSynth({ AudioContextClass, nav, doc, ctxArgs } = {}) {
     return true;
   }
 
-  const velocityOf = (y) => 0.35 + 0.55 * clampFx(y ?? 0.55);
+  /** Same shaping TouchSynth applies: chords ride a flat 0.82 base scaled by
+   * MODE_VELOCITY[chords], singles keep the y-tracking 0.35..0.9 curve. */
+  const velocityOf = (y, instrument, chord) => {
+    const shape = MODE_VELOCITY[instrument]?.[chord ? 'chords' : 'single'] ?? 1;
+    return (chord ? 0.82 : 0.35 + 0.55 * clampFx(y ?? 0.55)) * shape;
+  };
 
   /** Latest finger on a mono instrument wins; covered notes stay underneath
    * and resume when the lead lifts — same rule as TouchSynth's stack. */
@@ -201,7 +210,7 @@ export function createCueSynth({ AudioContextClass, nav, doc, ctxArgs } = {}) {
     const t = Math.max(Number(when) || 0, ctx.currentTime);
     const voice = voiceSet?.voices[instrument];
     if (!voice) return 0;
-    const velocity = velocityOf(y) * gainMul;
+    const velocity = velocityOf(y, instrument, freqs.length > 1) * gainMul;
     if (monoIds.has(instrument)) {
       monoAttack(id, instrument, freqs, t, velocity, dur != null ? t + Math.max(0.03, dur) : Infinity);
       if (dur != null) voice.release(freqs, t + Math.max(0.03, dur));
@@ -227,7 +236,7 @@ export function createCueSynth({ AudioContextClass, nav, doc, ctxArgs } = {}) {
       if (!entry) return attack({ id, frequencies, instrument, y }) > 0;
       entry.freqs = freqs;
       const isLead = [...stack.keys()].at(-1) === id;
-      if (isLead) voiceSet.voices[instrument].trigger(freqs, t, velocityOf(y));
+      if (isLead) voiceSet.voices[instrument].trigger(freqs, t, velocityOf(y, instrument, freqs.length > 1));
       return true;
     }
     release(id);

@@ -4402,6 +4402,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       partial.drums.output.connect(partial.drumsFx.input);
       partial.drumsFx.output.connect(engine.master);
       partial.bus.mix.connect(engine.master);
+      partial.drums.onKick = (time) => partial.bus.duckLowEnd(time);
       partial.drums.onStep(highlightStep);
       partial.drums.setLength(state.drumSteps);
 

@@ -54,7 +54,7 @@ export const SAMPLE_BANK = [
   { id: 'brah', label: 'BRUH', src: './samples/bruh.mp3', mode: 'oneshot', gain: 0.42 },
   { id: 'fah', label: 'FAH', src: './samples/fah.mp3', mode: 'oneshot', gain: 0.6 },
   { id: 'scratch105', label: 'SCR 105', src: './samples/scratch-105.mp3', mode: 'gate', bpm: 105, gain: 1.25 },
-  { id: 'boombap', label: 'BEAT', src: './samples/boom-bap-90bpm.wav', mode: 'gate', bpm: 90, sync: true, gain: 1.2, guardHz: 45 },
+  { id: 'boombap', label: 'BEAT', src: './samples/boom-bap-90bpm.wav', mode: 'gate', bpm: 90, sync: true, gain: 1.2, guardHz: 110 },
   { id: 'vineboom', label: 'BOOM', src: './samples/vine-boom.mp3', mode: 'oneshot', gain: 0.5 },
   { id: 'animewow', label: 'WOW', src: './samples/anime-wow.mp3', mode: 'oneshot', gain: 0.5 },
   { id: 'omg', label: 'OMG', src: './samples/omg-hell-nah.mp3', mode: 'gate', gain: 0.9 },
@@ -571,6 +571,9 @@ export class PadSampler {
     pad.filter = new this.#tone.Filter(guardHz(pad.params.pitch, pad.spec.guardHz), 'highpass').connect(
       this.#output,
     );
+    /** Butterworth Q — the default resonance added ~+3 dB at cutoff and
+     * spiked the boombap transient right through the guard. */
+    pad.filter.Q.value = Math.SQRT1_2;
     for (let i = 0; i < VOICES_PER_PAD; i += 1) {
       const gain = new this.#tone.Gain(1).connect(pad.filter);
       pad.pool.push({

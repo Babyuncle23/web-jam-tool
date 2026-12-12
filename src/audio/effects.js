@@ -411,13 +411,6 @@ export function createInstrumentBus(tone, lite) {
     };
   };
 
-  const padIn = keep(new tone.Gain(1));
-  /** Null in lite: instruments run dry — only the bass cutoff survives. */
-  const padChorus = liteFx ? null : keep(new tone.Chorus({ frequency: 0.35, delayTime: 3.2, depth: 0.45, wet: 0 }));
-  const padLfo = lazyLfo(padChorus);
-  chain('pad', padIn, ...[padChorus].filter(Boolean), makeUp('pad'));
-
-  const bassIn = keep(new tone.Gain(1));
   /** Static highpasses are single raw biquads (one native node each; a
    * tone.Filter costs ~15). Native nodes have no dispose(), so the shim
    * keeps the dispose() sweep honest by disconnecting them. */
@@ -426,10 +419,28 @@ export function createInstrumentBus(tone, lite) {
     return node;
   };
   const rawContext = tone.getContext().rawContext;
+  /** Pocket highpasses at the head of the harmonic branches — each
+   * instrument clears its own lows out from under the kick/bass/808.
+   * One 2-pole biquad per branch, wired on every rig including lite. */
+  const POCKET_HZ = { pad: 140, organ: 150, synth: 170, kalimba: 210 };
+  const pocketHp = (hz) => keep(new tone.BiquadFilter({ type: 'highpass', frequency: hz, Q: Math.SQRT1_2 }));
+  /** Kick sidechain: one gain per low-end bus, dipped ~3 dB for ~50 ms on
+   * each kick hit (DrumMachine.onKick → bus.duckLowEnd). */
+  const DUCK_DIP = 0.7;
+  const DUCK_ATTACK_S = 0.003;
+  const DUCK_RELEASE_S = 0.05;
+
+  const padIn = keep(new tone.Gain(1));
+  /** Null in lite: instruments run dry — only the bass cutoff survives. */
+  const padChorus = liteFx ? null : keep(new tone.Chorus({ frequency: 0.35, delayTime: 3.2, depth: 0.45, wet: 0 }));
+  const padLfo = lazyLfo(padChorus);
+  chain('pad', padIn, pocketHp(POCKET_HZ.pad), ...[padChorus].filter(Boolean), makeUp('pad'));
+
+  const bassIn = keep(new tone.Gain(1));
   /** Subsonic guard before any drive — always on, both rigs. */
   const bassHp = keepNative(rawContext.createBiquadFilter());
   bassHp.type = 'highpass';
-  bassHp.frequency.value = 48;
+  bassHp.frequency.value = 55;
   bassHp.Q.value = 0.707;
   /** Parallel warm-exciter rig, full mode only: a waveshaper is nonlinear, so
    * its input stays at full level — driveIn is a binary starve gate, and the
@@ -461,8 +472,11 @@ export function createInstrumentBus(tone, lite) {
     driveHp.connect(driveWet.input);
     driveWet.connect(bassFilter);
   }
+  /** Kick-duck seat for the low-end buses — see duckLowEnd below. */
+  const bassDuck = keep(new tone.Gain(1));
   const bassMakeUp = makeUp('bass');
-  bassFilter.connect(bassMakeUp);
+  bassFilter.connect(bassDuck);
+  bassDuck.connect(bassMakeUp);
   finish('bass', bassMakeUp);
 
   /** True bypass for the drive shaper: at Dist 0 the wet leg already mixes
@@ -502,7 +516,7 @@ export function createInstrumentBus(tone, lite) {
   /** Null in lite: chorus is off by default — the organ keeps only its room send. */
   const organChorus = liteFx ? null : keep(new tone.Chorus({ frequency: 1.6, delayTime: 3.4, depth: 0.65, wet: 0 }));
   const organLfo = lazyLfo(organChorus);
-  chain('organ', organIn, ...[organChorus].filter(Boolean), makeUp('organ'));
+  chain('organ', organIn, pocketHp(POCKET_HZ.organ), ...[organChorus].filter(Boolean), makeUp('organ'));
 
   const kalimbaIn = keep(new tone.Gain(1));
   /** Null in lite: the delay is off by default, so the node is skipped.
@@ -512,9 +526,10 @@ export function createInstrumentBus(tone, lite) {
   const delayDry = liteFx ? null : keep(new tone.Gain(1));
   const delayIn = liteFx ? null : keep(new tone.Gain(0));
   const kalimbaDelay = liteFx ? null : keep(new tone.FeedbackDelay({ delayTime: 0.16, feedback: 0.22, wet: 1 }));
-  chain('kalimba', kalimbaIn, ...[delayDry].filter(Boolean), makeUp('kalimba'));
+  const kalimbaHp = pocketHp(POCKET_HZ.kalimba);
+  chain('kalimba', kalimbaIn, kalimbaHp, ...[delayDry].filter(Boolean), makeUp('kalimba'));
   if (kalimbaDelay) {
-    kalimbaIn.connect(delayIn);
+    kalimbaHp.connect(delayIn);
     delayIn.connect(kalimbaDelay);
     kalimbaDelay.connect(makeup.kalimba);
   }
@@ -522,12 +537,13 @@ export function createInstrumentBus(tone, lite) {
   const synthIn = keep(new tone.Gain(1));
   const synthChorus = liteFx ? null : keep(new tone.Chorus({ frequency: 1.8, delayTime: 3.5, depth: 0.7, wet: 0 }));
   const synthLfo = lazyLfo(synthChorus);
-  chain('synth', synthIn, ...[synthChorus].filter(Boolean), makeUp('synth'));
+  chain('synth', synthIn, pocketHp(POCKET_HZ.synth), ...[synthChorus].filter(Boolean), makeUp('synth'));
 
   /** The 808 runs dry: no waveshaper, no sends — its only "effect" is the
    * voice's own LP, so the chain is a plain input→makeup→audible path. */
   const eightIn = keep(new tone.Gain(1));
-  chain('808', eightIn, makeUp('808'));
+  const eightDuck = keep(new tone.Gain(1));
+  chain('808', eightIn, eightDuck, makeUp('808'));
 
   /** Send taps sit after the audible gate: muting a voice also starves its
    * tail, and the send inherits level/makeup/darken like the dry path. */
@@ -713,6 +729,22 @@ export function createInstrumentBus(tone, lite) {
     },
     setAudible(instrument, audible) {
       voiceGains[instrument]?.gain.rampTo(audible ? 1 : 0, 0.03);
+    },
+    /** ~3 dB, ~50 ms dip on the two low-end buses, scheduled at the kick's
+     * own transport time so the dip lands on the transient. Called from
+     * DrumMachine.onKick (live host and offline export alike). */
+    duckLowEnd(time) {
+      const when = Math.max(0, Number.isFinite(time) ? time : tone.now());
+      for (const node of [eightDuck, bassDuck]) {
+        const param = node.gain;
+        if (typeof param.cancelAndHoldAtTime === 'function') param.cancelAndHoldAtTime(when);
+        else {
+          param.cancelScheduledValues(when);
+          param.setValueAtTime(param.value, when);
+        }
+        param.linearRampToValueAtTime(DUCK_DIP, when + DUCK_ATTACK_S);
+        param.linearRampToValueAtTime(1, when + DUCK_ATTACK_S + DUCK_RELEASE_S);
+      }
     },
     /**
      * Voice-activity feed for convolver parking — TouchSynth reports when an

@@ -41,6 +41,7 @@ export const MODE_VELOCITY = {
   pad: { chords: 0.57, single: 1.18 },
   kalimba: { single: 1.3, chords: 0.68 },
   organ: { chords: 0.7 },
+  synth: { chords: 0.62 },
   '808': { single: 1.0 },
 };
 
@@ -1057,7 +1058,7 @@ export class TouchSynth {
         {
           oscillator: { type: 'sine4' },
           envelope: { attack: 0.012, decay: 0.08, sustain: 0.9, release: 0.16 },
-          volume: -12,
+          volume: -9.5,
         },
         inputs.organ,
         poly.organ,

@@ -15,7 +15,7 @@ export const DEFAULT_MASTER_GAIN = 0.78;
  * de-lift, 1.0 keeps lite at the full rig's RMS while the kick+bass
  * coincidence peak stays near the shaper's −2 dBFS knee instead of
  * pushing ~+5 dBFS through it. */
-export const LITE_PRE_GAIN = 1.0;
+export const LITE_PRE_GAIN = 0.9;
 /**
  * Lite runs on its own pooled AudioContext at the DEVICE rate with a
  * controlled 12–15 ms output buffer — the lean graph plus a short pipeline
@@ -366,10 +366,10 @@ export class AudioEngine {
         this.#limiter = new this.#tone.WaveShaper(softClipCurve, 2048).toDestination();
         this.#limiter.oversample = 'none';
         this.#compressor = new this.#tone.Compressor({
-          threshold: -16,
-          ratio: 2.2,
+          threshold: -15,
+          ratio: 2.0,
           attack: 0.012,
-          release: 0.22,
+          release: 0.15,
           knee: 8,
         });
       }

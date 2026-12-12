@@ -36,23 +36,37 @@ try {
       const b = Math.min(raw.length, to === Infinity ? raw.length : Math.floor(to * sr));
       // one-pole highpass at 3 kHz → "air"; at 1.5 kHz minus air → "presence"
       // (the band the snare crack has to win).
-      const alphaOf = (fc) => { const rc = 1 / (2 * Math.PI * fc); return rc / (rc + 1 / sr); };
+      const alphaOf = (fc) => { const rc = 1 / (2 * Math.PI * fc); const dt = 1 / sr; return dt / (rc + dt); };
       const aAir = alphaOf(3000);
       const aPres = alphaOf(1500);
+      // RBJ 2-pole highpass @220 Hz, Q = 1/sqrt(2) → phone-speaker readability
+      const w0 = (2 * Math.PI * 220) / sr;
+      const cs = Math.cos(w0);
+      const al = Math.sin(w0) / (2 * Math.SQRT1_2);
+      const hb0 = (1 + cs) / 2 / (1 + al);
+      const hb1 = -(1 + cs) / (1 + al);
+      const hb2 = hb0;
+      const ha1 = (-2 * cs) / (1 + al);
+      const ha2 = (1 - al) / (1 + al);
       let peak = 0;
       let sum = 0;
       let hfSum = 0;
       let presSum = 0;
+      let phoneSum = 0;
       for (let ch = 0; ch < raw.numberOfChannels; ch += 1) {
         const data = raw.getChannelData(ch);
         let lpAir = 0;
         let lpPres = 0;
+        let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
         for (let i = a; i < b; i += 1) {
           const v = data[i];
           lpAir += aAir * (v - lpAir);
           lpPres += aPres * (v - lpPres);
           hfSum += (v - lpAir) * (v - lpAir);
           presSum += (v - lpPres) * (v - lpPres);
+          const ph = hb0 * v + hb1 * x1 + hb2 * x2 - ha1 * y1 - ha2 * y2;
+          x2 = x1; x1 = v; y2 = y1; y1 = ph;
+          phoneSum += ph * ph;
           const m = Math.abs(v);
           if (m > peak) peak = m;
           sum += v * v;
@@ -62,8 +76,9 @@ try {
       const rms = Math.sqrt(sum / frames);
       const hf = Math.sqrt(hfSum / frames);
       const pres = Math.sqrt(presSum / frames);
+      const phone = Math.sqrt(phoneSum / frames);
       const db = (v) => +(20 * Math.log10(Math.max(v, 1e-9))).toFixed(1);
-      return { peak: db(peak), rms: db(rms), hf: db(hf), pres: db(pres) };
+      return { peak: db(peak), rms: db(rms), hf: db(hf), pres: db(pres), phone: db(phone) };
     };
 
     const render = async (seconds, fn) => stats(await Tone.Offline(fn, seconds));
@@ -112,11 +127,13 @@ try {
     // plus one held chord per instrument at level 0.8, into
     // master 0.78 -> compressor -> masterFx -> limiter(-2).
     out.fullMix = await render(4.5, async () => {
-      const limiter = new Tone.Limiter(-2).toDestination();
-      const compressor = new Tone.Compressor({ threshold: -16, ratio: 2.2, attack: 0.012, release: 0.22, knee: 8 });
+      const { softClipCurve } = await import('/src/audio/engine.js');
+      const shaper = new Tone.WaveShaper(softClipCurve, 2048).toDestination();
+      shaper.oversample = 'none';
+      const compressor = new Tone.Compressor({ threshold: -15, ratio: 2.0, attack: 0.012, release: 0.15, knee: 8 });
       const masterFx = createMasterFx(Tone, 96);
       compressor.connect(masterFx.input);
-      masterFx.output.connect(limiter);
+      masterFx.output.connect(shaper);
       const master = new Tone.Gain(0.78).connect(compressor);
       const bus = createInstrumentBus(Tone);
       const drumsFx = createDrumBus(Tone);

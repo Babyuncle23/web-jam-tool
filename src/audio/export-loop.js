@@ -222,10 +222,10 @@ export async function renderLoopAudio(tone, spec) {
     tone.getTransport().bpm.value = Math.min(200, Math.max(40, Number(spec.bpm) || 96));
     const limiter = new tone.Limiter(-2).toDestination();
     const compressor = new tone.Compressor({
-      threshold: -16,
-      ratio: 2.2,
+      threshold: -15,
+      ratio: 2.0,
       attack: 0.012,
-      release: 0.22,
+      release: 0.15,
       knee: 8,
     });
     const masterFx = createMasterFx(tone, spec.bpm);
@@ -245,6 +245,7 @@ export async function renderLoopAudio(tone, spec) {
     const synth = new TouchSynth(engine, bus, { root: spec.root, scale: spec.scale });
     for (const [id, octave] of Object.entries(spec.octaves || {})) synth.setInstrumentOctave(id, octave);
     const drums = new DrumMachine(engine);
+    drums.onKick = (time) => bus.duckLowEnd(time);
     await drums.loadKit(spec.drumKit);
     drums.setLength(spec.steps);
     drums.setPitch(spec.drumPitch || 0);

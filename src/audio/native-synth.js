@@ -70,6 +70,10 @@ export const EIGHT_PRESETS = {
     partials: [1, 0.52, 0.34, 0.20, 0.12, 0.07, 0.04, 0.02, 0.01, 0.005, 0, 0],
     detune: 2600, tau: 0.01, env: [0.002, 0.17, 0.12, 0.08],
     lp: [220, 3.1, 1.8], port: 0.012, gain: 1.25, legato: false,
+    /** The Tone rig's pluck rings far below its env sustain (its
+     * filter-env + decay land ~9 dB under the native eTgt landing).
+     * susN re-targets ONLY the native sustain so the tiers match. */
+    susN: 0.045,
   },
 };
 /** Cut slider → voice LP base multiplier (0.5 = ×1). */
@@ -110,7 +114,7 @@ const PROFILES = {
   pad: {
     wave: 'pad', type: 'sine',
     attack: 0.42, decay: 0.5, sustain: 0.72, release: 1.4,
-    gain: 0.27, strum: 0.0025,
+    gain: 0.38, strum: 0.0025,
   },
   bass: {
     wave: 'bass', type: 'sine',
@@ -120,7 +124,7 @@ const PROFILES = {
   organ: {
     wave: 'organ', type: 'sine',
     attack: 0.012, decay: 0.08, sustain: 0.9, release: 0.16,
-    gain: 0.202, strum: 0.0025,
+    gain: 0.269, strum: 0.0025,
   },
   kalimba: {
     type: 'sine',
@@ -814,7 +818,10 @@ export function createNativeVoices(tone, inputs, poly = {}) {
     const attackEnv = (nodes, at, velocity) => {
       const peak = Math.max(EXP_FLOOR, preset.gain * velocity * EIGHT_VOICE_GAIN);
       eLin(nodes, peak, at + preset.env[0]);
-      eTgt(nodes, Math.max(EXP_FLOOR, peak * preset.env[2]), at + preset.env[0], preset.env[1] / 3);
+      /** setTargetAtTime's tau stretched ~5× in the offline facade (pluck
+       * decayed in ~800 ms instead of ~170) — the exponential ramp lands
+       * exactly on sustain at env[1] like Tone's ADSR decay does. */
+      eExp(nodes, Math.max(EXP_FLOOR, peak * (preset.susN ?? preset.env[2])), at + preset.env[0] + preset.env[1]);
     };
 
     const resweep = (nodes, at) => {
