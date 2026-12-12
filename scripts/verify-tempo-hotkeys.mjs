@@ -125,6 +125,15 @@ try {
   const bpmAfterSet = await host.evaluate(`document.querySelector('[data-group="bpm"] .tempo-pill__value').textContent`);
   check(!hintShown(hint) && bpmAfterSet === '135 BPM', `Set applies 135 BPM and hides (pill "${bpmAfterSet}")`);
 
+  // Regression: a Set while the sheet was closed must leave range/value
+  // synced — the old early-return left the modal showing the stale tempo.
+  await host.evaluate(`document.querySelector('#host-screen [data-tempo-open]').click()`);
+  await sleep(250);
+  const sheetBpm = await host.evaluate(`({ v: document.getElementById('host-tempo-value').textContent, r: document.getElementById('host-tempo-range').value })`);
+  check(sheetBpm.v === '135 BPM' && sheetBpm.r === '135', `Set→modal sync: value ${sheetBpm.v}, range ${sheetBpm.r}`);
+  await host.evaluate(`document.getElementById('host-tempo-close').click()`);
+  await sleep(150);
+
   // house = 124 → shows; a manual BPM scrub hides it instantly.
   await clickSelector(host, '#host-drum-presets .chip[data-preset="house"]');
   await sleep(300);
@@ -265,6 +274,14 @@ try {
   console.log('  ok  guest Set commits 135 BPM on the host');
   hint = await guest.evaluate(HINT('controller-tempo-hint'));
   check(!hintShown(hint), 'guest hint hides after Set');
+
+  // Same regression on the guest: Set→modal must show 135 on open.
+  await guest.evaluate(`document.querySelector('#controller-ctrl-bar [data-tempo-open]').click()`);
+  await sleep(250);
+  const gSheetBpm = await guest.evaluate(`({ v: document.getElementById('controller-tempo-value').textContent, r: document.getElementById('controller-tempo-range').value })`);
+  check(gSheetBpm.v === '135 BPM' && gSheetBpm.r === '135', `guest Set→modal sync: value ${gSheetBpm.v}, range ${gSheetBpm.r}`);
+  await guest.evaluate(`document.getElementById('controller-tempo-close').click()`);
+  await sleep(150);
 
   // Guest note → guest KeyZ (main screen) sends the shared undo on the host.
   await guest.evaluate(`globalThis.__jam.socket.sendControl({ addNote: { step: 8, x: 0.5, y: 0.5, instrument: 'pad' } })`);

@@ -182,8 +182,6 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     drumPresets: document.getElementById('drum-presets'),
     drumPresetsMain: document.getElementById('host-drum-presets'),
     drumFxBox: document.getElementById('host-drum-fx'),
-    drumUndo: document.getElementById('host-drum-undo'),
-    drumRedo: document.getElementById('host-drum-redo'),
     drumClear: document.getElementById('host-drum-clear'),
     drumSheetUndo: document.getElementById('host-drum-sheet-undo'),
     drumSheetRedo: document.getElementById('host-drum-sheet-redo'),
@@ -288,6 +286,11 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     keyOpen: document.getElementById('btn-key'),
     keySheet: document.getElementById('host-key-sheet'),
     keyClose: document.getElementById('host-key-close'),
+    lengthSheet: document.getElementById('host-length-sheet'),
+    lengthClose: document.getElementById('host-length-close'),
+    lengthSizes: document.getElementById('host-length-sizes'),
+    lengthGrow: document.getElementById('host-length-grow'),
+    lengthHint: document.getElementById('host-length-hint'),
   };
 
   const state = {
@@ -520,7 +523,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
 
   /** The pad's canvas is pointless under a fullscreen sheet or the SMP grid. */
   function padCovered() {
-    return state.padMode === 'sampler' || !el.notesSheet.hidden || !el.drumsSheet.hidden || !el.keySheet.hidden;
+    return state.padMode === 'sampler' || !el.notesSheet.hidden || !el.drumsSheet.hidden || !el.keySheet.hidden || !el.lengthSheet.hidden;
   }
 
   function syncPadPaused() {
@@ -900,6 +903,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       repeat: state.drumRepeat,
       pitch: state.drumPitch,
       kit: state.drumKit,
+      // Hidden bars sit in the stash — the guest's length sheet offers
+      // Restore only when a regrow can actually bring something back.
+      stash: hasLengthStash(),
       // '0' off, '1' on, '3' triplet — one char per cell instead of an object.
       gridFmt: 'str',
       grid: Object.fromEntries(
@@ -1003,6 +1009,57 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     markDrumPreset('');
   }
 
+  /* On-cells a loop shrink parked — a later regrow's Restore puts them back
+     instead of re-tiling. Mirrors the note stash every recorder keeps. */
+  const drumStash = new Map(); // trackId → Map<step, {on, division}>
+
+  function drumStashCount() {
+    let n = 0;
+    for (const cells of drumStash.values()) n += cells.size;
+    return n;
+  }
+
+  function clearDrumStash() {
+    drumStash.clear();
+  }
+
+  /** Park every 'on' cell at step ≥ keep for a non-destructive shrink. */
+  function stashDrumTail(keep) {
+    for (const track of TRACKS) {
+      const row = state.grid[track.id];
+      for (let s = keep; s < row.length; s += 1) {
+        const cell = row[s];
+        if (!cell?.on) continue;
+        let cells = drumStash.get(track.id);
+        if (!cells) drumStash.set(track.id, (cells = new Map()));
+        cells.set(s, { on: true, division: cell.division === 3 ? 3 : 1 });
+      }
+    }
+  }
+
+  /** Write every stashed cell that fits `length` back onto the grid. */
+  function restoreDrumStash(length) {
+    for (const [trackId, cells] of [...drumStash]) {
+      for (const [step, cell] of [...cells]) {
+        if (step >= length) continue;
+        setDrumCell(trackId, step, cell);
+        cells.delete(step);
+      }
+      if (!cells.size) drumStash.delete(trackId);
+    }
+  }
+
+  /** Hidden bars anywhere — the drum stash or a recorder's parked notes. */
+  function hasLengthStash() {
+    if (drumStashCount()) return true;
+    if (audio) {
+      for (const recorder of audio.loops.values()) {
+        if (recorder.droppedCount) return true;
+      }
+    }
+    return false;
+  }
+
   /** Open gesture's snapshot + dirty flag (grid writes group into one entry). */
   let drumGestureSnap = null;
   let drumGestureDirty = false;
@@ -1087,6 +1144,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     el.drumLengthRow?.querySelectorAll('[data-steps]').forEach((chip) => {
       chip.classList.toggle('is-picked', Number(chip.dataset.steps) === state.drumSteps);
     });
+    paintLengthSheet();
   }
 
   function paintDrumEditRows() {
@@ -1353,6 +1411,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   }
 
   function applyPattern(pattern, span) {
+    // The pattern owns the whole grid now — parked tail cells are obsolete.
+    clearDrumStash();
     const length = state.drumSteps;
     ensureDrumRows(length);
     for (const track of TRACKS) {
@@ -1400,6 +1460,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
   /** 🗑 — the whole grid to zeros; the 'clear' preset keeps the codec honest. */
   function clearDrums(editor = 'host') {
     const before = drumsSnapshot();
+    clearDrumStash();
     for (const { id } of TRACKS) {
       for (let s = 0; s < state.drumSteps; s += 1) setDrumCell(id, s, { on: false, division: 1 });
     }
@@ -2839,11 +2900,13 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     el.hostScreen.querySelectorAll('[data-group="bpm"] .tempo-pill__value').forEach((node) => {
       if (node.textContent !== text) node.textContent = text;
     });
-    if (!el.tempoSheet || el.tempoSheet.hidden) return;
+    // Range and readout follow the committed tempo even while the sheet is
+    // closed — the early return used to leave them stale after a hint Set.
     if (el.tempoValue) el.tempoValue.textContent = text;
     if (el.tempoRange && tempoRangeDrag !== el.tempoRange && document.activeElement !== el.tempoRange) {
       el.tempoRange.value = String(bpm);
     }
+    if (!el.tempoSheet || el.tempoSheet.hidden) return;
     // Musical half/double-time only: ÷2 goes quiet below 80, ×2 above 100 —
     // no lopsided clamped jumps like 120 × 2 → 200.
     setControlEnabled(el.tempoHalve, Math.round(bpm / 2) >= 40);
@@ -2953,8 +3016,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
 
   function openTempoSheet() {
     if (!el.tempoSheet) return;
-    paintTempoChrome();
     el.tempoSheet.hidden = false;
+    paintTempoChrome();
   }
 
   function closeTempoSheet() {
@@ -3508,20 +3571,16 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     if (redoAll('host')) log('change redone', 'loop');
     syncHostHistory();
   });
-  // Local drum-history buttons (section + sheet): drums entries only —
-  // notes written after the bit stay untouched.
-  for (const b of [el.drumUndo, el.drumSheetUndo]) {
-    b?.addEventListener('click', () => {
-      if (undoDrums()) log('drums undone', 'drums');
-      syncHostHistory();
-    });
-  }
-  for (const b of [el.drumRedo, el.drumSheetRedo]) {
-    b?.addEventListener('click', () => {
-      if (redoDrums()) log('drums redone', 'drums');
-      syncHostHistory();
-    });
-  }
+  // Local drum-history buttons live on the drums sheet stage: drums entries
+  // only — notes written after the bit stay untouched.
+  el.drumSheetUndo?.addEventListener('click', () => {
+    if (undoDrums()) log('drums undone', 'drums');
+    syncHostHistory();
+  });
+  el.drumSheetRedo?.addEventListener('click', () => {
+    if (redoDrums()) log('drums redone', 'drums');
+    syncHostHistory();
+  });
   for (const b of [el.drumClear, el.drumSheetClear]) {
     b?.addEventListener('click', () => {
       clearDrums();
@@ -3994,8 +4053,8 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     setControlEnabled(el.noteRedo, Boolean(ownFuture.get('host')?.length));
     setControlEnabled(el.loopUndo, globalPast.length > 0);
     setControlEnabled(el.loopRedo, globalFuture.length > 0);
-    for (const b of [el.drumUndo, el.drumSheetUndo]) setControlEnabled(b, drumPast);
-    for (const b of [el.drumRedo, el.drumSheetRedo]) setControlEnabled(b, drumFuture);
+    setControlEnabled(el.drumSheetUndo, drumPast);
+    setControlEnabled(el.drumSheetRedo, drumFuture);
     for (const b of [el.drumClear, el.drumSheetClear]) setControlEnabled(b, state.drumSteps > 0);
   }
 
@@ -4139,25 +4198,53 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
 
   /**
    * The loop and the drum machine share one length: 1, 2 or 4 bars.
-   * `duplicate` is the held-press grow — the bars in play are stamped over
-   * the added span (drums tiled, note loops copied) instead of leaving the
-   * new half to the remembered stash; `editor` owns the undo entry.
+   * Shrinking is non-destructive — the cut tail parks in `drumStash` (and in
+   * each recorder's note stash) so a regrow puts it back. `grow` says what
+   * fills the new span:
+   *   'auto'/'restore' — the stash comes back; without one the repeat tile
+   *   'repeat'         — the held-press grow: stamp the bars in play
+   *   'empty'          — honest blanks; the stash is dropped
+   * `duplicate`/`clearTail` are the guest wire flags for repeat/empty;
+   * `editor` owns the undo entry.
    */
-  function setSharedLength(length, { duplicate = false, editor = 'host' } = {}) {
+  function setSharedLength(length, { grow = 'auto', duplicate = false, clearTail = false, editor = 'host' } = {}) {
     const next = normalizeLoopSteps(length);
     if (next === state.noteSteps && next === state.drumSteps) {
       paintDrumLength();
       return next;
     }
+    const mode = clearTail ? 'empty' : duplicate ? 'repeat' : grow;
     const previous = state.noteSteps;
+    const growing = next > previous;
+    if (!growing) stashDrumTail(next);
     state.noteSteps = next;
     state.drumSteps = audio?.drums.setLength(next) ?? next;
     fitDrumRows(next);
-    if (state.drumPreset && DRUM_PRESETS[state.drumPreset]) {
+    const presetActive = Boolean(state.drumPreset && DRUM_PRESETS[state.drumPreset]);
+    if (presetActive) {
       const preset = DRUM_PRESETS[state.drumPreset];
       applyPattern(preset.pattern, preset.span);
-    } else {
-      tileDrumRepeat(duplicate && next > previous ? previous : 0);
+    }
+    if (growing) {
+      if (mode === 'repeat') {
+        clearDrumStash();
+        if (!presetActive) tileDrumRepeat(previous);
+      } else if (mode === 'empty') {
+        clearDrumStash();
+        for (const track of TRACKS) {
+          for (let s = previous; s < next; s += 1) {
+            setDrumCell(track.id, s, { on: false, division: 1 });
+          }
+        }
+        // Blanked bars depart from the pattern — drop the chip's pick.
+        if (presetActive) markDrumEdited();
+      } else if (!presetActive) {
+        if (drumStashCount()) restoreDrumStash(next);
+        else tileDrumRepeat(0);
+      }
+      renderSequencer();
+    } else if (!presetActive) {
+      tileDrumRepeat(0);
       renderSequencer();
     }
     paintDrumEditRows();
@@ -4167,14 +4254,14 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       // The stamped copy is an edit like any other: undo peels it off while
       // the loop stays at its new length. An all-empty grow pushes nothing —
       // a dead entry would eat an undo silently.
-      if (duplicate && next > previous) {
+      if (mode === 'repeat' && growing) {
         const targets = snapshotOf(audio.loops.keys());
         if (targets.some((target) => target.events?.length)) pushEdit(editor, targets);
       }
       let copied = false;
       for (const recorder of audio.loops.values()) {
         const before = recorder.length;
-        recorder.setLoopSteps(next, { duplicate });
+        recorder.setLoopSteps(next, { duplicate: mode === 'repeat', clearTail: mode === 'empty' });
         copied ||= recorder.length > before;
       }
       // A shrink can cut hits off the grid — the pad marks follow at once,
@@ -4206,14 +4293,84 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     return next;
   }
 
-  /* Tap cycles 2 → 4 → 1 bars. Holding through a grow stamps the current
-     bars into the added ones instead of recalling what the longer loop had;
-     a held shrink is just the shrink. The amber fill only previews when the
-     hold would actually copy. */
+  /* The loop-length sheet — reached from the [ 2 bars ] segment. Three size
+     chips plus the always-visible grow block: Restore only shows while the
+     stash holds parked bars; the picked mode rides the next grow. */
+  let lengthGrowPick = null; // 'restore' | 'repeat' | 'empty' — null = auto
+
+  function effectiveGrowPick() {
+    const stash = hasLengthStash();
+    const pick = lengthGrowPick ?? (stash ? 'restore' : 'repeat');
+    return pick === 'restore' && !stash ? 'repeat' : pick;
+  }
+
+  function paintLengthSheet() {
+    if (!el.lengthSheet) return;
+    el.lengthSizes?.querySelectorAll('[data-length]').forEach((chip) => {
+      chip.classList.toggle('is-picked', Number(chip.dataset.length) === state.noteSteps);
+    });
+    const stash = hasLengthStash();
+    const pick = effectiveGrowPick();
+    const maxed = state.noteSteps >= 64;
+    el.lengthGrow?.classList.toggle('is-disabled', maxed);
+    el.lengthGrow?.querySelectorAll('[data-grow]').forEach((chip) => {
+      chip.hidden = chip.dataset.grow === 'restore' && !stash;
+      chip.classList.toggle('is-picked', chip.dataset.grow === pick);
+      setControlEnabled(chip, !maxed);
+    });
+    if (el.lengthHint) {
+      const bars = Math.max(1, Math.round(state.noteSteps / 16));
+      el.lengthHint.textContent =
+        pick === 'restore'
+          ? 'Hidden bars saved — Restore brings them back'
+          : pick === 'empty'
+            ? 'Empty adds blank bars'
+            : `Repeat copies ${bars === 1 ? 'the bar' : `bars 1–${bars}`} in play into the new ones`;
+    }
+  }
+
+  function openLengthSheet() {
+    if (!el.lengthSheet) return;
+    paintLengthSheet();
+    el.lengthSheet.hidden = false;
+    syncPadPaused();
+  }
+
+  function closeLengthSheet() {
+    if (!el.lengthSheet || el.lengthSheet.hidden) return;
+    el.lengthSheet.hidden = true;
+    syncPadPaused();
+  }
+
+  el.lengthClose?.addEventListener('click', closeLengthSheet);
+  el.lengthSheet?.addEventListener('click', (event) => {
+    if (event.target === el.lengthSheet) closeLengthSheet();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeLengthSheet();
+  });
+  el.lengthSizes?.addEventListener('click', (event) => {
+    const chip = event.target.closest('[data-length]');
+    if (!chip) return;
+    setSharedLength(Number(chip.dataset.length), { grow: effectiveGrowPick() });
+  });
+  el.lengthGrow?.addEventListener('click', (event) => {
+    const chip = event.target.closest('[data-grow]');
+    if (!chip || chip.hidden || chip.getAttribute('aria-disabled') === 'true') return;
+    lengthGrowPick = chip.dataset.grow;
+    paintLengthSheet();
+  });
+
+  /* Tap opens the length sheet. Holding through a grow still stamps the
+     current bars into the added ones — the quick-grow alternative. The amber
+     fill only previews when the hold would actually copy. */
   const cancelBarsHold = bindHoldTap(el.bars, {
     arm: () => (nextLoopSteps(state.noteSteps) > normalizeLoopSteps(state.noteSteps) ? 'is-arming--dup' : ''),
-    onTap: () => setSharedLength(nextLoopSteps(state.noteSteps)),
-    onHold: () => setSharedLength(nextLoopSteps(state.noteSteps), { duplicate: true }),
+    onTap: openLengthSheet,
+    onHold: () => {
+      const next = nextLoopSteps(state.noteSteps);
+      if (next > state.noteSteps) setSharedLength(next, { grow: 'repeat' });
+    },
   });
   const cancelLengthHolds = [];
   el.drumLengthRow?.querySelectorAll('[data-steps]').forEach((chip) => {
@@ -4221,7 +4378,7 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
       bindHoldTap(chip, {
         arm: () => (Number(chip.dataset.steps) > state.drumSteps ? 'is-arming--dup' : ''),
         onTap: () => setSharedLength(Number(chip.dataset.steps)),
-        onHold: () => setSharedLength(Number(chip.dataset.steps), { duplicate: true }),
+        onHold: () => setSharedLength(Number(chip.dataset.steps), { grow: 'repeat' }),
       }),
     );
   });
@@ -4372,11 +4529,11 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     queueLoopPush();
   }
 
-  /** Preset chip rows — bass's 7 timbres and the kalimba|cowbell switch.
-   * Active chip tracks state.effects[inst].preset (bass: idx/6 encoding;
+  /** Preset chip rows — bass's 6 timbres and the kalimba|cowbell switch.
+   * Active chip tracks state.effects[inst].preset (bass: idx/5 encoding;
    * kalimba: 0|1 — the codec clamps fx levels to 0..1 either way). */
   const PRESET_CHIP_DEFS = {
-    bass: { ids: BASS_PRESET_IDS, labels: BASS_PRESET_LABELS, index: bassPresetIndex, value: (idx) => idx / 6 },
+    bass: { ids: BASS_PRESET_IDS, labels: BASS_PRESET_LABELS, index: bassPresetIndex, value: (idx) => idx / 5 },
     kalimba: { ids: KALIMBA_PRESET_IDS, labels: KALIMBA_PRESET_LABELS, index: kalimbaPresetIndex, value: (idx) => idx },
   };
 
@@ -5118,6 +5275,9 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     // A next Auto roll replaces the loaded bass line instead of layering.
     state.autoRollIdx = { bass: 0 };
     state.autoContextKey = { bass: '' };
+    // The loaded jam owns the grid — a parked tail from before the load
+    // would resurrect foreign cells on the next regrow.
+    clearDrumStash();
     fitDrumRows(state.drumSteps);
     for (const track of TRACKS) {
       const row = snap.drums[track.id] ?? [];
@@ -6016,7 +6176,11 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     }
     if (data.drumRepeat !== undefined) setDrumRepeat(data.drumRepeat, data.peerId || 'host');
     if (Number.isFinite(Number(data.drumLength))) {
-      setSharedLength(Number(data.drumLength), { duplicate: data.duplicate === true, editor: data.peerId || 'host' });
+      setSharedLength(Number(data.drumLength), {
+        duplicate: data.duplicate === true,
+        clearTail: data.clearTail === true,
+        editor: data.peerId || 'host',
+      });
     }
     if (Number.isFinite(Number(data.drumPitch))) setDrumPitch(Number(data.drumPitch));
     if (data.drumKit === 'kit1' || data.drumKit === 'kit2') {
@@ -6771,6 +6935,11 @@ export async function createHostView({ lite, hydrate = null, autoStart = false, 
     },
     get noteSteps() {
       return audio?.loops.get('host')?.loopSteps ?? state.noteSteps;
+    },
+    /** Test hook: parked drum tail cells + hidden note bars — what the
+     * length sheet's Restore can recall on the next grow. */
+    get lengthStash() {
+      return { drums: drumStashCount(), notes: [...(audio?.loops.values() ?? [])].reduce((n, r) => n + r.droppedCount, 0) };
     },
     drumHits(track = 'kick') {
       return (state.grid[track] || []).filter((slot) => slot.on).length;

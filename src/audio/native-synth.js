@@ -31,12 +31,8 @@
  *    wave created on a foreign context.
  */
 
-/** 12-partial phase-coherent bass stack — the `classic` preset's wave.
- * 4th–6th partials raised for phone readability (>220 Hz). */
-const BASS_PARTIALS = [1.0, 0.62, 0.42, 0.34, 0.28, 0.24, 0.18, 0.14, 0.1, 0.07, 0.05, 0.03];
-
 /**
- * The bass instrument's seven procedural timbres — one raw-WebAudio voice
+ * The bass instrument's six procedural timbres — one raw-WebAudio voice
  * (createBassVoice) serves the Full bus, Hard-Lite and the guest Cue
  * synth, so the table ships once and parity is literal.
  * `env` = attack/decay/sustain/release,
@@ -45,21 +41,16 @@ const BASS_PARTIALS = [1.0, 0.62, 0.42, 0.34, 0.28, 0.24, 0.18, 0.14, 0.1, 0.07,
  * trim (calibrated: sub sits ~1.5 dB under spinz, phonk ~2.5 dB under),
  * `legato` = drill's true glide (no envelope retrigger, no pitch drop).
  */
-export const BASS_PRESET_IDS = ['classic', 'club', 'sub', 'spinz', 'drill', 'phonk', 'pluck'];
+export const BASS_PRESET_IDS = ['club', 'sub', 'spinz', 'drill', 'phonk', 'pluck'];
 export const BASS_PRESET_LABELS = {
-  classic: 'Classic', club: 'Club', sub: 'Sub', spinz: 'Spinz',
+  club: 'Club', sub: 'Sub', spinz: 'Spinz',
   drill: 'Drill', phonk: 'Phonk', pluck: 'Pluck',
 };
 export const BASS_PRESETS = {
-  classic: {
-    partials: BASS_PARTIALS,
-    detune: 0, tau: 0.028, env: [0.014, 0.22, 0.72, 0.18],
-    lp: [360, 2.5, 1.1], port: 0.028, gain: 0.79, legato: false,
-  },
   club: {
     partials: [1, 0.75, 0.55, 0.42, 0.33, 0.25, 0.18, 0.13, 0.09, 0.06, 0.04, 0.025],
-    detune: 0, tau: 0.031, env: [0.003, 0.28, 0.42, 0.12],
-    lp: [410, 3.2, 1.45], port: 0.015, gain: 0.85, legato: false,
+    detune: 0, tau: 0.031, env: [0.003, 0.28, 0.60, 0.15],
+    lp: [450, 3.2, 1.48], port: 0.015, gain: 0.94, legato: false,
   },
   sub: {
     partials: [1, 0.36, 0.24, 0.06, 0.02, 0, 0, 0, 0, 0, 0, 0],
@@ -95,9 +86,9 @@ export const BASS_PRESETS = {
 };
 /** Cut slider → voice LP base multiplier (0.5 = ×1, range ×0.25…×4). */
 export const bassCutScale = (v) => 0.25 * Math.pow(16, Math.min(1, Math.max(0, Number(v) || 0)));
-/** Preset index ↔ wire value (codec clamps fx levels to 0..1 → idx/6). */
-export const bassPresetValue = (idx) => Math.min(6, Math.max(0, Math.round(Number(idx) || 0))) / 6;
-export const bassPresetIndex = (value) => Math.min(6, Math.max(0, Math.round(Number(value) * 6 || 0)));
+/** Preset index ↔ wire value (codec clamps fx levels to 0..1 → idx/5). */
+export const bassPresetValue = (idx) => Math.min(5, Math.max(0, Math.round(Number(idx) || 0))) / 5;
+export const bassPresetIndex = (value) => Math.min(5, Math.max(0, Math.round(Number(value) * 5 || 0)));
 /** Kalimba timbre switch — 0 = kalimba, 1 = cowbell. */
 export const KALIMBA_PRESET_IDS = ['kalimba', 'cowbell'];
 export const KALIMBA_PRESET_LABELS = { kalimba: 'Kalimba', cowbell: 'Cowbell' };
@@ -522,7 +513,7 @@ export function createBassVoice(tone, destInput, stats = { started: 0, released:
     pendingCancel, isPending, releaseTail, chokeEnv,
   } = voicesEnv(raw, offline);
   const dest = destOf(destInput);
-  let presetId = 'classic';
+  let presetId = 'club';
   let preset = BASS_PRESETS[presetId];
   let cutScale = 1;
   let on = false;

@@ -1498,7 +1498,7 @@ input[type='range'] {
   width: 74px;
 }
 
-/* S M ↶ ↷ 🗑 squeeze ahead of Edit — the row must stay one line at 320 px. */
+/* S M 🗑 squeeze ahead of Edit — the row must stay one line at 320 px. */
 .drum-sec__row .btn--icon {
   flex: 0 0 auto;
   width: 40px;
@@ -1742,6 +1742,38 @@ input[type='range'] {
   #host-key-sheet .chips--roots {
     display: none;
   }
+}
+
+/* Loop-length sheet — three big size chips over a compact grow-mode block;
+   the same card serves host and guest. */
+.length-sheet__sizes {
+  gap: 8px;
+}
+
+.length-sheet__sizes .chip {
+  flex: 1 1 0;
+  min-height: 64px;
+  font-size: 16px;
+  font-weight: 800;
+  padding: 0;
+}
+
+.length-sheet__grow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.length-sheet__grow.is-disabled {
+  opacity: 0.45;
+}
+
+.length-sheet__grow .chip {
+  flex: 1 1 0;
+}
+
+.length-sheet__grow .seq-hint {
+  margin: 0;
 }
 
 /* One slim capsule — [ bars | BPM | key ] — directly under the topbar in
@@ -4397,14 +4429,25 @@ input[type='range'] {
 }
 
 /** Timbre picker — a compact chip row inside the card ctl and the More
- *  sheet (7 bass presets / 2 kalimba timbres); wraps to 4+3 under ~360 px
- *  so the labels stay legible. The active chip keeps the instrument's
- *  swatch color. */
+ *  sheet (6 bass presets / 2 kalimba timbres). The bass row pins 3×2 on
+ *  narrow screens and 1×6 on desktop rails so it never raggedly wraps.
+ *  The active chip keeps the instrument's swatch color. */
 .preset-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   width: 100%;
+}
+
+.preset-chips:has(> .preset-chips__chip:nth-child(6)) {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (min-width: 900px) {
+  .preset-chips:has(> .preset-chips__chip:nth-child(6)) {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
 }
 
 .preset-chips__chip {

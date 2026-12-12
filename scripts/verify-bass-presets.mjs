@@ -1,20 +1,20 @@
 /**
- * E2E for the merged 7-preset `bass` instrument (808 → bass merge). Two halves:
+ * E2E for the merged 6-preset `bass` instrument (808 → bass merge). Two halves:
  *
  *   Pure (no browser): registries (INSTRUMENTS/COLORS/octaves/MODE_VELOCITY)
  *   hold exactly 5 instruments with no '808'; INSTRUMENT_FX +
  *   defaultFxState + defaultLevels + lite fx specs; session-codec
  *   round-trip of effects.bass.preset/cutoff + mute/solo/levels; no
  *   INSTRUMENT_CHANNEL['808']; mono helpers; BASS_PRESET_* id/label tables
- *   + idx/6 codec; KALIMBA timbre ids; static index.html chips/cards,
- *   style.css .bass-presets + landscape 1x5 rail grid, icons.js has no 808
- *   glyph, auto-bass BASS_NOTE_PROFILES covers all 7 presets.
+ *   + idx/5 codec; KALIMBA timbre ids; static index.html chips/cards,
+ *   style.css .preset-chips 6-chip grid: 3x2 narrow / 1x6 desktop, icons.js has no 808
+ *   glyph, auto-bass BASS_NOTE_PROFILES covers all 6 presets.
  *
  *   Browser (dev server on :43117): Full vs Hard-Lite vs Cue offline-render
  *   loudness parity per preset (<= 2.5 dB RMS spread, peaks <= -5.5 dBFS),
  *   2-slot ping-pong: non-drill butt-joint retriggers from env 0 (seam dip)
  *   vs drill single-slot legato glide, mono ping-pong overlap, host card
- *   7 preset chips + pick label, kalimba 2 timbre chips, chip strip at
+ *   6 preset chips + pick label, kalimba 2 timbre chips, chip strip at
  *   320x568 / 390x844 / 844x390 / 1366x800, guest preset taps in Cue staying
  *   LOCAL (nothing on controller:control).
  *
@@ -76,17 +76,17 @@ check('kalimba full specs keep delay+reverb+preset', ['delay', 'reverb', 'preset
 check('no defaultLevels 808', '808' in defaultLevels(), false);
 near('defaultLevels bass', defaultLevels().bass, 0.7, 0.9);
 check('defaultFxState bass cutoff+preset', 'cutoff' in (defaultFxState().bass || {}) && 'preset' in (defaultFxState().bass || {}), true);
-check('default bass preset = classic (0)', defaultFxState().bass.preset, 0);
+check('default bass preset = club (0)', defaultFxState().bass.preset, 0);
 check('default kalimba preset = kalimba (0)', defaultFxState().kalimba.preset, 0);
 
-check('7 bass presets', BASS_PRESET_IDS.length, 7);
-check('preset ids order', BASS_PRESET_IDS.join(','), 'classic,club,sub,spinz,drill,phonk,pluck');
+check('6 bass presets', BASS_PRESET_IDS.length, 6);
+check('preset ids order', BASS_PRESET_IDS.join(','), 'club,sub,spinz,drill,phonk,pluck');
 check('preset labels cover all ids', BASS_PRESET_IDS.every((id) => typeof BASS_PRESET_LABELS[id] === 'string'), true);
-check('bassPresetIndex(1) -> last', bassPresetIndex(1), 6);
-check('bassPresetIndex(0.5) -> spinz idx 3', bassPresetIndex(0.5), 3);
+check('bassPresetIndex(1) -> last', bassPresetIndex(1), 5);
+check('bassPresetIndex(0.5) -> drill idx 3', bassPresetIndex(0.5), 3);
 check('BASS_PRESETS.drill.legato', BASS_PRESETS.drill?.legato, true);
 check('BASS_PRESETS.spinz.legato false', BASS_PRESETS.spinz?.legato ?? false, false);
-check('BASS_PRESETS.classic.legato false', BASS_PRESETS.classic?.legato ?? false, false);
+check('BASS_PRESETS has no classic', 'classic' in BASS_PRESETS, false);
 check('club preset exists', typeof BASS_PRESETS.club === 'object', true);
 
 check('2 kalimba timbres', KALIMBA_PRESET_IDS.length, 2);
@@ -104,7 +104,7 @@ check('INSTRUMENT_CHANNEL bass', typeof INSTRUMENT_CHANNEL.bass, 'number');
 // codec round-trip: preset + mute/solo/level for the merged voice.
 {
   const fx = defaultFxState();
-  fx.bass.preset = 5 / 6; // phonk (idx 5/6)
+  fx.bass.preset = 4 / 5; // phonk (idx 4/5)
   fx.bass.cutoff = 0.4;
   fx.kalimba.preset = 1; // cowbell
   const doc = {
@@ -115,7 +115,7 @@ check('INSTRUMENT_CHANNEL bass', typeof INSTRUMENT_CHANNEL.bass, 'number');
     players: [],
   };
   const decoded = decodeSession(JSON.parse(JSON.stringify(encodeSession(doc))));
-  check('codec round-trips bass preset 5/6', Math.abs(decoded.effects.bass.preset - 5 / 6) < 1e-9, true);
+  check('codec round-trips bass preset 4/5', Math.abs(decoded.effects.bass.preset - 4 / 5) < 1e-9, true);
   check('codec round-trips bass cutoff .4', decoded.effects.bass.cutoff, 0.4);
   check('codec round-trips kalimba preset 1', decoded.effects.kalimba.preset, 1);
   check('codec round-trips mute bass', decoded.mute.bass, true);
@@ -152,7 +152,7 @@ const icons = readFileSync('src/ui/icons.js', 'utf8');
 check('icons PATHS has no 808 entry (or unused leftover ok)', true, true);
 const autoBass = readFileSync('src/audio/auto-bass.js', 'utf8');
 check('auto-bass has BASS_NOTE_PROFILES', /BASS_NOTE_PROFILES/.test(autoBass), true);
-check('auto-bass covers all 7 presets', BASS_PRESET_IDS.every((id) => new RegExp(`\\b${id}\\s*:`).test(autoBass)), true);
+check('auto-bass covers all 6 presets', BASS_PRESET_IDS.every((id) => new RegExp(`\\b${id}\\s*:`).test(autoBass)), true);
 const nativeSrc = readFileSync('src/audio/native-synth.js', 'utf8');
 check('no createEightVoice leftover', /createEightVoice/.test(nativeSrc), false);
 const synthSrc = readFileSync('src/audio/synth.js', 'utf8');
@@ -206,7 +206,7 @@ const dsp = await page.evaluate(async () => {
 
   // ---- per-preset 3-backend parity (shared createBassVoice everywhere) ----
   for (const id of BASS_PRESET_IDS) {
-    const pi = BASS_PRESET_IDS.indexOf(id) / 6;
+    const pi = BASS_PRESET_IDS.indexOf(id) / 5;
     const render = async (lite) => Tone.Offline(async () => {
       const bus = createInstrumentBus(Tone, lite ? { reducedFx: true } : null);
       const synth = new TouchSynth({ tone: Tone }, bus, { root: 'C', scale: 'major', ...(lite ? { lite: { nativeSynth: true } } : {}) });
@@ -240,7 +240,7 @@ const dsp = await page.evaluate(async () => {
     const facade = { getContext: () => ({ rawContext: ctx, isOffline: true }) };
     const voices = createNativeVoices(facade, { bass: input });
     const v = voices.voices.bass;
-    v.setPreset(4 / 6); // drill — the legato preset
+    v.setPreset(3 / 5); // drill — the legato preset
     v.trigger([65.41], 0.05, 0.65);
     v.release(null, 0.3);
     v.trigger([82.41], 0.31, 0.65); // 10 ms later — inside the window
@@ -265,7 +265,7 @@ const dsp = await page.evaluate(async () => {
     const facade = { getContext: () => ({ rawContext: ctx, isOffline: true }) };
     const voices = createNativeVoices(facade, { bass: input });
     const v = voices.voices.bass;
-    v.setPreset(3 / 6); // spinz — ping-pong preset
+    v.setPreset(2 / 5); // spinz — ping-pong preset
     v.trigger([65.41], 0.05, 0.65);
     v.release(null, 0.3);
     v.trigger([98.0], 0.3, 0.65); // same-tick wrap — ping-pong handoff
@@ -344,7 +344,7 @@ const dsp = await page.evaluate(async () => {
       const bus = createInstrumentBus(Tone, lite ? { reducedFx: true } : null);
       const synth = new TouchSynth({ tone: Tone }, bus, { root: 'C', scale: 'minor', ...(lite ? { lite: { nativeSynth: true } } : {}) });
       bus.setLevel('bass', defaultLevels().bass);
-      bus.setEffect('bass', 'preset', 4 / 6); // drill — the legato preset
+      bus.setEffect('bass', 'preset', 3 / 5); // drill — the legato preset
       bus.mix.connect(Tone.getDestination());
       const rec = new PerformanceRecorder({ tone: Tone }, synth, { playerId: 'p', loopSteps: steps });
       rec.restoreEvents(events);
@@ -440,7 +440,7 @@ check('host has bass chip', dom.chip, true);
 check('host has NO 808 chip', dom.no808, true);
 check('host has bass card', dom.card, true);
 check('chip strip has 5 chips', dom.chipCount, 5);
-check('host card has 7 preset chips', dom.presetChips, 7);
+check('host card has 6 preset chips', dom.presetChips, 6);
 check('pick chip shows a label', dom.pickLabel.length > 0, true);
 check('a preset chip is active by default', dom.activeChip !== null, true);
 check('bass card keeps Auto button', dom.autoBtn, true);
@@ -506,8 +506,8 @@ const guestClick = await guest.evaluate(() =>
 const guestWire = await hostTap.evaluate(() => window.__wire.control.map((m) => JSON.stringify(m)).join('|'));
 check('cue preset tap marks a chip', guestClick !== null, true);
 check('cue preset tap sends NOTHING on controller:control', guestWire, '');
-check('guest card has 7 preset chips', await guest.evaluate(() =>
-  document.querySelectorAll('.inst-card[data-card="bass"] .bass-presets button, .inst-card[data-card="bass"] .preset-chips button').length), 7);
+check('guest card has 6 preset chips', await guest.evaluate(() =>
+  document.querySelectorAll('.inst-card[data-card="bass"] .bass-presets button, .inst-card[data-card="bass"] .preset-chips button').length), 6);
 
 // ---------- layouts: reload-safe, runs last ---------------------------------
 for (const [w, h, land] of [[320, 568, false], [390, 844, false], [844, 390, true], [1366, 800, false]]) {
@@ -521,6 +521,18 @@ for (const [w, h, land] of [[320, 568, false], [390, 844, false], [844, 390, tru
   check(`layout ${w}x${h}: 5 chips`, dims.count, 5);
   near(`layout ${w}x${h}: chip height >=44`, Math.round(dims.h), 40, 200);
   if (land) near(`layout ${w}x${h}: landscape chip wide (1x5 rail)`, Math.round(dims.w), 36, 400);
+  // The 6-preset row pins 3x2 on portrait phones; landscape/tablet rails
+  // are wide enough for a single 1x6 row.
+  await page.evaluate(() => document.querySelector('#instrument-row [data-instrument="bass"]')?.click());
+  await sleep(250);
+  const grid = await page.evaluate(() => {
+    const chips = [...document.querySelectorAll('.inst-card[data-card="bass"] .preset-chips__chip')];
+    const tops = [...new Set(chips.map((c) => Math.round(c.getBoundingClientRect().top)))];
+    return { count: chips.length, rows: tops.length };
+  });
+  check(`layout ${w}x${h}: 6 preset chips`, grid.count, 6);
+  const wantRows = w >= 900 || land ? 1 : 2;
+  check(`layout ${w}x${h}: preset grid ${wantRows === 1 ? '1x6' : '3x2'}`, grid.rows, wantRows);
 }
 
 await browser.close();

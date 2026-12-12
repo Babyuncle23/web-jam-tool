@@ -5,6 +5,7 @@
  * - Kind-scoped futures: a notes edit keeps a pending drum redo alive.
  * - Kit stays out of history; Clear is one undoable entry.
  * - Guest drum-undo/redo ride the shared stack via control messages.
+ * - The section rows carry no ↶/↷ — undo/redo live on the sheet stage only.
  * - Layout: one-line action row + 3×3 preset grid at 320/390/844/1366.
  */
 import puppeteer from 'puppeteer-core';
@@ -201,14 +202,14 @@ try {
   if (hist6.global !== hist5.global + 1) throw new Error(`guest gesture should fold into 1 entry (${hist5.global}→${hist6.global})`);
 
   // Guest drum ↶ enabled by the pack flag; pressing it undoes their bit.
-  // (the open sheet covers the section row — use the sheet's own buttons)
-  await pollExpr(guest, `({ ok: ${enabled('guest-drum-undo')} })`);
+  // (undo/redo live on the drums sheet's stage — the section row has none)
+  await pollExpr(guest, `({ ok: ${enabled('controller-drum-sheet-undo')} })`);
   await clickSelector(guest, '#controller-drum-sheet-undo');
   await sleep(400);
   if (await host.evaluate(`globalThis.__jam.audio.drums.grid.cowbell[5].on`)) {
     throw new Error('guest drum-undo should revert their cell');
   }
-  await pollExpr(guest, `({ ok: ${enabled('guest-drum-redo')} })`);
+  await pollExpr(guest, `({ ok: ${enabled('controller-drum-sheet-redo')} })`);
   await clickSelector(guest, '#controller-drum-sheet-redo');
   await sleep(400);
   if (!(await host.evaluate(`globalThis.__jam.audio.drums.grid.cowbell[5].on`))) {
@@ -243,6 +244,16 @@ try {
     if (!grid3 || box.chips !== 9) throw new Error(`preset grid not 3x3 at ${w}x${h}`);
     if (box.headH > 72) throw new Error(`head wrapped at ${w}x${h}: ${box.headH}px`);
   }
+  // S7b — the section rows carry S | M | 🗑 | Edit drums only — no ↶/↷.
+  const noUndo = await host.evaluate(`(() => {
+    const row = document.querySelector('#sec-drums .drum-sec__row');
+    return {
+      host: !row.querySelector('[id$="drum-undo"], [id$="drum-redo"]'),
+      gone: document.getElementById('host-drum-undo') === null && document.getElementById('host-drum-redo') === null,
+    };
+  })()`);
+  if (!noUndo.host || !noUndo.gone) throw new Error('host drum row still has ↶/↷');
+  console.log('S7b host row has no ↶/↷');
   await host.setViewport({ width: 1360, height: 900 });
   await sleep(250);
 
@@ -258,6 +269,15 @@ try {
     };
   })()`);
   console.log('S8 guest 390:', JSON.stringify(guestBox));
+  const guestNoUndo = await guest.evaluate(`(() => {
+    const row = document.querySelector('#sec-guest-drums .drum-sec__row');
+    return {
+      none: !row.querySelector('[id$="drum-undo"], [id$="drum-redo"]'),
+      gone: document.getElementById('guest-drum-undo') === null && document.getElementById('guest-drum-redo') === null,
+    };
+  })()`);
+  if (!guestNoUndo.none || !guestNoUndo.gone) throw new Error('guest drum row still has ↶/↷');
+  console.log('S8 guest row has no ↶/↷');
   if (guestBox.chips !== 9) throw new Error(`guest grid should show 9 chips (${guestBox.chips})`);
   if (!guestBox.rowKids.every((t) => t === guestBox.rowKids[0])) throw new Error('guest action row wraps');
   if (guestBox.headH > 72) throw new Error(`guest head wrapped: ${guestBox.headH}px`);

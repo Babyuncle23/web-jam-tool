@@ -93,8 +93,6 @@ export async function createControllerView({ code, name } = {}) {
     drumPitchLabel: document.getElementById('controller-drum-pitch-label'),
     drumKitRow: document.getElementById('controller-drum-kit'),
     drumKitHead: document.getElementById('controller-drum-kit-head'),
-    drumUndo: document.getElementById('guest-drum-undo'),
-    drumRedo: document.getElementById('guest-drum-redo'),
     drumClear: document.getElementById('guest-drum-clear'),
     drumSheetUndo: document.getElementById('controller-drum-sheet-undo'),
     drumSheetRedo: document.getElementById('controller-drum-sheet-redo'),
@@ -118,6 +116,11 @@ export async function createControllerView({ code, name } = {}) {
     cueStart: document.getElementById('controller-cue-start'),
     cueCancel: document.getElementById('controller-cue-cancel'),
     cueToast: document.getElementById('controller-cue-toast'),
+    lengthSheet: document.getElementById('controller-length-sheet'),
+    lengthClose: document.getElementById('controller-length-close'),
+    lengthSizes: document.getElementById('controller-length-sizes'),
+    lengthGrow: document.getElementById('controller-length-grow'),
+    lengthHint: document.getElementById('controller-length-hint'),
     tempoHint: document.getElementById('controller-tempo-hint'),
   };
 
@@ -162,7 +165,7 @@ export async function createControllerView({ code, name } = {}) {
     snapSteps: 1,
     peerId: null,
     drumWrite: 'single',
-    drums: { steps: DRUM_STEPS, preset: 'break', repeat: 1, grid: null, pitch: 0, kit: 'kit1' },
+    drums: { steps: DRUM_STEPS, preset: 'break', repeat: 1, grid: null, pitch: 0, kit: 'kit1', stash: false },
     /** True while the host runs the Lite rig — its FX chips are the trimmed set. */
     lite: false,
     /** Private practice: pad + loop voice locally, nothing loud on the wire. */
@@ -290,7 +293,7 @@ export async function createControllerView({ code, name } = {}) {
 
   /** The pad's canvas is pointless under a fullscreen sheet or the SMP grid. */
   function padCovered() {
-    return !el.notesSheet.hidden || !el.drumsSheet.hidden || state.padMode === 'sampler';
+    return !el.notesSheet.hidden || !el.drumsSheet.hidden || !el.lengthSheet.hidden || state.padMode === 'sampler';
   }
 
   function syncPadPaused() {
@@ -477,8 +480,8 @@ export async function createControllerView({ code, name } = {}) {
     setControlEnabled(el.loopUndo, state.audioReady && state.canUndoAll);
     setControlEnabled(el.loopRedo, state.audioReady && state.canRedoAll);
     // Drum history is room-wide — the flags ride on the loop pack.
-    for (const b of [el.drumUndo, el.drumSheetUndo]) setControlEnabled(b, state.audioReady && state.drumUndo);
-    for (const b of [el.drumRedo, el.drumSheetRedo]) setControlEnabled(b, state.audioReady && state.drumRedo);
+    setControlEnabled(el.drumSheetUndo, state.audioReady && state.drumUndo);
+    setControlEnabled(el.drumSheetRedo, state.audioReady && state.drumRedo);
     for (const b of [el.drumClear, el.drumSheetClear]) setControlEnabled(b, state.audioReady);
     syncClearEnabled();
   }
@@ -882,11 +885,13 @@ export async function createControllerView({ code, name } = {}) {
     el.screen.querySelectorAll('[data-group="bpm"] .tempo-pill__value').forEach((node) => {
       if (node.textContent !== text) node.textContent = text;
     });
-    if (!el.tempoSheet || el.tempoSheet.hidden) return;
+    // Range and readout follow the wire tempo even while the sheet is
+    // closed — the early return used to leave them stale after a hint Set.
     if (el.tempoValue) el.tempoValue.textContent = text;
     if (el.tempoRange && !guestBpmDrag && document.activeElement !== el.tempoRange) {
       el.tempoRange.value = String(bpm);
     }
+    if (!el.tempoSheet || el.tempoSheet.hidden) return;
     // Musical half/double-time only — no clamped lopsided jumps.
     setControlEnabled(el.tempoHalve, Math.round(bpm / 2) >= 40);
     setControlEnabled(el.tempoDouble, Math.round(bpm * 2) <= 200);
@@ -924,7 +929,98 @@ export async function createControllerView({ code, name } = {}) {
     el.drumLengthRow?.querySelectorAll('[data-steps]').forEach((chip) => {
       chip.classList.toggle('is-picked', Number(chip.dataset.steps) === state.drums.steps);
     });
+    paintGuestLengthSheet();
   }
+
+  /* The loop-length sheet — opened from the [ 2 bars ] segment. The guest
+     mirrors the host's card: same size chips, same grow block. `stash`
+     rides the host's drums pack, so Restore only shows while a regrow can
+     actually bring parked bars back. */
+  let lengthGrowPick = null; // 'restore' | 'repeat' | 'empty' — null = auto
+
+  function effectiveGrowPick() {
+    const pick = lengthGrowPick ?? (state.drums.stash ? 'restore' : 'repeat');
+    return pick === 'restore' && !state.drums.stash ? 'repeat' : pick;
+  }
+
+  function paintGuestLengthSheet() {
+    if (!el.lengthSheet) return;
+    el.lengthSizes?.querySelectorAll('[data-length]').forEach((chip) => {
+      chip.classList.toggle('is-picked', Number(chip.dataset.length) === state.drums.steps);
+    });
+    const stash = state.drums.stash;
+    const pick = effectiveGrowPick();
+    const maxed = state.drums.steps >= 64;
+    el.lengthGrow?.classList.toggle('is-disabled', maxed);
+    el.lengthGrow?.querySelectorAll('[data-grow]').forEach((chip) => {
+      chip.hidden = chip.dataset.grow === 'restore' && !stash;
+      chip.classList.toggle('is-picked', chip.dataset.grow === pick);
+      setControlEnabled(chip, !maxed);
+    });
+    if (el.lengthHint) {
+      const bars = Math.max(1, Math.round(state.drums.steps / 16));
+      el.lengthHint.textContent =
+        pick === 'restore'
+          ? 'Hidden bars saved — Restore brings them back'
+          : pick === 'empty'
+            ? 'Empty adds blank bars'
+            : `Repeat copies ${bars === 1 ? 'the bar' : `bars 1–${bars}`} in play into the new ones`;
+    }
+  }
+
+  function openLengthSheet() {
+    if (!el.lengthSheet) return;
+    paintGuestLengthSheet();
+    el.lengthSheet.hidden = false;
+    syncPadPaused();
+  }
+
+  function closeLengthSheet() {
+    if (!el.lengthSheet || el.lengthSheet.hidden) return;
+    el.lengthSheet.hidden = true;
+    syncPadPaused();
+  }
+
+  function sendLength(steps) {
+    // Restore rides a bare request — the host's own default recalls the
+    // stash; repeat/empty send their explicit wire flags.
+    const pick = effectiveGrowPick();
+    socket.sendControl({
+      drumLength: Number(steps),
+      duplicate: pick === 'repeat',
+      clearTail: pick === 'empty',
+    });
+  }
+
+  el.lengthClose?.addEventListener('click', closeLengthSheet);
+  el.lengthSheet?.addEventListener('click', (event) => {
+    if (event.target === el.lengthSheet) closeLengthSheet();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeLengthSheet();
+  });
+  el.lengthSizes?.addEventListener('click', (event) => {
+    const chip = event.target.closest('[data-length]');
+    if (!chip) return;
+    if (state.cue?.on) {
+      cueToast('Loop length stays in Live');
+      return;
+    }
+    sendLength(Number(chip.dataset.length));
+  });
+  el.lengthGrow?.addEventListener('click', (event) => {
+    const chip = event.target.closest('[data-grow]');
+    if (!chip || chip.hidden || chip.getAttribute('aria-disabled') === 'true') return;
+    lengthGrowPick = chip.dataset.grow;
+    paintGuestLengthSheet();
+  });
+  el.bars?.addEventListener('click', () => {
+    if (state.cue?.on) {
+      cueToast('Loop length stays in Live');
+      return;
+    }
+    openLengthSheet();
+  });
 
   let guestPitchDrag = false;
 
@@ -942,6 +1038,12 @@ export async function createControllerView({ code, name } = {}) {
 
   /** Host broadcast is the authority: adopt the whole drum state. */
   function applyHostDrums(d) {
+    // The stash flag moves outside the grid-diff — always adopt it so the
+    // length sheet can offer (or hide) Restore honestly.
+    if (state.drums.stash !== Boolean(d.stash)) {
+      state.drums.stash = Boolean(d.stash);
+      paintGuestLengthSheet();
+    }
     const prevSteps = state.drums.steps;
     const prevRepeat = state.drums.repeat;
     let changed = false;
@@ -1080,8 +1182,8 @@ export async function createControllerView({ code, name } = {}) {
 
   function openTempoSheet() {
     if (!el.tempoSheet) return;
-    paintGuestBpm();
     el.tempoSheet.hidden = false;
+    paintGuestBpm();
   }
 
   function closeTempoSheet() {
@@ -1152,12 +1254,24 @@ export async function createControllerView({ code, name } = {}) {
   });
   /* Tap picks the loop length; a held grow asks the host to stamp the bars
      in play over the added span (its 'duplicate' flag) — the amber fill only
-     previews when the hold would actually copy. */
+     previews when the hold would actually copy. Cue keeps both blocked. */
   el.drumLengthRow?.querySelectorAll('[data-steps]').forEach((chip) => {
     bindHoldTap(chip, {
-      arm: () => (Number(chip.dataset.steps) > state.drums.steps ? 'is-arming--dup' : ''),
-      onTap: () => socket.sendControl({ drumLength: Number(chip.dataset.steps) }),
-      onHold: () => socket.sendControl({ drumLength: Number(chip.dataset.steps), duplicate: true }),
+      arm: () => (Number(chip.dataset.steps) > state.drums.steps && !state.cue?.on ? 'is-arming--dup' : ''),
+      onTap: () => {
+        if (state.cue?.on) {
+          cueToast('Loop length stays in Live');
+          return;
+        }
+        socket.sendControl({ drumLength: Number(chip.dataset.steps) });
+      },
+      onHold: () => {
+        if (state.cue?.on) {
+          cueToast('Loop length stays in Live');
+          return;
+        }
+        socket.sendControl({ drumLength: Number(chip.dataset.steps), duplicate: true });
+      },
     });
   });
   el.drumPitch?.addEventListener('pointerdown', () => {
@@ -1180,7 +1294,7 @@ export async function createControllerView({ code, name } = {}) {
   /** Cue-local preset selection — null while Live, so chips follow the room. */
   const cuePresetIdx = { bass: null, kalimba: null };
   const PRESET_CHIP_DEFS = {
-    bass: { ids: BASS_PRESET_IDS, labels: BASS_PRESET_LABELS, index: bassPresetIndex, value: (idx) => idx / 6, fallback: 0 },
+    bass: { ids: BASS_PRESET_IDS, labels: BASS_PRESET_LABELS, index: bassPresetIndex, value: (idx) => idx / 5, fallback: 0 },
     kalimba: { ids: KALIMBA_PRESET_IDS, labels: KALIMBA_PRESET_LABELS, index: kalimbaPresetIndex, value: (idx) => idx, fallback: 0 },
   };
   const presetIdx = (inst) =>
@@ -3166,25 +3280,22 @@ export async function createControllerView({ code, name } = {}) {
     hideDeleteToast();
     socket.sendControl({ history: 'redo' });
   });
-  // Shared drum history — Cue keeps the guest's hands off Live's timeline.
-  for (const b of [el.drumUndo, el.drumSheetUndo]) {
-    b?.addEventListener('click', () => {
-      if (state.cue?.on) {
-        cueToast('Drum history stays in Live');
-        return;
-      }
-      socket.sendControl({ history: 'drum-undo' });
-    });
-  }
-  for (const b of [el.drumRedo, el.drumSheetRedo]) {
-    b?.addEventListener('click', () => {
-      if (state.cue?.on) {
-        cueToast('Drum history stays in Live');
-        return;
-      }
-      socket.sendControl({ history: 'drum-redo' });
-    });
-  }
+  // Shared drum history lives on the drums sheet stage — Cue keeps the
+  // guest's hands off Live's timeline.
+  el.drumSheetUndo?.addEventListener('click', () => {
+    if (state.cue?.on) {
+      cueToast('Drum history stays in Live');
+      return;
+    }
+    socket.sendControl({ history: 'drum-undo' });
+  });
+  el.drumSheetRedo?.addEventListener('click', () => {
+    if (state.cue?.on) {
+      cueToast('Drum history stays in Live');
+      return;
+    }
+    socket.sendControl({ history: 'drum-redo' });
+  });
   for (const b of [el.drumClear, el.drumSheetClear]) {
     b?.addEventListener('click', () => {
       if (state.cue?.on) {

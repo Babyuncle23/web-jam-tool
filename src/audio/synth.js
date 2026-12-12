@@ -1744,6 +1744,11 @@ export class PerformanceRecorder {
     return this.#loopSteps;
   }
 
+  /** Events parked off-loop by a shrink — a regrow can put them back. */
+  get droppedCount() {
+    return this.#dropped.length;
+  }
+
   /** The player's private snap grid: 1 (1/16), 2 (1/8) or 4 (1/4) steps. */
   getSnapSteps() {
     return this.#snapSteps;
@@ -1758,9 +1763,10 @@ export class PerformanceRecorder {
    * Grow or set the note loop. Existing notes stay on their steps and the
    * repeat becomes the new length, so a longer loop does not retrigger them
    * every old bar. `duplicate` is the held-press grow: the old bars are
-   * stamped into the added span instead of recalling the stash.
+   * stamped into the added span instead of recalling the stash. `clearTail`
+   * is the sheet's Empty pick — it drops the stash without stamping.
    */
-  setLoopSteps(steps, { duplicate = false } = {}) {
+  setLoopSteps(steps, { duplicate = false, clearTail = false } = {}) {
     const next = normalizeLoopSteps(steps);
     const previous = this.#loopSteps;
     if (next === previous) return previous;
@@ -1838,6 +1844,8 @@ export class PerformanceRecorder {
     if (next > previous && duplicate) {
       this.#dropped = [];
       this.#stampLoopCopies(previous, next);
+    } else if (next > previous && clearTail) {
+      this.#dropped = [];
     } else if (next > previous && this.#dropped.length) {
       const byVoice = new Map();
       for (const event of this.#dropped) {

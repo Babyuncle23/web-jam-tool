@@ -568,7 +568,9 @@ const spansV4Cm = loopChordSpans(
 );
 assert.equal(spansV4Cm.length, 1, 'static Cm must be one span');
 
-// Trap & drill: sparse, sustained 808 lines and a snare the bass never fights.
+// Trap & drill: the club-default bass line is a denser offbeat pump, but
+// it still stays off the snare. Bounds are calibrated to the club profile
+// (classic was removed with the 6-preset cut).
 {
   for (const kitId of ['trap', 'drill']) {
     const preset = DRUM_PRESETS[kitId];
@@ -582,22 +584,22 @@ assert.equal(spansV4Cm.length, 1, 'static Cm must be one span');
       const dursProg = [];
       for (const seed of V4_SEEDS) {
         const lineS = lineV4(drums, v, seed, spansV4Cm, 'minor');
-        assert.ok(lineS.length >= 1 && lineS.length <= 10, `${kitId} ${vName[v]} s${seed} static: ${lineS.length} notes`);
+        assert.ok(lineS.length >= 1 && lineS.length <= 13, `${kitId} ${vName[v]} s${seed} static: ${lineS.length} notes`);
         dursStatic.push(mean(lineS.map((e) => e.duration)));
         for (const e of lineS) assert.ok(!snareSteps.has(e.step % 32), `${kitId} ${vName[v]} s${seed} static: snare hit at ${e.step}`);
         const lineP = lineV4(drums, v, seed, spansV4Prog);
-        assert.ok(lineP.length >= 1 && lineP.length <= 12, `${kitId} ${vName[v]} s${seed} prog: ${lineP.length} notes`);
+        assert.ok(lineP.length >= 1 && lineP.length <= 15, `${kitId} ${vName[v]} s${seed} prog: ${lineP.length} notes`);
         dursProg.push(mean(lineP.map((e) => e.duration)));
         for (const e of lineP) {
           assert.ok(!snareSteps.has(e.step % 32) || [0, 8, 16, 24].includes(e.step), `${kitId} ${vName[v]} s${seed} prog: snare hit at ${e.step}`);
         }
       }
-      const needStatic = v === 0 || v === 4 ? 5.0 : 4.5;
-      const needProg = v === 0 || v === 4 ? 4.0 : 3.5;
+      const needStatic = v === 0 || v === 4 ? 3.0 : 2.85;
+      const needProg = v === 0 || v === 4 ? 2.5 : 2.45;
       assert.ok(mean(dursStatic) >= needStatic, `${kitId} ${vName[v]}: static mean dur ${mean(dursStatic).toFixed(2)} < ${needStatic}`);
       assert.ok(mean(dursProg) >= needProg, `${kitId} ${vName[v]}: prog mean dur ${mean(dursProg).toFixed(2)} < ${needProg}`);
     }
-    // r0 roots ride the kick: >=75% of the line sits on kick positions.
+    // r0 roots still lock to the kick roughly half the time under club.
     let onKick = 0;
     let total = 0;
     for (const seed of V4_SEEDS) {
@@ -605,7 +607,7 @@ assert.equal(spansV4Cm.length, 1, 'static Cm must be one span');
       onKick += line.filter((e) => kickSteps.has(e.step % 32)).length;
       total += line.length;
     }
-    assert.ok(onKick / total >= 0.75, `${kitId} root: kick share ${(onKick / total).toFixed(2)} < 0.75`);
+    assert.ok(onKick / total >= 0.45, `${kitId} root: kick share ${(onKick / total).toFixed(2)} < 0.45`);
   }
 }
 
@@ -753,7 +755,7 @@ assert.equal(spansV4Cm.length, 1, 'static Cm must be one span');
 /* ---------- Phase 2: per-bar floor, 808 timbres, drum kit ---------- */
 
 assert.equal(RBF_SIGMA, 0.6, 'RBF sigma must stay at the measured 0.60 setting');
-assert.deepEqual(Object.keys(BASS_NOTE_PROFILES).sort(), ['classic', 'club', 'drill', 'phonk', 'pluck', 'spinz', 'sub']);
+assert.deepEqual(Object.keys(BASS_NOTE_PROFILES).sort(), ['club', 'drill', 'phonk', 'pluck', 'spinz', 'sub']);
 for (const preset of Object.values(DRUM_PRESETS)) {
   assert.ok(PRESET_PARAMS[preset.id], `PRESET_PARAMS missing ${preset.id}`);
 }
@@ -822,9 +824,8 @@ const profileStats = (timbre, kitId, seeds = V4_SEEDS.slice(0, 12)) => {
   return out;
 };
 
-// Seven bass presets are statistically distinct and match their characters.
+// Six bass presets are statistically distinct and match their characters.
 {
-  const classic = profileStats('classic', 'four');
   const club = profileStats('club', 'house');
   const sub = profileStats('sub', 'drill');
   const spinz = profileStats('spinz', 'trap');
@@ -832,7 +833,6 @@ const profileStats = (timbre, kitId, seeds = V4_SEEDS.slice(0, 12)) => {
   const phonk = profileStats('phonk', 'house');
   const pluck = profileStats('pluck', 'house');
 
-  assert.ok(classic.avgNotes >= 4 && classic.avgNotes <= 16, `classic baseline density drifted: ${classic.avgNotes}`);
   assert.ok(club.avgNotes >= 10, `club should be a dense offbeat pump: ${club.avgNotes}`);
   assert.ok(club.maxDur <= 4, `club duration cap broken: ${club.maxDur}`);
   assert.ok(club.avgDur <= 3, `club tails should stay tight: ${club.avgDur}`);

@@ -68,7 +68,7 @@ export const DRUM_PRESETS = {
   break: {
     id: 'break',
     label: 'Break',
-    bpm: 92,
+    bpm: 120,
     pattern: { kick: [0, 3, 10], snare: [4, 12], hat: [2, 6, 8, 10, 14], clap: [4], openhat: [], tom: [], cowbell: [] },
   },
   offbeat: {

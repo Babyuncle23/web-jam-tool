@@ -73,6 +73,16 @@ await sleep(150);
 let out = await grab();
 ok(out === '36>40,4>8', `held 2→4 stamps the copy (${out})`);
 
+// A plain tap no longer cycles the length — it opens the length sheet.
+await page.mouse.click(cx, cy);
+await sleep(250);
+ok(
+  await page.evaluate(() => !document.getElementById('host-length-sheet')?.hidden),
+  'tap on bars opens the length sheet',
+);
+await page.evaluate(() => document.getElementById('host-length-close')?.click());
+await sleep(150);
+
 // A plain tap on a chip shrinks with no copies: pick 1 bar in Advanced.
 await page.evaluate(() => document.getElementById('btn-drums')?.click());
 await sleep(400);

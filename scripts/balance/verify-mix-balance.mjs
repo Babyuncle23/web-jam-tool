@@ -147,7 +147,7 @@ try {
       return stats(buf);
     };
 
-    /** Bass preset note through the bus (idx/6 preset codec). */
+    /** Bass preset note through the bus (idx/5 preset codec). */
     const bassPresetNote = async (preset, liteFlags, seconds = 1.4) => {
       const buf = await Tone.Offline(async () => {
         const dest = new Tone.Gain(1).toDestination();
@@ -155,7 +155,7 @@ try {
         await bus.ready;
         bus.mix.connect(dest);
         const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major', lite: liteFlags });
-        bus.setEffect('bass', 'preset', { classic: 0, club: 1 / 6, sub: 2 / 6, spinz: 3 / 6, drill: 4 / 6, phonk: 5 / 6, pluck: 1 }[preset]);
+        bus.setEffect('bass', 'preset', { club: 0, sub: 1 / 5, spinz: 2 / 5, drill: 3 / 5, phonk: 4 / 5, pluck: 1 }[preset]);
         const transport = Tone.getTransport();
         transport.schedule((time) => synth.attack({ id: 't', instrument: 'bass', x: 0.12, y: 0.5, mode: 'single', time }), 0.08);
         transport.schedule((time) => synth.release('t', time), 0.95);
@@ -240,7 +240,7 @@ try {
         for (const s of [4, 12]) put('snare', s);
         drums.setLength(16);
         const synth = new TouchSynth(engine, bus, { root: 'C', scale: 'major', lite: liteFlags });
-        bus.setEffect('bass', 'preset', 3 / 6);
+        bus.setEffect('bass', 'preset', 2 / 5); // spinz
         const transport = Tone.getTransport();
         transport.bpm.value = 96;
         transport.schedule((t) => synth.attack({ id: 'p', instrument: 'pad', x: 0.4, y: 0.5, mode: 'chords', time: t }), 0.05);

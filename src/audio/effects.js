@@ -90,7 +90,7 @@ export const FX_LEVELS = ['Off', 'Low', 'High'];
 export function defaultFxState() {
   return {
     pad: { reverb: 0.35, chorus: 0.3 },
-    bass: { cutoff: 0.5, preset: 0 }, // preset = idx/6 → 0 is classic
+    bass: { cutoff: 0.5, preset: 0 }, // preset = idx/5 → 0 is Club
     organ: { chorus: 0, room: 1 },
     kalimba: { delay: 0, reverb: 0.5, preset: 0 }, // preset 0 = kalimba, 1 = cowbell
     synth: { room: 0.5, chorus: 0 },

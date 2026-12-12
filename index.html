@@ -184,8 +184,8 @@
               id="btn-bars"
               class="ctrl-bar__seg"
               type="button"
-              title="Tap resizes the loop — hold to copy the current bars into the new ones"
-              aria-label="Loop length — tap cycles 1, 2, 4 bars; holding a longer size copies the bars in play"
+              title="Tap opens the loop-length sheet — hold to copy the current bars into the new ones"
+              aria-label="Loop length — tap opens the size sheet; hold grows 1→2 or 2→4 bars with copies"
             >
               2 bars
             </button>
@@ -285,8 +285,6 @@
                   <button class="mix-flag" type="button" data-mix="solo" data-voice="drums" aria-pressed="false">S</button>
                   <button class="mix-flag" type="button" data-mix="mute" data-voice="drums" aria-pressed="false">M</button>
                 </div>
-                <button id="host-drum-undo" class="btn btn--ghost btn--icon" type="button" aria-label="Undo drums" disabled>↶</button>
-                <button id="host-drum-redo" class="btn btn--ghost btn--icon" type="button" aria-label="Redo drums" disabled>↷</button>
                 <button id="host-drum-clear" class="btn btn--ghost btn--icon" type="button" aria-label="Clear drums" disabled>🗑</button>
                 <button id="btn-drums" class="btn btn--ghost drum-sec__open" type="button">Edit drums</button>
               </div>
@@ -534,6 +532,28 @@
         </div>
       </div>
 
+      <div id="host-length-sheet" class="fx-sheet" hidden>
+        <div class="fx-sheet__card length-sheet">
+          <div class="stage-head">
+            <h2>Loop length</h2>
+            <button id="host-length-close" class="btn btn--primary" type="button">Done</button>
+          </div>
+          <div class="tool-row length-sheet__sizes" id="host-length-sizes" role="group" aria-label="Loop length in bars">
+            <button class="chip" type="button" data-length="16">1 bar</button>
+            <button class="chip is-picked" type="button" data-length="32">2 bars</button>
+            <button class="chip" type="button" data-length="64">4 bars</button>
+          </div>
+          <div class="length-sheet__grow" id="host-length-grow">
+            <div class="tool-row" role="group" aria-label="What the new bars get">
+              <button class="chip" type="button" data-grow="restore">Restore</button>
+              <button class="chip" type="button" data-grow="repeat">Repeat</button>
+              <button class="chip" type="button" data-grow="empty">Empty</button>
+            </div>
+            <p class="seq-hint" id="host-length-hint"></p>
+          </div>
+        </div>
+      </div>
+
       <div id="host-share-sheet" class="fx-sheet" hidden>
         <div class="fx-sheet__card share-sheet">
           <h2>Invite guests</h2>
@@ -571,7 +591,7 @@
       </header>
 
       <div id="controller-ctrl-bar" class="ctrl-bar" role="group" aria-label="Loop length, tempo and key">
-        <span class="ctrl-bar__seg ctrl-bar__seg--static" id="controller-bars">2 bars</span>
+        <button class="ctrl-bar__seg" id="controller-bars" type="button" aria-label="Loop length — tap to edit">2 bars</button>
         <span class="ctrl-bar__slot" data-group="bpm">
           <button class="ctrl-bar__seg tempo-pill__value" type="button" data-tempo-open aria-live="polite">96 BPM</button>
         </span>
@@ -694,8 +714,6 @@
                 <button class="mix-flag" type="button" data-mix="solo" data-voice="drums" aria-pressed="false">S</button>
                 <button class="mix-flag" type="button" data-mix="mute" data-voice="drums" aria-pressed="false">M</button>
               </div>
-              <button id="guest-drum-undo" class="btn btn--ghost btn--icon" type="button" aria-label="Undo drums" disabled>↶</button>
-              <button id="guest-drum-redo" class="btn btn--ghost btn--icon" type="button" aria-label="Redo drums" disabled>↷</button>
               <button id="guest-drum-clear" class="btn btn--ghost btn--icon" type="button" aria-label="Clear drums" disabled>🗑</button>
               <button id="controller-drums" class="btn btn--ghost drum-sec__open" type="button">Edit drums</button>
             </div>
@@ -854,6 +872,28 @@
             <button class="chip is-on" type="button" data-snap="1" aria-label="Recording snap 1/16">1/16</button>
             <button class="chip" type="button" data-snap="2" aria-label="Recording snap 1/8">1/8</button>
             <button class="chip" type="button" data-snap="4" aria-label="Recording snap 1/4">1/4</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="controller-length-sheet" class="fx-sheet" hidden>
+        <div class="fx-sheet__card length-sheet">
+          <div class="stage-head">
+            <h2>Loop length</h2>
+            <button id="controller-length-close" class="btn btn--primary" type="button">Done</button>
+          </div>
+          <div class="tool-row length-sheet__sizes" id="controller-length-sizes" role="group" aria-label="Loop length in bars">
+            <button class="chip" type="button" data-length="16">1 bar</button>
+            <button class="chip" type="button" data-length="32">2 bars</button>
+            <button class="chip" type="button" data-length="64">4 bars</button>
+          </div>
+          <div class="length-sheet__grow" id="controller-length-grow">
+            <div class="tool-row" role="group" aria-label="What the new bars get">
+              <button class="chip" type="button" data-grow="restore">Restore</button>
+              <button class="chip" type="button" data-grow="repeat">Repeat</button>
+              <button class="chip" type="button" data-grow="empty">Empty</button>
+            </div>
+            <p class="seq-hint" id="controller-length-hint"></p>
           </div>
         </div>
       </div>

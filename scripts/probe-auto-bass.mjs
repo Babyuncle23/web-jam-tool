@@ -65,7 +65,7 @@ try {
   check('first bass roll: placed voiceIds', rolled.bass.every((n) => String(n.voiceId).startsWith('placed:host:')));
   check('bass deck tracked', rolled.autoIds.bass.length, rolled.bass.length);
   check('no btn-auto-808 anywhere', rolled.no808btn, true);
-  check('caption names a bass preset', /· (classic|club|sub|spinz|drill|phonk|pluck) ·/.test(rolled.label), true);
+  check('caption names a bass preset', /· (club|sub|spinz|drill|phonk|pluck) ·/.test(rolled.label), true);
 
   const sounding = await page.evaluate(
     `new Promise((resolve) => setTimeout(() => {
@@ -163,15 +163,16 @@ try {
   const sameCtx = await rollLabel();
   check('same-context roll advances the deck', /· (bounce|walk|sync|deep|root)/.test(sameCtx), true);
   // Switch timbre → context key changes → deck restarts at 'root'.
+  // (6-preset order: nth-of-type(2) is now `sub`; club sits at index 0.)
   await page.evaluate(`document.querySelector('.inst-card[data-card="bass"] .preset-chips button:nth-of-type(2)').click()`);
   await sleep(300);
   const presetLabel = await rollLabel();
-  check('preset change rewinds deck + tags timbre', /· club · root/.test(presetLabel), true);
+  check('preset change rewinds deck + tags timbre', /· sub · root/.test(presetLabel), true);
   // Switch drum kit → same rewind.
   await page.evaluate(`document.querySelector('#host-screen [data-kit="kit2"]').click()`);
   await sleep(300);
   const kitLabel = await rollLabel();
-  check('kit change rewinds the deck', /· club · root/.test(kitLabel), true);
+  check('kit change rewinds the deck', /· sub · root/.test(kitLabel), true);
   await page.evaluate(`document.querySelector('#host-screen [data-kit="kit1"]').click()`);
   await sleep(200);
 

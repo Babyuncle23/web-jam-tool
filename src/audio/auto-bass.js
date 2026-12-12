@@ -577,12 +577,6 @@ export const PRESET_PARAMS = {
  *   `tense` — extra pc bias toward tense diatonic degrees (phonk's II/VI).
  */
 export const BASS_NOTE_PROFILES = {
-  classic: {
-    // The old bass line: root/5th anchors on kick locks, moderate tails.
-    set: {},
-    mask: 'classic',
-    durMul: 1.0,
-  },
   club: {
     // House bounce: dense offbeat pump glued to four-on-floor kicks,
     // octave hops, medium-tight durations.
@@ -777,17 +771,19 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
 
   const profile = drums ? analyzeRhythmProfile(drums) : null;
   const variant = drums ? VARIANT_DECK[Math.abs(Math.round(rollIndex)) % VARIANT_DECK.length] : 'classic';
-  const timbre = BASS_NOTE_PROFILES[bassPreset] ?? BASS_NOTE_PROFILES.classic;
+  const timbre = BASS_NOTE_PROFILES[bassPreset] ?? BASS_NOTE_PROFILES.club;
   /** Blended drum params + kit/timbre retuning — every downstream read goes through `p`. */
   const p = { ...(profile?.params ?? {}) };
   if (profile) {
+    for (const [key, value] of Object.entries(timbre?.set ?? {})) p[key] = value;
+    for (const [key, value] of Object.entries(timbre?.mul ?? {})) p[key] = clamp((p[key] ?? 0) * value, 0, 1);
     if (drumKit === 'kit2' && ['four', 'house', 'techno', 'offbeat'].includes(profile.style)) {
-      // The 909-ish kit pumps club grooves a hair harder and clips their tails.
+      // The 909-ish kit pumps club grooves a hair harder and clips their tails —
+      // applied after the timbre's own defaults so kit2 still matters under the
+      // post-classic presets (every one now pins its own offbeatPump/sustainCap).
       p.offbeatPump = Math.min(1, (p.offbeatPump ?? 0) + 0.12);
       p.sustainCap = Math.max(0, (p.sustainCap ?? 0) - 0.08);
     }
-    for (const [key, value] of Object.entries(timbre?.set ?? {})) p[key] = value;
-    for (const [key, value] of Object.entries(timbre?.mul ?? {})) p[key] = clamp((p[key] ?? 0) * value, 0, 1);
     if (drumKit === 'kit2' && bassPreset === 'spinz' && (Number(drums?.bpm) || 0) > 128) {
       // Fast spinz tails gather up so the bounce doesn't smear the grid;
       // applied after the timbre's own sustain default so kit2 still matters.
