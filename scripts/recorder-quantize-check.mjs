@@ -8,17 +8,21 @@ import assert from 'node:assert/strict';
 import { PerformanceRecorder, LOOP_STEPS, SAMPLER_INSTRUMENT } from '../src/audio/synth.js';
 
 const TICKS_PER_STEP = 48; // PPQ 192 / 4
+/** 120 bpm → 2 beats/s → 384 ticks/s; one 16th-step is 0.125 s = 48 ticks. */
+const TICKS_PER_SECOND = 384;
+const SECONDS_PER_STEP = 0.125;
 
 const clock = { ticks: 0 };
+let nowSec = 0;
 const engine = {
-  audibleTime: () => 0,
+  audibleTime: () => nowSec,
   tone: {
-    immediate: () => 0,
+    immediate: () => nowSec,
     getTransport: () => ({
       PPQ: 192,
       ticks: clock.ticks,
       bpm: { value: 120 },
-      getTicksAtTime: () => clock.ticks,
+      getTicksAtTime: (t) => t * TICKS_PER_SECOND,
       scheduleRepeat: () => 1,
       clear: () => {},
     }),
@@ -46,6 +50,7 @@ function fresh(hooks = {}) {
 
 const at = (pos) => {
   clock.ticks = pos * TICKS_PER_STEP;
+  nowSec = pos * SECONDS_PER_STEP;
 };
 
 const tap = (recorder, id, pos, extra = {}) => {
@@ -609,6 +614,48 @@ const noteAt = (recorder, step) => recorder.notes().find((note) => note.step ===
   const fbUp = eventsOf(rec, 'hit:t:2', 'up')[0];
   assert.equal(fbUp.step, 10, 'rejected clientStep release still closes the take');
   assert.ok(Math.abs(fbUp.frac - 0.7) < 1e-9, 'fallback span stays honest');
+}
+
+// ---------- lagMs: input+wire lag back-dates the stamp ----------
+{
+  const rec = fresh();
+  // 125 ms = one 16th at 120 bpm — a tap measured at 4.9 really landed at 3.9.
+  tap(rec, 'a', 4.9, { lagMs: 125 }); // 4.9−1 → 3.9 → 3.9+0.35=4.25 → on@4
+  assert.ok(eventsOf(rec, 'a#1', 'on').some((e) => e.step === 4), 'lagMs back-dates the onset a step');
+  lift(rec, 'a', 6.0, { lagMs: 125 }); // pos 5.0 → up@5
+  assert.equal(noteAt(rec, 4)?.endStep, 5, 'lagMs back-dates the release too');
+
+  // Same tap without lag lands a step later — the lag is what moved it.
+  tap(rec, 'b', 4.9);
+  assert.ok(eventsOf(rec, 'b#1', 'on').some((e) => e.step === 5), 'no lag → raw position');
+
+  // Non-finite / negative lag is ignored, not applied.
+  tap(rec, 'c', 4.9, { lagMs: -40 });
+  assert.ok(eventsOf(rec, 'c#1', 'on').some((e) => e.step === 5), 'negative lag ignored');
+  tap(rec, 'd', 4.9, { lagMs: 'junk' });
+  assert.ok(eventsOf(rec, 'd#1', 'on').some((e) => e.step === 5), 'non-numeric lag ignored');
+
+  // The 600 ms cap keeps a pathological estimate from erasing the take.
+  tap(rec, 'e', 10.0, { lagMs: 9000 }); // clamped 600 ms = 4.8 steps → 5.2 → on@5
+  assert.ok(eventsOf(rec, 'e#1', 'on').some((e) => e.step === 5), 'lag clamps at 600 ms');
+
+  // A lag bigger than the position clamps to 0, never negative.
+  tap(rec, 'f', 1.0, { lagMs: 500 }); // 1.0−4 → clamp 0 → +0.35 → on@0
+  assert.ok(eventsOf(rec, 'f#1', 'on').some((e) => e.step === 0), 'over-lag clamps to 0');
+
+  // lagMs + clientStep compose: the corridor still arbitrates.
+  tap(rec, 'g', 10.0, { lagMs: 250, clientStep: 8.9 }); // fallback 8.0, |8.9−8.0|=0.9 → pos 8.9 → on@9
+  assert.ok(eventsOf(rec, 'g#1', 'on').some((e) => e.step === 9), 'clientStep wins inside corridor with lag');
+  tap(rec, 'h', 10.0, { lagMs: 250, clientStep: 20 }); // |20−8|>1.5 → pos 8.0 → on@8
+  assert.ok(eventsOf(rec, 'h#1', 'on').some((e) => e.step === 8), 'stale clientStep rejected under lag');
+
+  // Hit path: captureHit(sample, lagMs) back-dates the same way.
+  at(4.9);
+  rec.captureHit('brah', 125); // raw 4.9 → 3.9 → on@4
+  assert.ok(eventsOf(rec, 'hit:t:0', 'on').some((e) => e.step === 4), 'hit lag back-dates the onset');
+  at(6.0);
+  rec.captureHit('omg', 125);
+  assert.ok(eventsOf(rec, 'hit:t:1', 'on').some((e) => e.step === 5), 'second hit lags the same');
 }
 
 console.log('recorder-quantize-check: all assertions passed');

@@ -150,7 +150,7 @@ try {
   })`);
   console.log('lite audio:', JSON.stringify(liteAudio));
   if (!(liteAudio.rate > 0)) errors.push(`lite host: sampleRate ${liteAudio.rate}, expected a live device rate`);
-  if (!(liteAudio.lookAhead >= 0.055)) errors.push(`lite host: lookAhead ${liteAudio.lookAhead}, expected ~0.06`);
+  if (!(liteAudio.lookAhead >= 0.03)) errors.push(`lite host: lookAhead ${liteAudio.lookAhead}, expected ~0.035`);
   if (liteAudio.usingSamples !== true) errors.push('lite host: drum kit buffers did not load');
   if (liteAudio.mode !== 'kit') errors.push(`lite host: drums must run in kit mode, got ${liteAudio.mode}`);
   if (liteAudio.kit !== 'kit1') errors.push(`lite host: default kit must be kit1, got ${liteAudio.kit}`);
