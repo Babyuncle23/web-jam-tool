@@ -86,7 +86,7 @@ function fixture({ noteSteps = 32 } = {}) {
       },
       { playerId: 'empty-player', events: [] },
     ],
-    autoBassIds: ['a#1', 'b#2'],
+    autoIds: { bass: ['a#1', 'b#2'], '808': ['e#3'] },
   };
 }
 
@@ -140,7 +140,10 @@ function fixture({ noteSteps = 32 } = {}) {
   const gate = host.events.find((event) => event.frac !== undefined);
   assert.equal(gate.frac, 0.5, 'gate frac survives');
   assert.equal(gate.sample, SAMPLE_BANK[0].id, 'sample id survives');
-  assert.deepEqual(decoded.autoBassIds, ['a#1', 'b#2']);
+  assert.deepEqual(doc.autoIds, { bass: ['a#1', 'b#2'], '808': ['e#3'] });
+  assert.equal(doc.autoBassIds, undefined, 'new sessions write autoIds, not the legacy flat key');
+  assert.deepEqual(decoded.autoIds, { bass: ['a#1', 'b#2'], '808': ['e#3'] });
+  assert.deepEqual(decoded.autoBassIds, []);
 }
 
 // ---------- defaults are skipped on the wire ----------
@@ -157,9 +160,17 @@ function fixture({ noteSteps = 32 } = {}) {
   assert.equal(doc.solo, undefined);
   assert.equal(doc.masterFx, undefined);
   assert.equal(doc.autoBassIds, undefined);
+  assert.equal(doc.autoIds, undefined);
   const back = decodeSession(JSON.stringify(doc));
   assert.deepEqual(back.octaves, snap.octaves);
   assert.equal(back.bpm, snap.bpm);
+}
+
+// ---------- legacy flat autoBassIds still decodes for old docs ----------
+{
+  const old = decodeSession(JSON.stringify({ v: 1, autoBassIds: ['old#1', 'old#2'] }));
+  assert.deepEqual(old.autoBassIds, ['old#1', 'old#2']);
+  assert.deepEqual(old.autoIds, { bass: [], '808': [] });
 }
 
 // ---------- solo wins over mute on load ----------

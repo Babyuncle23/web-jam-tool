@@ -9,6 +9,9 @@
 import assert from 'node:assert/strict';
 
 import {
+  EIGHT_NOTE_PROFILES,
+  PRESET_PARAMS,
+  RBF_SIGMA,
   analyzeRhythmProfile,
   chordAtStep,
   degreeForMidi,
@@ -745,6 +748,117 @@ assert.equal(spansV4Cm.length, 1, 'static Cm must be one span');
     const masks = [0, 1, 2, 3, 4].map((i) => lineWithDrums(drums, i).map((e) => e.step).join(','));
     assert.ok(new Set(masks).size >= 3, `${kitId}: deck too similar: ${JSON.stringify(masks)}`);
   }
+}
+
+/* ---------- Phase 2: per-bar floor, 808 timbres, drum kit ---------- */
+
+assert.equal(RBF_SIGMA, 0.6, 'RBF sigma must stay at the measured 0.60 setting');
+assert.deepEqual(Object.keys(EIGHT_NOTE_PROFILES).sort(), ['drill', 'phonk', 'pluck', 'spinz', 'sub']);
+for (const preset of Object.values(DRUM_PRESETS)) {
+  assert.ok(PRESET_PARAMS[preset.id], `PRESET_PARAMS missing ${preset.id}`);
+}
+
+// No dead bars on any canonical kit at 16/32/64 — including Empty and DnB.
+{
+  for (const steps of [16, 32, 64]) {
+    for (const preset of Object.values(DRUM_PRESETS)) {
+      const drums = { grid: drumGridOf(preset.pattern, preset.span, steps), steps, bpm: preset.bpm };
+      const line = generateBassLine({
+        bars: steps / 16,
+        spans: [],
+        bassHome: () => 36,
+        root: 'C',
+        scale: 'major',
+        rng: mulberry32(17),
+        drums,
+        rollIndex: 0,
+      });
+      for (let bar = 0; bar < steps / 16; bar += 1) {
+        const hit = line.some((e) => e.step >= bar * 16 && e.step < (bar + 1) * 16);
+        assert.ok(hit, `${preset.id} @${steps}: dead bar ${bar}`);
+      }
+    }
+  }
+}
+
+const profileLine = ({ timbre, kitId, seed = 7, rollIndex = 0, steps = 32, drumKit = 'kit1', scale = 'minor' }) => {
+  const preset = DRUM_PRESETS[kitId];
+  return generateBassLine({
+    bars: steps / 16,
+    spans: spansV4Cm,
+    bassHome: () => 36,
+    root: 'C',
+    scale,
+    rng: mulberry32(seed),
+    drums: { grid: drumGridOf(preset.pattern, preset.span, steps), steps, bpm: preset.bpm },
+    rollIndex,
+    instrument: '808',
+    eightPreset: timbre,
+    drumKit,
+  });
+};
+const profileStats = (timbre, kitId, seeds = V4_SEEDS.slice(0, 12)) => {
+  const out = { notes: 0, lines: 0, dur: 0, maxDur: 0, odd: 0, joints: 0, slideJoints: 0, gaps: 0, tense: 0 };
+  for (const seed of seeds) {
+    const line = profileLine({ timbre, kitId, seed });
+    const midis = line.map((e) => midiOfV4(e, 'minor'));
+    out.lines += 1;
+    out.notes += line.length;
+    out.dur += line.reduce((a, e) => a + e.duration, 0);
+    out.maxDur = Math.max(out.maxDur, ...line.map((e) => e.duration));
+    out.odd += line.filter((e) => e.step % 2 === 1).length;
+    out.tense += midis.filter((m) => [2, 8].includes(pc(m))).length;
+    for (let i = 0; i + 1 < line.length; i += 1) {
+      if (line[i].step + line[i].duration === line[i + 1].step) {
+        out.joints += 1;
+        if ([10, 12, 14].includes(line[i + 1].step % 16) && [5, 7, 12].includes(midis[i + 1] - midis[i])) out.slideJoints += 1;
+      } else {
+        out.gaps += 1;
+      }
+    }
+  }
+  out.avgNotes = out.notes / out.lines;
+  out.avgDur = out.dur / out.notes;
+  return out;
+};
+
+// Five 808 timbres are statistically distinct and match their characters.
+{
+  const sub = profileStats('sub', 'drill');
+  const spinz = profileStats('spinz', 'trap');
+  const drill = profileStats('drill', 'drill');
+  const phonk = profileStats('phonk', 'house');
+  const pluck = profileStats('pluck', 'house');
+
+  assert.ok(sub.avgNotes <= 6, `sub too dense: ${sub.avgNotes}`);
+  assert.ok(sub.avgDur >= 7, `sub tails too short: ${sub.avgDur}`);
+  assert.ok(spinz.avgNotes > sub.avgNotes, `spinz should be busier than sub: ${spinz.avgNotes}`);
+  assert.ok(spinz.odd >= 2, `spinz lost syncopated lead-ins: ${spinz.odd}`);
+  assert.ok(drill.slideJoints >= 1, `drill made no legato slide joint: ${JSON.stringify(drill)}`);
+  assert.ok(drill.gaps >= 1, 'drill needs at least one fresh-attack gap');
+  assert.ok(phonk.avgNotes >= 14, `phonk should be a dense drive: ${phonk.avgNotes}`);
+  assert.ok(phonk.avgDur <= 4, `phonk tails must stay clipped: ${phonk.avgDur}`);
+  assert.ok(phonk.tense >= 2, `phonk lost II/VI tense steps: ${phonk.tense}`);
+  assert.ok(pluck.maxDur <= 2, `pluck duration cap broken: ${pluck.maxDur}`);
+  assert.ok(pluck.avgNotes >= 10, `pluck should stay syncopated-busy: ${pluck.avgNotes}`);
+  assert.ok(sub.avgDur > pluck.avgDur * 3, `sub vs pluck duration signature collapsed: ${sub.avgDur} vs ${pluck.avgDur}`);
+}
+
+// Kit 2 measurably retunes the effective profile: club pump up and bass
+// tails shorter; fast spinz tails gather too.
+{
+  const houseGrid = drumGridOf(DRUM_PRESETS.house.pattern, DRUM_PRESETS.house.span, 32);
+  const bassK1 = generateBassLine({ bars: 2, spans: spansV4Cm, bassHome: () => 36, root: 'C', scale: 'minor', rng: mulberry32(9), drums: { grid: houseGrid, steps: 32, bpm: 124 }, instrument: 'bass', drumKit: 'kit1' });
+  const bassK2 = generateBassLine({ bars: 2, spans: spansV4Cm, bassHome: () => 36, root: 'C', scale: 'minor', rng: mulberry32(9), drums: { grid: houseGrid, steps: 32, bpm: 124 }, instrument: 'bass', drumKit: 'kit2' });
+  assert.ok(bassK2.meta.params.offbeatPump >= Math.min(1, bassK1.meta.params.offbeatPump + 0.12) - 1e-9,
+    `kit2 did not lift offbeatPump: ${bassK1.meta.params.offbeatPump} -> ${bassK2.meta.params.offbeatPump}`);
+  assert.ok(bassK2.meta.params.sustainCap <= bassK1.meta.params.sustainCap - 0.08 + 1e-9,
+    `kit2 did not shorten bass sustainCap: ${bassK1.meta.params.sustainCap} -> ${bassK2.meta.params.sustainCap}`);
+
+  const spinzK1 = profileLine({ timbre: 'spinz', kitId: 'trap', seed: 9, drumKit: 'kit1' });
+  const spinzK2 = profileLine({ timbre: 'spinz', kitId: 'trap', seed: 9, drumKit: 'kit2' });
+  assert.ok(spinzK2.meta.params.sustainCap <= spinzK1.meta.params.sustainCap - 0.08 + 1e-9,
+    `fast spinz kit2 tail did not gather: ${spinzK1.meta.params.sustainCap} -> ${spinzK2.meta.params.sustainCap}`);
 }
 
 console.log('auto-bass-check: all good');

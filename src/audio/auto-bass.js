@@ -18,12 +18,19 @@
  *
  * Rhythm can lock to the live drum grid: a 16-feature signature of the
  * kit (kick density, backbeat shape, tresillo, ghosts, triplets, BPM)
- * blends against the eight canonical presets through a Gaussian RBF —
+ * blends against the canonical drum presets through a Gaussian RBF —
  * no preset-id checks — and a five-variant deck makes each repeated
  * Auto tap a musical re-roll instead of the same groove again.
+ *
+ * The same engine serves both mono basses: `instrument: '808'` layers a
+ * per-timbre profile (EIGHT_NOTE_PROFILES) on top of the blended drum
+ * params — sub stays sparse and long, drill chains legato slide joints,
+ * phonk runs a dense short drive, pluck plays syncopated staccato.
  */
 import {
+  NOTE_NAMES,
   SAMPLER_INSTRUMENT,
+  SCALES,
   chordLabel,
   midiInScale,
   noteNameToMidi,
@@ -144,8 +151,8 @@ function tonicChord(root, scale) {
   return { rootPc, tones, name: chordLabel(60 + rootPc, [...tones].map((pc) => 60 + pc)), pcs: new Map() };
 }
 
-const SCALE_STEPS = { major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5, 7, 8, 10], pentatonic: [0, 2, 4, 7, 9] };
-const NOTE_INDEX = { C: 0, 'C#': 1, D: 2, 'D#': 3, E: 4, F: 5, 'F#': 6, G: 7, 'G#': 8, A: 9, 'A#': 10, B: 11 };
+const SCALE_STEPS = SCALES;
+const NOTE_INDEX = Object.fromEntries(NOTE_NAMES.map((name, i) => [name, i]));
 
 /** Pitch class a stored loop note carries — a raw midi wins over a degree. */
 function notePc(note, root, scale) {
@@ -541,7 +548,7 @@ export function degreeForMidi(midi, root = 'C', octave = 1, scale = 'major') {
 const PRESET_BPM = DRUM_PRESET_BPM;
 
 /** Continuous bass behaviour each reference style pulls toward. */
-const PRESET_PARAMS = {
+export const PRESET_PARAMS = {
   four: { kickLock: 1, offbeatPump: 0.6, sustainCap: 0.7, staccato: 0.2, slideProb: 0.1, snareDodge: 0.4, ghostProb: 0.15, heavy808: 0 },
   break: { kickLock: 0.9, offbeatPump: 0.3, sustainCap: 0.55, staccato: 0.35, slideProb: 0.2, snareDodge: 0.5, ghostProb: 0.3, heavy808: 0 },
   offbeat: { kickLock: 0.8, offbeatPump: 0.9, sustainCap: 0.6, staccato: 0.3, slideProb: 0.15, snareDodge: 0.5, ghostProb: 0.2, heavy808: 0 },
@@ -554,6 +561,59 @@ const PRESET_PARAMS = {
   jersey: { kickLock: 0.9, offbeatPump: 0.5, sustainCap: 0.5, staccato: 0.5, slideProb: 0.25, snareDodge: 0.4, ghostProb: 0.4, heavy808: 0 },
   trap: { kickLock: 0.9, offbeatPump: 0.04, sustainCap: 0.94, staccato: 0.04, slideProb: 0.45, snareDodge: 0.98, ghostProb: 0.04, heavy808: 1 },
   clear: { kickLock: 0, offbeatPump: 0.2, sustainCap: 0.85, staccato: 0.1, slideProb: 0.05, snareDodge: 0, ghostProb: 0.05, heavy808: 0 },
+};
+
+/**
+ * Per-timbre personalities for `instrument: '808'` — they ride ON TOP of
+ * the blended drum profile (PRESET_PARAMS), so a trap kit under 'spinz'
+ * still reads heavier than a break kit under the same timbre.
+ *   `set`   — absolute param overrides (post-blend).
+ *   `mul`   — param multipliers.
+ *   `mask`  — a mask pass that runs after the variant deck (see code).
+ *   `durMul`/`durMax` — duration-pass scaling/cap.
+ *   `slides` — drill's legato joints: the voicing pass stitches selected
+ *             pairs with `duration = next.step - step` so the 808 voice's
+ *             glide path fires instead of a retriggered pitch drop.
+ *   `tense` — extra pc bias toward tense diatonic degrees (phonk's II/VI).
+ */
+export const EIGHT_NOTE_PROFILES = {
+  sub: {
+    // Deep sparse sub: anchors on changes + main kicks only, long tails,
+    // almost no ghost 16ths, hard snare dodge, no doubled sub-kicks.
+    set: { ghostProb: 0.05, snareDodge: 0.97, slideProb: 0.1, sustainCap: 0.92, staccato: 0.1 },
+    mask: 'sub',
+    durMul: 1.6,
+  },
+  spinz: {
+    // Classic trap bounce: kick-locked with syncopated lead-ins and an
+    // octave accent at the 2nd/4th bar turnarounds.
+    set: { ghostProb: 0.2, sustainCap: 0.75, slideProb: 0.3 },
+    mask: 'spinz',
+    durMul: 1.0,
+  },
+  drill: {
+    // Air early in the bar, then signature legato slides into bar ends.
+    set: { slideProb: 0.7, sustainCap: 0.9, ghostProb: 0.04, snareDodge: 0.96 },
+    mask: 'drill',
+    durMul: 1.0,
+    slides: true,
+  },
+  phonk: {
+    // NOT sparse: dense 8th/16th drive glued to the kick, tense diatonic
+    // steps (II/VI), short clipped durations so odd harmonics stay clear.
+    set: { kickLock: 0.95, staccato: 0.6, ghostProb: 0.35, sustainCap: 0.45, snareDodge: 0.55 },
+    mask: 'phonk',
+    durMul: 0.7,
+    tense: true,
+  },
+  pluck: {
+    // Syncopated 16th bounce (UKG/Jersey/house character), fifth/octave
+    // leaps, percussive 1–2 step durations.
+    set: { staccato: 0.85, sustainCap: 0.3, ghostProb: 0.5, offbeatPump: 0.9 },
+    mask: 'pluck',
+    durMul: 0.6,
+    durMax: 2,
+  },
 };
 
 const TRESILLO = new Set([0, 3, 6, 8, 11, 14]); // 3+3+2 per 16 steps
@@ -617,7 +677,7 @@ const FEATURE_KEYS = [
   'activity', 'kick_dens', 'four_reg', 'bb_24', 'bb_half', 'bb_2step', 'snare_tres', 'k_sync',
   'jers_k', 'hat_tres', 'off_hat', 'ghost_16', 'hat_16', 'trip_rate', 'bpm_norm', 'fast_ghost',
 ];
-const RBF_SIGMA = 0.75;
+export const RBF_SIGMA = 0.6;
 
 let CENTROIDS = null;
 
@@ -639,7 +699,7 @@ function presetCentroids() {
 
 /**
  * Blend the live grid's features against the preset centroids: Gaussian
- * RBF weights (sigma 0.75) mix the continuous bass params, the argmax
+ * RBF weights (sigma 0.6) mix the continuous bass params, the argmax
  * centroid names the style, and two direct modulators catch an explicit
  * Dembow tresillo or an essentially empty kit.
  */
@@ -682,8 +742,13 @@ const VARIANT_DECK = ['root', 'bounce', 'walk', 'sync', 'deep'];
  * `drums` ({ grid, steps, bpm }) locks hits to the live kit through the
  * RBF profile and picks the groove from the 5-variant deck by `rollIndex`;
  * left null, the original one-bar groove tiles the loop unchanged.
+ *
+ * `instrument` ('bass' | '808'), `eightPreset` (one of EIGHT_PRESET_IDS)
+ * and `drumKit` ('kit1' | 'kit2') shape the line further: the 808 timbre
+ * profile retunes the blended params + mask + durations, and kit2 pushes
+ * club grooves a touch harder on the offbeat pump.
  */
-export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, root = 'C', scale = 'major', rng = Math.random, drums = null, rollIndex = 0 } = {}) {
+export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, root = 'C', scale = 'major', rng = Math.random, drums = null, rollIndex = 0, instrument = 'bass', eightPreset = null, drumKit = 'kit1' } = {}) {
   const steps = Math.max(BAR, bars * BAR);
   /** Slots voice against the span their step falls in; no detection means the session tonic. */
   const chordAt = (at) => chordAtStep(spans, at % steps) ?? tonicChord(root, scale);
@@ -698,7 +763,25 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
 
   const profile = drums ? analyzeRhythmProfile(drums) : null;
   const variant = drums ? VARIANT_DECK[Math.abs(Math.round(rollIndex)) % VARIANT_DECK.length] : 'classic';
-  const heavy = profile?.params?.heavy808 ?? 0;
+  const isEight = instrument === '808';
+  const eight = isEight ? EIGHT_NOTE_PROFILES[eightPreset] ?? EIGHT_NOTE_PROFILES.spinz : null;
+  /** Blended drum params + kit/timbre retuning — every downstream read goes through `p`. */
+  const p = { ...(profile?.params ?? {}) };
+  if (profile) {
+    if (drumKit === 'kit2' && ['four', 'house', 'techno', 'offbeat'].includes(profile.style)) {
+      // The 909-ish kit pumps club grooves a hair harder and clips their tails.
+      p.offbeatPump = Math.min(1, (p.offbeatPump ?? 0) + 0.12);
+      if (!isEight) p.sustainCap = Math.max(0, (p.sustainCap ?? 0) - 0.08);
+    }
+    for (const [key, value] of Object.entries(eight?.set ?? {})) p[key] = value;
+    for (const [key, value] of Object.entries(eight?.mul ?? {})) p[key] = clamp((p[key] ?? 0) * value, 0, 1);
+    if (drumKit === 'kit2' && isEight && eightPreset === 'spinz' && (Number(drums?.bpm) || 0) > 128) {
+      // Fast spinz tails gather up so the bounce doesn't smear the grid;
+      // applied after the timbre's own sustain default so kit2 still matters.
+      p.sustainCap = Math.max(0, (p.sustainCap ?? 0) - 0.08);
+    }
+  }
+  const heavy = p.heavy808 ?? 0;
   const heavyOn = heavy >= 0.5;
 
   /** One 16-slot groove for the whole loop — repetition is the safe part (legacy path). */
@@ -722,7 +805,6 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
     }
   } else {
     /* ---- drum-locked mask: the kit decides where the bass moves ---- */
-    const p = profile.params;
     const dSteps = Math.max(BAR, Math.round(drums.steps) || steps);
     const cell = (track, s) => drums.grid?.[track]?.[s % dSteps];
     const on = (track, s) => Boolean(cell(track, s)?.on);
@@ -855,6 +937,76 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
     // Whatever the variants did, the harmony turns keep their root hits.
     for (const s of spanStarts) slots[s] = 'root';
     if (!slots.some(Boolean)) slots[0] = 'root';
+
+    /* ---- 808 timbre masks: personality on top of the blended groove ---- */
+    if (eight?.mask === 'sub') {
+      // Sparse deep sub: keep only chord turns, bar-strong anchors and main
+      // kick hits — never more than ~4 notes per bar, no doubled sub-kicks.
+      for (let s = 0; s < steps; s += 1) {
+        if (!slots[s]) continue;
+        if (spanStarts.has(s) || s % 8 === 0 || (s % 4 === 0 && on('kick', s))) continue;
+        slots[s] = null;
+      }
+      for (let b = 0; b < bars; b += 1) {
+        const kept = [];
+        for (let s = b * BAR; s < b * BAR + BAR; s += 1) if (slots[s]) kept.push(s);
+        for (const s of kept.slice(4)) if (!spanStarts.has(s)) slots[s] = null;
+      }
+    } else if (eight?.mask === 'spinz') {
+      // Syncopated lead-ins: a 16th pickup right before an even-step kick,
+      // and an octave accent at the 2nd/4th bar turnarounds.
+      for (let s = 2; s < steps; s += 2) {
+        if (s % BAR === 0) continue;
+        if (on('kick', s) && free(s - 1) && !slots[s - 2] && rng() < 0.4) slots[s - 1] = 'approach';
+      }
+      for (let barEnd = 2 * BAR; barEnd <= steps; barEnd += 2 * BAR) {
+        const s = barEnd - 2;
+        if (free(s) && !snareAt(s)) slots[s] = 'octave';
+      }
+    } else if (eight?.mask === 'drill') {
+      // Air first — thin non-boundary mid-bar hits — then plant slide
+      // targets at the 2nd/4th bar ends: the voicing pass stitches them
+      // into legato joints (duration = gap) so the voice glides.
+      for (let s = 2; s < steps; s += 2) {
+        if (slots[s] && !spanStarts.has(s) && s % 8 !== 0 && rng() < 0.3) slots[s] = null;
+      }
+      for (let barEnd = 2 * BAR; barEnd <= steps; barEnd += 2 * BAR) {
+        for (const s of [barEnd - 2, barEnd - 4, barEnd - 6]) {
+          if (free(s) && !snareAt(s)) {
+            slots[s] = rng() < 0.5 ? 'octave' : 'fifth';
+            break;
+          }
+        }
+      }
+      for (const s of spanStarts) slots[s] = 'root';
+      // Fresh attacks keep their pitch drop: no approach may joint into a
+      // bar line or a chord turn on the legato preset.
+      const drillAnchors = new Set(spanStarts);
+      for (let s = 0; s < steps; s += BAR) drillAnchors.add(s);
+      for (const a of drillAnchors) {
+        if (a > 0 && slots[a - 1] === 'approach') slots[a - 1] = null;
+      }
+    } else if (eight?.mask === 'phonk') {
+      // Dense aggressive drive: fill most even steps, ghost approaches on
+      // odd 16ths — clipped short by durMul below.
+      for (let s = 2; s < steps; s += 2) {
+        if (free(s) && rng() < 0.55) slots[s] = pick([['chord', 0.5], ['fifth', 0.3], ['root', 0.2]]);
+      }
+      for (let s = 1; s < steps; s += 2) {
+        if (free(s) && slots[(s + 1) % steps] && rng() < 0.3) slots[s] = 'approach';
+      }
+      for (const s of spanStarts) slots[s] = 'root';
+    } else if (eight?.mask === 'pluck') {
+      // Syncopated bounce: odd-16th approaches and fifth/octave leaps on
+      // the free even pockets.
+      for (let s = 1; s < steps; s += 2) {
+        if (free(s) && slots[(s + 1) % steps] && rng() < 0.4) slots[s] = 'approach';
+      }
+      for (let s = 2; s < steps; s += 2) {
+        if (free(s) && rng() < 0.3) slots[s] = pick([['fifth', 0.55], ['octave', 0.45]]);
+      }
+      for (const s of spanStarts) slots[s] = 'root';
+    }
   }
 
   // Same boundary contract on the drum-free path: every span boundary that
@@ -898,6 +1050,13 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
       case 'octave':
         return lastMidi != null ? mod12(lastMidi) : chord.rootPc;
       default: {
+        // Phonk leans on the tense diatonic steps (II/VI) — they are not
+        // chord tones, so the timbre picks them outright on a coin flip.
+        if (eight?.tense && rng() < 0.45) {
+          const stepsOf = SCALE_STEPS[scale] ?? SCALE_STEPS.major;
+          const deg = rng() < 0.5 ? stepsOf[1] ?? 2 : stepsOf[5] ?? 9;
+          return mod12((NOTE_INDEX[root] ?? 0) + deg);
+        }
         // Chord tones stay inside the session scale — no pentatonic leaks.
         const bag = [];
         for (const pc of chord.tones) {
@@ -996,9 +1155,34 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
     if (midi != null) resolvedMidi[at] = midi;
   }
 
+  /* Per-bar floor: every bar sounds at least once — a thin mask or an
+   * empty kit can never leave dead bars behind. On a nearly-empty line
+   * (chill style or no drums) the injected bars also get a soft V/octave
+   * turn at the end of the 2nd and 4th bars. */
+  const chillOut = !drums || profile.style === 'chill';
+  for (let b = 0; b < bars; b += 1) {
+    let count = 0;
+    for (let s = b * BAR; s < b * BAR + BAR; s += 1) if (resolvedMidi[s] != null) count += 1;
+    if (count === 0) {
+      resolvedMidi[b * BAR] = voiced(chordAt(b * BAR).rootPc);
+      count = 1;
+    }
+    if (chillOut && count <= 1 && b % 2 === 1) {
+      const s = b * BAR + BAR - 4;
+      if (resolvedMidi[s] == null) {
+        const fifth = mod12(chordAt(s).rootPc + 7);
+        resolvedMidi[s] = midiInScale(60 + fifth, root, scale)
+          ? voiced(fifth)
+          : clamp(resolvedMidi[b * BAR] + 12, low, high);
+      }
+    }
+  }
+
   // Duration caps breathe with the style and stretch with heavy808 — long
   // fat sustains on trap/drill — while never crossing the next attack.
-  const capScale = profile ? (0.45 + 0.75 * (profile.params.sustainCap ?? 0.7)) * (1 - 0.5 * (profile.params.staccato ?? 0)) : 1;
+  const capScale = profile ? (0.45 + 0.75 * (p.sustainCap ?? 0.7)) * (1 - 0.5 * (p.staccato ?? 0)) : 1;
+  const durMul = eight?.durMul ?? 1;
+  const durMax = eight?.durMax ?? Infinity;
   const qBase = 6 + 4 * heavy;
   const offBase = 3 + 5 * heavy;
 
@@ -1008,14 +1192,72 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
     if (midi == null) continue;
     let dist = 1;
     while (dist <= steps && resolvedMidi[(at + dist) % steps] == null) dist += 1;
-    const cap = at % 2 === 1 ? 1 : Math.max(1, Math.round((at % 4 === 0 ? qBase : offBase) * capScale));
-    const duration = Math.max(1, Math.min(dist, cap));
+    const cap = at % 2 === 1 ? 1 : Math.max(1, Math.round((at % 4 === 0 ? qBase : offBase) * capScale * durMul));
+    const duration = Math.max(1, Math.min(dist, cap, durMax));
     events.push({
       step: at,
       midi,
       duration,
       y: at % 4 === 0 ? 0.9 : 0.55,
     });
+  }
+
+  /* Drill slides: lift the 2nd/4th bar-end accents a fifth→octave or a
+   * plain octave above the previous note, then stitch the pair shut —
+   * `duration = next.step - step` — so the 808's legato path glides
+   * instead of retriggering the pitch drop. Anchors (bar lines and chord
+   * turns) always keep a ≥1-step gap so their fresh attack keeps its drop. */
+  if (eight?.slides && events.length > 1) {
+    const anchors = new Set([0]);
+    for (const span of spans || []) {
+      if (span.from > 0 && span.from < steps) anchors.add(span.from);
+    }
+    for (let s = 0; s < steps; s += BAR) anchors.add(s);
+    for (let i = 1; i < events.length; i += 1) {
+      const ev = events[i];
+      if (Math.floor(ev.step / BAR) % 2 !== 1 || ![10, 12, 14].includes(ev.step % BAR)) continue;
+      const prev = events[i - 1];
+      if (prev.step === ev.step) continue;
+      const next = events[i + 1];
+      // Adjacent to an anchor the required gap can't exist — skip the slide.
+      if (next && anchors.has(next.step) && ev.step + 1 >= next.step) continue;
+      const octave = prev.midi + 12 <= high ? prev.midi + 12 : null;
+      const fifth = prev.midi + 7 <= high && midiInScale(prev.midi + 7, root, scale) ? prev.midi + 7 : null;
+      let via = null;
+      let target = octave;
+      if (rng() < 0.45 && fifth != null) {
+        via = octave != null ? fifth : null;
+        target = octave ?? fifth;
+      }
+      if (target == null || target === prev.midi) continue;
+      if (via != null && ev.step - prev.step >= 2) {
+        events.splice(i, 0, { step: ev.step - 1, midi: via, duration: 1, y: 0.55 });
+        prev.duration = ev.step - 1 - prev.step;
+        i += 1;
+      } else {
+        prev.duration = ev.step - prev.step;
+      }
+      ev.midi = target;
+      ev.y = 0.9;
+      if (next && anchors.has(next.step)) {
+        ev.duration = Math.max(1, Math.min(ev.duration, next.step - ev.step - 1));
+      }
+    }
+    /* The signature re-attack: whatever sits right before an anchor must
+     * leave a ≥1-step hole so the bar turn / chord change re-fires the
+     * voice instead of gliding over it. This is also the line's guaranteed
+     * gap — drill never sustains wall-to-wall. */
+    for (const anchor of anchors) {
+      const limit = anchor === 0 ? steps : anchor;
+      let prev = null;
+      for (const ev of events) {
+        if (ev.step < limit) prev = ev;
+        else break;
+      }
+      if (prev && prev.step < limit - 1 && prev.step + prev.duration >= limit) {
+        prev.duration = limit - 1 - prev.step;
+      }
+    }
   }
   // Degrees resolve against the player's real bass octave — the raw one,
   // not the register clamp — so a moved octave slider can't shift the line.
@@ -1026,7 +1268,7 @@ export function generateBassLine({ bars = 2, spans = [], bassHome = () => 24, ro
     delete event.midi;
   }
   Object.defineProperty(events, 'meta', {
-    value: { style: profile?.style ?? 'free', variant },
+    value: { style: profile?.style ?? 'free', variant, instrument, eightPreset, params: profile ? p : null },
     enumerable: false,
   });
   return events;

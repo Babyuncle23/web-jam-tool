@@ -259,6 +259,14 @@ function sanitizeAutoBassIds(input) {
   return out;
 }
 
+/** Per-bass-layer auto id pools: { bass: [...], '808': [...] }. */
+function sanitizeAutoIds(input) {
+  return {
+    bass: sanitizeAutoBassIds(input?.bass),
+    '808': sanitizeAutoBassIds(input?.['808']),
+  };
+}
+
 /**
  * Loose snapshot -> canonical, clamped, allowlisted snapshot.
  * Accepts the shapes host.js produces (full drum rows, players array);
@@ -306,6 +314,9 @@ export function sanitizeSnapshot(input) {
     sampleParams: sanitizeSampleParams(input.sampleParams),
     drums: sanitizeDrums(input.drums, drumSteps),
     players: sanitizePlayers(input.players),
+    // autoIds is the v2 shape; autoBassIds (flat list) still arrives from
+    // old docs and maps onto the bass pool at hydration.
+    autoIds: sanitizeAutoIds(input.autoIds),
     autoBassIds: sanitizeAutoBassIds(input.autoBassIds),
   };
 }
@@ -398,7 +409,9 @@ export function encodeSession(input) {
     players[id] = packPlayer(player.events);
   }
   if (Object.keys(players).length) doc.players = players;
-  if (clean.autoBassIds.length) doc.autoBassIds = clean.autoBassIds;
+  if (clean.autoIds.bass.length || clean.autoIds['808'].length) {
+    doc.autoIds = { bass: clean.autoIds.bass, '808': clean.autoIds['808'] };
+  }
   return doc;
 }
 
@@ -503,6 +516,7 @@ export function decodeSession(input) {
     sampleParams: doc.sampleParams,
     drums: expandDrums(doc.drums, normalizeLoopSteps(doc.drumSteps ?? doc.noteSteps)),
     players: expandPlayers(doc.players),
+    autoIds: doc.autoIds,
     autoBassIds: doc.autoBassIds,
   };
   return sanitizeSnapshot(loose);

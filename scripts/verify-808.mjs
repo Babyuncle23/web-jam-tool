@@ -206,6 +206,86 @@ const dsp = await page.evaluate(async () => {
     await ctx.startRendering();
   }
 
+  // Generated drill auto-line through the real PerformanceRecorder #tick:
+  // butt-joint pairs must glide (continuous RMS + rising pitch), a real
+  // inter-note gap must retrigger (silence → attack).
+  {
+    const { generateBassLine } = await import('/src/audio/auto-bass.js');
+    const { DRUM_PRESETS, tileCells } = await import('/src/audio/drums.js');
+    const { PerformanceRecorder, noteNameToMidi, scaleDegreeToMidi } = await import('/src/audio/synth.js');
+    const steps = 32;
+    const pattern = DRUM_PRESETS.drill;
+    const grid = {};
+    for (const track of ['kick', 'snare', 'hat', 'clap', 'openhat', 'tom', 'cowbell', 'rimshot']) {
+      const cells = tileCells(pattern.pattern?.[track] ?? [], steps, pattern.span);
+      grid[track] = Array.from({ length: steps }, (_, i) => ({ on: cells.has(i), division: cells.get(i) ?? 1 }));
+    }
+    let seed = 0x6D2B79F5;
+    const rng = () => {
+      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const line = generateBassLine({
+      bars: 2,
+      spans: [{ from: 0, to: 32, chord: { rootPc: 0, tones: new Set([0, 3, 7]), name: 'Cm', pcs: new Map() } }],
+      bassHome: () => 36,
+      root: 'C',
+      scale: 'minor',
+      rng,
+      drums: { grid, steps, bpm: 142 },
+      instrument: '808',
+      eightPreset: 'drill',
+      drumKit: 'kit1',
+    });
+    const midis = line.map((e) => scaleDegreeToMidi(noteNameToMidi('C', 2), 'minor', e.degree));
+    let joint = null;
+    let gap = null;
+    for (let i = 0; i + 1 < line.length; i += 1) {
+      if (!joint && line[i].step + line[i].duration === line[i + 1].step && midis[i + 1] > midis[i]) joint = line[i + 1].step;
+      if (!gap && line[i].step + line[i].duration < line[i + 1].step) gap = line[i + 1].step;
+    }
+    const events = [];
+    line.forEach((e, i) => {
+      const midi = midis[i];
+      events.push({ voiceId: `auto${i}`, type: 'on', step: e.step, x: 0.5, y: 0.8, mode: 'single', instrument: '808', direction: 'down', midi });
+      events.push({ voiceId: `auto${i}`, type: 'up', step: (e.step + e.duration) % steps, x: 0.5, y: 0.8, mode: 'single', instrument: '808', direction: 'down', midi });
+    });
+    const BPM = 120;
+    const stepS = 15 / BPM;
+    const renderLine = async (lite) => Tone.Offline(async () => {
+      const bus = createInstrumentBus(Tone, lite ? { reducedFx: true } : null);
+      const synth = new TouchSynth({ tone: Tone }, bus, { root: 'C', scale: 'minor', ...(lite ? { lite: { nativeSynth: true } } : {}) });
+      bus.setLevel('808', defaultLevels()['808']);
+      bus.setEffect('808', 'preset', 0.5); // drill — the legato preset
+      bus.mix.connect(Tone.getDestination());
+      const rec = new PerformanceRecorder({ tone: Tone }, synth, { playerId: 'p', loopSteps: steps });
+      rec.restoreEvents(events);
+      Tone.getTransport().bpm.value = BPM;
+      Tone.getTransport().start(0);
+    }, 4.2, 1, SR);
+    const freqAt = (buf, t0, t1) => {
+      const d = buf.getChannelData(0);
+      const a = Math.floor(t0 * SR), b = Math.min(d.length, Math.floor(t1 * SR));
+      let crossings = 0, prev = d[a] >= 0;
+      for (let i = a + 1; i < b; i += 1) {
+        const cur = d[i] >= 0;
+        if (cur !== prev) { crossings += 1; prev = cur; }
+      }
+      return (crossings / 2) / (t1 - t0);
+    };
+    const analyze = (buf) => ({
+      jointPre: joint == null ? -99 : winRms(buf, joint * stepS - 0.04, joint * stepS - 0.005),
+      jointPost: joint == null ? -99 : winRms(buf, joint * stepS + 0.005, joint * stepS + 0.05),
+      fBefore: joint == null ? 0 : Math.round(freqAt(buf, joint * stepS - 0.04, joint * stepS - 0.005)),
+      fLate: joint == null ? 0 : Math.round(freqAt(buf, joint * stepS + 0.06, joint * stepS + 0.1)),
+      gapPre: gap == null ? -99 : winRms(buf, gap * stepS - 0.04, gap * stepS - 0.005),
+      gapPost: gap == null ? -99 : winRms(buf, gap * stepS + 0.005, gap * stepS + 0.05),
+    });
+    out.auto808 = { joint, gap, full: analyze((await renderLine(false)).get()), lite: analyze((await renderLine(true)).get()) };
+  }
+
   // Mono independence: 808 attack at 0.05, bass attack at 0.10, bass release
   // at 0.15 — the 0.3..0.7 window must still carry the held 808 note.
   {
@@ -236,6 +316,14 @@ for (const [id, m] of Object.entries(dsp.presets)) {
 check('legatoGlide: 10ms re-attack glides', dsp.legato.glide, true);
 check('legatoGlide: 120ms gap retriggers', dsp.legato.retrig, true);
 check('legatoGlide: 5ms same-step wrap glides', dsp.legato.wrap, true);
+check('auto drill line has a slide joint', dsp.auto808.joint !== null, true);
+check('auto drill line has a real gap', dsp.auto808.gap !== null, true);
+for (const [backend, m] of Object.entries({ full: dsp.auto808.full, lite: dsp.auto808.lite })) {
+  near(`auto drill ${backend}: glide RMS continuous`, +(m.jointPost - m.jointPre).toFixed(1), -8, 8);
+  check(`auto drill ${backend}: glide pitch rises`, m.fLate > m.fBefore, true);
+  check(`auto drill ${backend}: gap retrigger attack`, m.gapPost > m.gapPre + 6 && m.gapPost > -40, true);
+  if (!(m.gapPost > m.gapPre + 6 && m.gapPost > -40)) console.log(`       ↳ gapPre=${m.gapPre} gapPost=${m.gapPost}`);
+}
 near('mono independence: 808 tail alive after bass release', dsp.mono.tailRms, -40, 0);
 
 // ---------- DOM: chips, cards, presets, layouts -----------------------------

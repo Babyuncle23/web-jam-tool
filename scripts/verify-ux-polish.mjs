@@ -167,6 +167,9 @@ for (const v of VIEWPORTS) {
   await tapInstrument(page, 'host', 'bass');
   const autoBass = await measure(page, `document.querySelector('#instrument-cards .inst-card.is-on #btn-auto-bass') !== null`);
   check(`${v.label}: host bass card shows Auto`, autoBass);
+  await tapInstrument(page, 'host', '808');
+  const auto808 = await measure(page, `document.querySelector('#instrument-cards .inst-card.is-on #btn-auto-808') !== null`);
+  check(`${v.label}: host 808 card shows Auto`, auto808);
 
   // S/M badge appears on the bass chip after soloing bass.
   await page.evaluate(`document.querySelector('#instrument-cards [data-mix="solo"][data-voice="bass"]').click()`);
